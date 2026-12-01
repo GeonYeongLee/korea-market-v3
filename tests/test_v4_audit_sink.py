@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from tests.fakes_v4 import FakeConditionSearch, FakeRegimeData, make_v4_runner
+from tests.fakes_v4 import FakeConditionSearch, FakeMarketData, make_v4_runner
 from v4.audit_sink import JsonlAuditSink, NullAuditSink
 from v4.models import BarCloseEvent, ConditionCandidate, MinuteBar, MinutePulseEvent
 
@@ -25,22 +25,22 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
         ConditionCandidate(
             "005930", day_open=50_000.0, krx_day_low=49_900.0, prior_krx_day_low=49_900.0,
             krx_cum_turnover=1_500_000_000.0, bar_open=52_000.0, bar_high=54_500.0,
-            seq="0", as_of=dt_pulse, is_nxt_eligible=True,
+            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=True,
         ),
         ConditionCandidate(
             "000660", day_open=60_000.0, krx_day_low=59_900.0, prior_krx_day_low=59_900.0,
             krx_cum_turnover=1_500_000_000.0, bar_open=60_000.0, bar_high=62_500.0,
-            seq="0", as_of=dt_pulse, is_nxt_eligible=False,
+            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=False,
         ),  # GAP_OUT vs prev_close 50_000 (+20%)
         ConditionCandidate(
             "035420", day_open=50_000.0, krx_day_low=48_000.0, prior_krx_day_low=48_000.0,
             krx_cum_turnover=1_500_000_000.0, bar_open=50_000.0, bar_high=52_500.0,
-            seq="0", as_of=dt_pulse, is_nxt_eligible=True,
+            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=True,
         ),  # MAE_BREACH (-4%)
         ConditionCandidate(
             "035720", day_open=50_000.0, krx_day_low=49_900.0, prior_krx_day_low=49_900.0,
             krx_cum_turnover=100_000_000.0, bar_open=50_000.0, bar_high=52_500.0,
-            seq="0", as_of=dt_pulse, is_nxt_eligible=True,
+            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=True,
         ),  # TURNOVER_LOW
     ]
     bar0 = MinuteBar(
@@ -57,7 +57,7 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
     runner = make_v4_runner(
         [MinutePulseEvent(dt_pulse), BarCloseEvent("005930", dt_pulse, bar0), BarCloseEvent("005930", dt_bar1, bar1)],
         cond=cond,
-        regime=FakeRegimeData(prev_closes={"005930": 49_000.0, "000660": 50_000.0, "035420": 49_000.0, "035720": 49_000.0}),
+        market_data=FakeMarketData(prev_closes={"005930": 49_000.0, "000660": 50_000.0, "035420": 49_000.0, "035720": 49_000.0}),
         audit_sink=sink,
     )
     try:

@@ -14,7 +14,7 @@ import pytest
 from core.krx_ticks import round_to_krx_tick
 from v4.adapters.backtest import (
     BacktestBrokerAdapter, BacktestClock, BacktestConditionSearchAdapter,
-    BacktestRealtimeFeed, CurrentDayStore, ParquetRegimeDataAdapter,
+    BacktestMarketDataAdapter, BacktestRealtimeFeed, CurrentDayStore,
     load_day_bar_index, resolve_data_dir,
 )
 from v4.cli import run_v4_backtest
@@ -43,9 +43,8 @@ def _write_minute_parquet(path: Path, rows: list[dict]) -> None:
     pq.write_table(table, path)
 
 
-def test_parquet_regime_data_adapter_features_and_late_open(tmp_path: Path) -> None:
+def test_backtest_market_data_adapter_features_and_late_open(tmp_path: Path) -> None:
     daily_path = tmp_path / "daily_bars_2y.parquet"
-    index_path = tmp_path / "index_daily.parquet"
     nxt_path = tmp_path / "nxt_symbols.json"
     data_dir = tmp_path / "daily"
 
@@ -60,12 +59,6 @@ def test_parquet_regime_data_adapter_features_and_late_open(tmp_path: Path) -> N
         "prev_close": pa.array(pcs, type=pa.float64()), "turnover": pa.array(adtos, type=pa.float64()),
         "adto20": pa.array(adtos, type=pa.float64()),
     }), daily_path)
-    pq.write_table(pa.table({
-        "date": pa.array([date(2026, 1, 2)], type=pa.date32()), "ks_gap_pct": pa.array([0.45], type=pa.float64()),
-        "kq_gap_pct": pa.array([-0.15], type=pa.float64()), "ks_trend": pa.array([0.02], type=pa.float64()),
-        "kq_trend": pa.array([-0.01], type=pa.float64()), "market_gap_std20": pa.array([0.80], type=pa.float64()),
-        "is_bear_market": pa.array([False], type=pa.bool_()),
-    }), index_path)
     nxt_path.write_text(json.dumps({"symbols": ["005930"]}), encoding="utf-8")
     _write_minute_parquet(
         data_dir / "20260102" / "005930.parquet",
@@ -75,22 +68,21 @@ def test_parquet_regime_data_adapter_features_and_late_open(tmp_path: Path) -> N
         ],
     )
 
-    adapter = ParquetRegimeDataAdapter(
+    adapter = BacktestMarketDataAdapter(
         data_dir=str(data_dir),
         daily_file=str(daily_path),
-        index_file=str(index_path),
         nxt_file=str(nxt_path),
         start_date=date(2026, 1, 2),
         end_date=date(2026, 1, 2),
         day_store=CurrentDayStore(),
     )
-    regime = asyncio.run(adapter.get_index_regime(date(2026, 1, 2)))
+    session = asyncio.run(adapter.get_session_schedule(date(2026, 1, 2)))
     feats = asyncio.run(adapter.get_symbol_features(date(2026, 1, 2)))
     prev_closes = asyncio.run(adapter.get_prev_closes(date(2026, 1, 2)))
 
-    assert regime.market_open_time == time(10, 0)
-    assert regime.market_close_time == time(15, 19)
-    assert regime.ks_gap_pct == pytest.approx(0.45)
+    assert session.trade_date == date(2026, 1, 2)
+    assert session.market_open_time == time(10, 0)
+    assert session.market_close_time == time(15, 19)
     assert prev_closes["005930"] == pytest.approx(10500.0)
     f = feats["005930"]
     assert f.is_nxt_eligible is True
@@ -256,19 +248,50 @@ def test_end_to_end_smoke_backtest_nov23_to_nov25() -> None:
         max_gap=0.10,
         max_mae=-0.015,
         dynamic=True,
-        regime_mode="all_weather",
         strict_v3_parity=False,
     )
     shared_store = CurrentDayStore()
-    shared_regime = ParquetRegimeDataAdapter(data_dir=data_dir, start_date=args.start, end_date=args.end, day_store=shared_store)
-    pess = run_v4_backtest(args, "pessimistic", data_dir, day_store=shared_store, regime_adapter=shared_regime)
-    opti = run_v4_backtest(args, "optimistic", data_dir, day_store=shared_store, regime_adapter=shared_regime)
+    shared_market_data = BacktestMarketDataAdapter(data_dir=data_dir, start_date=args.start, end_date=args.end, day_store=shared_store)
+    pess = run_v4_backtest(args, "pessimistic", data_dir, day_store=shared_store, market_data=shared_market_data)
+    opti = run_v4_backtest(args, "optimistic", data_dir, day_store=shared_store, market_data=shared_market_data)
+    pess_repeat = run_v4_backtest(args, "pessimistic", data_dir, day_store=shared_store, market_data=shared_market_data)
 
     assert pess.total_trades >= 1 and opti.total_trades >= 1
-    assert opti.total_net_pnl >= pess.total_net_pnl
+    assert pess_repeat.total_trades == pess.total_trades
+    assert pess_repeat.total_net_pnl == pytest.approx(pess.total_net_pnl)
+    assert [(t.symbol, t.entry_dt, t.exit_dt, t.net_pnl) for t in pess_repeat.trades] == [
+        (t.symbol, t.entry_dt, t.exit_dt, t.net_pnl) for t in pess.trades
+    ]
     for t in pess.trades + opti.trades:
         assert t.entry_dt <= t.exit_dt
         assert t.quantity > 0 and t.entry_price > 0.0 and t.exit_price > 0.0
+
+
+def test_extract_krx_regular_day_closes_tie_break_and_clamp(tmp_path: Path) -> None:
+    from v4.adapters.backtest._krx_daily import extract_krx_regular_day_closes
+
+    d = date(2026, 11, 27)
+    packed_path = tmp_path / "20261127.parquet"
+    _write_minute_parquet(
+        packed_path,
+        [
+            # Premarket row must be ignored
+            {"symbol": "005930", "dt": datetime(2026, 11, 27, 8, 30), "open": 7000, "high": 7100, "low": 6900, "close": 7050, "volume": 100, "turnover": 700_000, "is_pm": True},
+            # Regular bar
+            {"symbol": "005930", "dt": datetime(2026, 11, 27, 15, 20), "open": 7380, "high": 7400, "low": 7370, "close": 7390, "volume": 500, "turnover": 3_695_000},
+            # Duplicate 15:30:00 rows: real KRX closing auction (7,410 with high turnover) vs 0-turnover row (7,400)
+            {"symbol": "005930", "dt": datetime(2026, 11, 27, 15, 30), "open": 7410, "high": 7410, "low": 7410, "close": 7410, "volume": 1000, "turnover": 7_410_000},
+            {"symbol": "005930", "dt": datetime(2026, 11, 27, 15, 30), "open": 7400, "high": 7400, "low": 7400, "close": 7400, "volume": 0, "turnover": 0},
+            # After-hours / NXT row (> 15:30:00) must be clamped out
+            {"symbol": "005930", "dt": datetime(2026, 11, 27, 15, 31), "open": 7600, "high": 7650, "low": 7550, "close": 7620, "volume": 2000, "turnover": 15_240_000},
+            # Reverse order test for second symbol: 0-turnover row first, real auction second
+            {"symbol": "000660", "dt": datetime(2026, 11, 27, 15, 30), "open": 7400, "high": 7400, "low": 7400, "close": 7400, "volume": 0, "turnover": 0},
+            {"symbol": "000660", "dt": datetime(2026, 11, 27, 15, 30), "open": 7410, "high": 7410, "low": 7410, "close": 7410, "volume": 500, "turnover": 3_705_000},
+            {"symbol": "000660", "dt": datetime(2026, 11, 27, 16, 0), "open": 7800, "high": 7800, "low": 7800, "close": 7800, "volume": 100, "turnover": 780_000},
+        ],
+    )
+    closes = extract_krx_regular_day_closes(str(packed_path), d)
+    assert closes == {"005930": 7410.0, "000660": 7410.0}
 
 
 def test_corrupt_truncated_parquet_skipped_and_0900_excluded_in_seq1(tmp_path: Path) -> None:

@@ -114,11 +114,9 @@ class Position:
     high_water_mark: float = 0.0
     low_water_mark: float = 0.0
     entry_dt: Optional[datetime] = None
-    entry_bar_idx: int = 0
     phase: int = 1
     stop_loss_price: float = 0.0
     take_profit_price: float = 0.0
-    trailing_step: int = 0
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -127,10 +125,6 @@ class Position:
             self.high_water_mark = base
         if self.low_water_mark <= 0.0 and base > 0.0:
             self.low_water_mark = base
-
-    @property
-    def unrealized_pnl(self) -> float:
-        return (self.current_price - self.avg_price) * self.quantity
 
     @property
     def return_pct(self) -> float:

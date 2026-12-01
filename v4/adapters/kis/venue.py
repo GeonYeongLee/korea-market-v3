@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Optional, Set, Tuple
 
+from core.krx_symbols import load_nxt_symbol_set
+
 
 class KisVenueResolver:
     """Centralizes KRX vs Nextrade (NXT) venue, WS TR-ID, order exchange, and bar routing."""
@@ -14,6 +16,19 @@ class KisVenueResolver:
         self.nxt_symbols: Set[str] = {
             str(s).strip() for s in (nxt_symbols or set()) if str(s).strip()
         }
+
+    @classmethod
+    def from_config(
+        cls,
+        venue: Optional[KisVenueResolver] = None,
+        nxt_symbols: Optional[Set[str]] = None,
+        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
+    ) -> KisVenueResolver:
+        """Returns `venue` if supplied; otherwise resolves NXT symbols from explicit set or metadata file."""
+        if venue is not None:
+            return venue
+        resolved = nxt_symbols if nxt_symbols is not None else load_nxt_symbol_set(nxt_file)
+        return cls(resolved)
 
     def is_nxt(self, symbol: str) -> bool:
         """Returns True if `symbol` is eligible for Nextrade (NXT) integrated routing."""
@@ -31,7 +46,6 @@ class KisVenueResolver:
         """Returns `SOR` for NXT-eligible symbols, else `KRX`."""
         return "SOR" if self.is_nxt(symbol) else "KRX"
 
-    @staticmethod
-    def minute_bar_divs() -> Tuple[str, ...]:
-        """Returns ordered minute-bar market division codes (`'J'` first, `'UN'` fallback)."""
-        return ("J", "UN")
+    def minute_bar_divs(self, symbol: str) -> Tuple[str, ...]:
+        """Returns ordered minute-bar market division codes: `('UN', 'J')` for NXT, else `('J', 'UN')`."""
+        return ("UN", "J") if self.is_nxt(symbol) else ("J", "UN")

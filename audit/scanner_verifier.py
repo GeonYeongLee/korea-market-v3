@@ -1,6 +1,6 @@
 """
 Scanner Contract Verifier.
-Validates IScanner components for lookahead zero, permutation invariance,
+Validates IScannerComponent components for lookahead zero, permutation invariance,
 day-reset idempotence, and extreme bar resilience.
 """
 from __future__ import annotations
@@ -9,8 +9,8 @@ from datetime import date, datetime, time
 from typing import List, Tuple, Any
 from dataclasses import dataclass, field
 
-from engine.models import MinuteBar
-from strategy.base import IScanner
+from v4.models import MinuteBar
+from v4.interfaces import IScannerComponent
 
 
 @dataclass(slots=True)
@@ -24,7 +24,7 @@ class ContractCheckResult:
 
 
 class ScannerContractVerifier:
-    """Rigorous contract verifier for IScanner components."""
+    """Rigorous contract verifier for IScannerComponent components."""
 
     @staticmethod
     def _create_bar(
@@ -51,7 +51,7 @@ class ScannerContractVerifier:
             cum_turnover=cum_turnover,
         )
 
-    def verify_lookahead_zero(self, scanner: IScanner) -> ContractCheckResult:
+    def verify_lookahead_zero(self, scanner: IScannerComponent) -> ContractCheckResult:
         """
         Metamorphic Fuzzing:
         Scanner output at time t must be strictly independent of future bar stream modifications.
@@ -108,7 +108,7 @@ class ScannerContractVerifier:
             message="Past & current decisions are strictly invariant to future bar existence/modifications.",
         )
 
-    def verify_permutation_invariance(self, scanner: IScanner) -> ContractCheckResult:
+    def verify_permutation_invariance(self, scanner: IScannerComponent) -> ContractCheckResult:
         """
         Validates that intraday evaluation order of multiple symbols does not alter eligibility.
         Processing [A, B, C] must yield identical candidate set as [C, B, A].
@@ -159,7 +159,7 @@ class ScannerContractVerifier:
             message="Candidate discovery is invariant to symbol processing arrival order.",
         )
 
-    def verify_day_reset_idempotence(self, scanner: IScanner) -> ContractCheckResult:
+    def verify_day_reset_idempotence(self, scanner: IScannerComponent) -> ContractCheckResult:
         """
         Validates that daily state resets completely across date boundaries,
         and multiple consecutive on_day_open() calls remain safe and idempotent.
@@ -206,7 +206,7 @@ class ScannerContractVerifier:
             message="Day boundary transition successfully clears all state; on_day_open is strictly idempotent.",
         )
 
-    def verify_extreme_resilience(self, scanner: IScanner) -> ContractCheckResult:
+    def verify_extreme_resilience(self, scanner: IScannerComponent) -> ContractCheckResult:
         """
         Validates resilience against zero volume, zero open price (div by zero),
         negative turnover, and extreme out-of-bound values without unhandled exceptions.
@@ -253,7 +253,7 @@ class ScannerContractVerifier:
             message="Scanner safely handles division-by-zero, zero volume, negative and extreme numerical anomalies.",
         )
 
-    def run_all_checks(self, scanner: IScanner) -> List[ContractCheckResult]:
+    def run_all_checks(self, scanner: IScannerComponent) -> List[ContractCheckResult]:
         """Runs all 4 scanner contract checks."""
         return [
             self.verify_lookahead_zero(scanner),

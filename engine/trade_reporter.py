@@ -1,65 +1,30 @@
 """
-Trade-by-Trade Reporting and CSV Export Engine for Korea Market v3.
+Trade-by-Trade Reporting and CSV Export Engine for Korea Market v4.
 Provides Rich console visualization and BOM-encoded CSV export for Excel compatibility.
 """
 from __future__ import annotations
 
 import csv
-import json
 import os
-import re
 from typing import Dict, List, Optional
 from rich.table import Table
 
-from engine.models import TradeRecord
-
-if False:  # TYPE_CHECKING
-    from engine.metrics import PerformanceSummary
+from core.krx_symbols import load_market_map
+from v4.models import TradeRecord
 
 _SYMBOL_MAP_CACHE: Optional[Dict[str, str]] = None
 
 
 def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> Dict[str, str]:
     """
-    Loads ticker-to-name mapping from market_map.json.
-    Strips trailing spaces and ticker codes using re.sub(r'\\s{2,}.*$', '', name).strip().
+    Loads ticker-to-name mapping from market_map.json via core.krx_symbols.load_market_map().
     Caches the dictionary in memory.
     """
     global _SYMBOL_MAP_CACHE
     if _SYMBOL_MAP_CACHE is not None:
         return _SYMBOL_MAP_CACHE
 
-    target_path = metadata_path
-    if not os.path.exists(target_path):
-        fallback = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "data",
-            "metadata",
-            "market_map.json",
-        )
-        if os.path.exists(fallback):
-            target_path = fallback
-
-    if not os.path.exists(target_path):
-        _SYMBOL_MAP_CACHE = {}
-        return _SYMBOL_MAP_CACHE
-
-    try:
-        with open(target_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-
-        symbol_map = {}
-        for symbol, info in data.items():
-            if isinstance(info, dict) and "name" in info:
-                raw_name = info["name"]
-                clean_name = re.sub(r"\s{2,}.*$", "", raw_name).strip()
-                symbol_map[symbol] = clean_name
-            elif isinstance(info, str):
-                symbol_map[symbol] = re.sub(r"\s{2,}.*$", "", info).strip()
-        _SYMBOL_MAP_CACHE = symbol_map
-    except Exception:
-        _SYMBOL_MAP_CACHE = {}
-
+    _SYMBOL_MAP_CACHE = load_market_map(metadata_path)
     return _SYMBOL_MAP_CACHE
 
 

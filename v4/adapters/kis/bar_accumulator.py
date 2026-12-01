@@ -54,9 +54,12 @@ class BarAccumulator:
         st = self._bars.get(tick.symbol)
         closed: Optional[BarCloseEvent] = None
 
-        if st is not None and st.bar_dt != tick_min:
-            closed = self._to_event(st)
-            st = None
+        if st is not None:
+            if tick_min < st.bar_dt:
+                return None
+            if st.bar_dt != tick_min:
+                closed = self._to_event(st)
+                st = None
 
         if st is None:
             self._bars[tick.symbol] = _FormingBarState(

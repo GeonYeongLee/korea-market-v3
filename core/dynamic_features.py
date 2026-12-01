@@ -1,6 +1,6 @@
 """
-Dynamic Feature Provider for Korea Market v3.
-Provides volatility (ATR20), liquidity (ADTO20), and market regime features.
+Dynamic Feature Provider for Korea Market v4.
+Provides causal stock-level volatility (ATR20) and liquidity (ADTO20) features.
 Strict Causal Invariant (Lookahead 0%): All indicators for day t strictly
 originate from day t-1 or earlier.
 """
@@ -17,7 +17,15 @@ import pandas as pd
 
 logger = logging.getLogger("korea_market.core.dynamic_features")
 
-DEFAULT_MARKET_GAP_STD: float = 0.85
+
+def to_iso_date_str(d: object) -> str:
+    """Normalizes a date/datetime/Timestamp/YYYYMMDD/ISO string to 'YYYY-MM-DD'."""
+    if hasattr(d, "strftime"):
+        return d.strftime("%Y-%m-%d")
+    s = str(d).strip()
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    return s[:10]
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,50 +34,30 @@ class SymbolDynamicFeatures:
     prior_adto20: float
 
 
-@dataclass(frozen=True, slots=True)
-class IndexDynamicFeatures:
-    ks_trend: float
-    kq_trend: float
-    market_gap_std20: float = DEFAULT_MARKET_GAP_STD
-    is_bear_market: bool = False
-    dynamic_max_gap: float = DEFAULT_MARKET_GAP_STD
-
-
 class DynamicFeatureProvider:
     """
-    Caches and serves stock-level (ATR20, ADTO20) and market-level
-    dynamic features with guaranteed 0% lookahead.
+    Caches and serves stock-level (ATR20, ADTO20) dynamic features
+    with guaranteed 0% lookahead.
     """
 
     def __init__(
         self,
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
-        index_file: str = "data/dataset_2y/index_daily.parquet",
         default_atr20_pct: float = 0.080,
         default_adto20: float = 10_000_000_000.0,
     ):
         self.daily_file = daily_file
-        self.index_file = index_file
         self.default_atr20_pct = default_atr20_pct
         self.default_adto20 = default_adto20
 
         self._stock_features_by_date: Dict[str, Dict[str, SymbolDynamicFeatures]] = {}
-        self._index_features_by_date: Dict[str, IndexDynamicFeatures] = {}
         self._sorted_stock_dates: list[str] = []
         self._latest_settled_stock_date: Optional[str] = None
         self._latest_settled_features: Dict[str, SymbolDynamicFeatures] = {}
-        self._latest_index_date: Optional[str] = None
         self._is_loaded: bool = False
         self._loaded_live_only: bool = False
 
-    @staticmethod
-    def _to_date_str(d: object) -> str:
-        if hasattr(d, "strftime"):
-            return d.strftime("%Y-%m-%d")
-        s = str(d).strip()
-        if len(s) == 8 and s.isdigit():
-            return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
-        return s[:10]
+    _to_date_str = staticmethod(to_iso_date_str)
 
     def load(self, live_only: bool = False, lookback_days: int = 60) -> None:
         """Precomputes dynamic features with strict shift(1) lookahead guard.
@@ -82,12 +70,9 @@ class DynamicFeatureProvider:
                 return
             # Upgrade from live_only cache to full historical cache if requested
             self._stock_features_by_date.clear()
-            self._index_features_by_date.clear()
             self._sorted_stock_dates.clear()
 
         self._load_stock_features(live_only=live_only, lookback_days=lookback_days)
-        if not live_only:
-            self._load_index_features()
         self._loaded_live_only = live_only
         self._is_loaded = True
 
@@ -195,77 +180,6 @@ class DynamicFeatureProvider:
         except Exception as e:
             logger.warning(f"Failed to load stock features from {self.daily_file}: {e}")
 
-    def _load_index_features(self) -> None:
-        if not os.path.exists(self.index_file):
-            logger.warning(f"Index file not found: {self.index_file}")
-            return
-
-        try:
-            df_idx = pd.read_parquet(self.index_file)
-            raw_cols = {"date", "ks_close", "ks_ma20", "kq_close", "kq_ma20", "ks_gap_pct"}
-            precomputed_cols = {"date", "ks_trend", "kq_trend", "market_gap_std20", "is_bear_market"}
-            has_raw = raw_cols.issubset(df_idx.columns)
-            has_precomputed = precomputed_cols.issubset(df_idx.columns)
-            if not has_raw and not has_precomputed:
-                logger.warning(
-                    f"Index file {self.index_file} missing required columns: {raw_cols - set(df_idx.columns)}"
-                )
-                return
-
-            df_idx["date_str"] = df_idx["date"].map(self._to_date_str)
-            df_idx = df_idx.sort_values("date_str").reset_index(drop=True)
-            if df_idx.empty:
-                return
-
-            if has_raw:
-                # Trend as of day t-1
-                ks_trend = ((df_idx["ks_close"] - df_idx["ks_ma20"]) / df_idx["ks_ma20"]).shift(1)
-                kq_trend = ((df_idx["kq_close"] - df_idx["kq_ma20"]) / df_idx["kq_ma20"]).shift(1)
-
-                # Gap standard deviation (in % points) over 20 rolling days as of day t-1
-                gap_std = (
-                    df_idx["ks_gap_pct"].shift(1).rolling(20, min_periods=5).std().fillna(DEFAULT_MARKET_GAP_STD)
-                )
-                bear_series = None
-            else:
-                ks_trend = df_idx["ks_trend"]
-                kq_trend = df_idx["kq_trend"]
-                gap_std = df_idx["market_gap_std20"]
-                bear_series = df_idx["is_bear_market"]
-
-            for idx_pos, d_str in enumerate(df_idx["date_str"].values):
-                kt = ks_trend.iloc[idx_pos]
-                qt = kq_trend.iloc[idx_pos]
-                gs = gap_std.iloc[idx_pos]
-
-                eff_kt = float(kt) if pd.notna(kt) else 0.0
-                eff_qt = float(qt) if pd.notna(qt) else 0.0
-                eff_gs = float(gs) if pd.notna(gs) and gs > 0 else DEFAULT_MARKET_GAP_STD
-
-                if bear_series is not None and pd.notna(bear_series.iloc[idx_pos]):
-                    is_bear = bool(bear_series.iloc[idx_pos])
-                else:
-                    # Bear Market Defense: Both KOSPI and KOSDAQ below MA20 on t-1
-                    is_bear = (eff_kt < 0.0) and (eff_qt < 0.0)
-
-                # Dynamic Max Gap: clip(1.0 * std, 0.50%, 1.75%)
-                dyn_gap = float(np.clip(1.0 * eff_gs, 0.50, 1.75))
-
-                self._index_features_by_date[d_str] = IndexDynamicFeatures(
-                    ks_trend=eff_kt,
-                    kq_trend=eff_qt,
-                    market_gap_std20=eff_gs,
-                    is_bear_market=is_bear,
-                    dynamic_max_gap=dyn_gap,
-                )
-
-            self._latest_index_date = (
-                max(self._index_features_by_date.keys()) if self._index_features_by_date else None
-            )
-            logger.info(f"Loaded index dynamic features for {len(self._index_features_by_date)} trading dates.")
-        except Exception as e:
-            logger.warning(f"Failed to load index features from {self.index_file}: {e}")
-
     def get_stock_features(self, current_date: date | str, symbol: str) -> SymbolDynamicFeatures:
         """
         Returns SymbolDynamicFeatures for symbol on current_date, with Point-in-Time (As-Of) resolution.
@@ -315,60 +229,3 @@ class DynamicFeatureProvider:
                 return self._stock_features_by_date.get(prior_d, {})
 
         return {}
-
-    def get_index_features(self, current_date: date | str) -> IndexDynamicFeatures:
-        """Returns IndexDynamicFeatures for current_date, with safe fallback."""
-        if not self._is_loaded:
-            self.load()
-        d_str = self._to_date_str(current_date)
-        if d_str in self._index_features_by_date:
-            return self._index_features_by_date[d_str]
-
-        # Fallback for dates beyond index_daily range
-        if self._latest_index_date and d_str > self._latest_index_date:
-            return self._index_features_by_date[self._latest_index_date]
-
-        return IndexDynamicFeatures(
-            ks_trend=0.0,
-            kq_trend=0.0,
-            market_gap_std20=DEFAULT_MARKET_GAP_STD,
-            is_bear_market=False,
-            dynamic_max_gap=DEFAULT_MARKET_GAP_STD,
-        )
-
-    def register_live_index_features(
-        self,
-        current_date: date | str,
-        ks_trend: float,
-        kq_trend: float,
-        is_bear_market: bool,
-        dynamic_max_gap: float,
-        market_gap_std20: float = DEFAULT_MARKET_GAP_STD,
-    ) -> None:
-        """Registers real-time index dynamic features computed at market open."""
-        if not self._is_loaded:
-            self.load()
-        d_str = self._to_date_str(current_date)
-        self._index_features_by_date[d_str] = IndexDynamicFeatures(
-            ks_trend=float(ks_trend),
-            kq_trend=float(kq_trend),
-            market_gap_std20=float(market_gap_std20),
-            is_bear_market=bool(is_bear_market),
-            dynamic_max_gap=float(dynamic_max_gap),
-        )
-        if self._latest_index_date is None or d_str > self._latest_index_date:
-            self._latest_index_date = d_str
-        logger.info(
-            f"Registered live index features for {d_str}: KS trend {ks_trend:+.2%}, KQ trend {kq_trend:+.2%}, "
-            f"bear_market={is_bear_market}, dynamic_max_gap={dynamic_max_gap:.2f}%"
-        )
-
-
-_default_provider: Optional[DynamicFeatureProvider] = None
-
-
-def get_default_dynamic_feature_provider() -> DynamicFeatureProvider:
-    global _default_provider
-    if _default_provider is None:
-        _default_provider = DynamicFeatureProvider()
-    return _default_provider

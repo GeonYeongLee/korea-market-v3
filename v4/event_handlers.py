@@ -4,13 +4,32 @@ Separates event-level execution flow from lifecycle orchestration in `v4/runner.
 """
 from __future__ import annotations
 
+from datetime import datetime, time
 from typing import TYPE_CHECKING, Optional
 
-from v4.candidate_gate import process_condition_candidates, update_forming_bar
-from v4.models import BarCloseEvent, MinutePulseEvent, Position, TickEvent
+from v4.candidate_gate import process_condition_candidates
+from v4.forming_bar import update_forming_bar
+from v4.models import BarCloseEvent, MinuteBar, MinutePulseEvent, Position, TickEvent
 
 if TYPE_CHECKING:
     from v4.runner import UnifiedTradingRunner
+
+
+def resolve_condition_seq(market_open_time: time, dt: datetime) -> str:
+    """Returns HTS condition search sequence ('0' during open..open+1m, else '1')."""
+    open_min = market_open_time.hour * 60 + market_open_time.minute
+    ev_min = dt.hour * 60 + dt.minute
+    return "0" if ev_min <= open_min + 1 else "1"
+
+
+def can_poll_conditions(runner: UnifiedTradingRunner, dt: datetime) -> bool:
+    """Returns True if HTS condition search polling is allowed at `dt`."""
+    return (
+        not runner.strategy.is_daily_trading_completed
+        and runner.strategy.max_daily_positions > 0
+        and not runner.risk_guard.is_circuit_broken
+        and runner.strategy.scanner.start_time <= dt.time() <= runner.strategy.scanner.end_time
+    )
 
 
 def entry_blocked(runner: UnifiedTradingRunner, symbol: str) -> bool:
@@ -56,19 +75,15 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
                     exec_p = cur.current_price if cur.current_price > 0.0 else cur.avg_price
                     await runner.executor.submit_exit_order(sym, cur.quantity, exec_p, "HARD_TIMEOUT_1521", ev.dt)
 
-    if ev.time > runner.strategy.cutoff_time or runner.strategy.is_daily_trading_completed:
+    if ev.time > runner.strategy.cutoff_time or (
+        runner.strategy.is_daily_trading_completed and not runner.strategy._pending_buy_symbols
+    ):
         for sym in list(runner.feed.active_symbols()):
             await unsubscribe_if_idle(runner, sym)
         return
 
-    if (
-        runner.strategy.max_daily_positions > 0
-        and not runner.risk_guard.is_circuit_broken
-        and runner.strategy.scanner.start_time <= ev.time <= runner.strategy.scanner.end_time
-    ):
-        open_min = runner._market_open_time.hour * 60 + runner._market_open_time.minute
-        ev_min = ev.time.hour * 60 + ev.time.minute
-        seq = "0" if ev_min <= open_min + 1 else "1"
+    if getattr(runner, "condition_poll_interval_sec", None) is None and can_poll_conditions(runner, ev.dt):
+        seq = resolve_condition_seq(runner._market_open_time, ev.dt)
         await process_condition_candidates(
             runner.strategy, runner.condition_search, runner.feed,
             runner._day_features, runner._day_prev_closes, ev.dt, seq,
@@ -122,6 +137,56 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
             await runner.executor.submit_entry_order(sym, forming_bar, entry_sig)
 
 
+def _merge_bar0_ref_bar(
+    bar: MinuteBar,
+    fb: Optional[MinuteBar],
+    pos: Position,
+    bar_min: datetime,
+) -> MinuteBar:
+    """Preserves true minute open/high/low/volume/turnover from forming_bar or entry ref_bar on Bar 0 close."""
+    if fb is not None and fb.dt == bar_min:
+        low_cands = [x for x in (fb.low, bar.low) if x > 0.0]
+        return MinuteBar(
+            symbol=bar.symbol,
+            dt=bar.dt,
+            open=fb.open if fb.open > 0.0 else bar.open,
+            high=max(fb.high, bar.high),
+            low=min(low_cands) if low_cands else bar.low,
+            close=bar.close,
+            volume=max(fb.volume, bar.volume),
+            turnover=max(fb.turnover, bar.turnover),
+            vwap=bar.vwap,
+            cum_turnover=max(fb.cum_turnover, bar.cum_turnover),
+            is_premarket=bar.is_premarket,
+            source=bar.source,
+        )
+    rb = pos.metadata.get("ref_bar")
+    if isinstance(rb, dict):
+        rb_dt = rb.get("dt")
+        rb_open = float(rb.get("open") or 0.0)
+        if isinstance(rb_dt, datetime) and rb_dt.replace(second=0, microsecond=0) == bar_min and rb_open > 0.0:
+            rb_high = float(rb.get("high") or 0.0)
+            rb_low = float(rb.get("low") or 0.0)
+            rb_vol = int(rb.get("volume") or 0)
+            rb_to = float(rb.get("turnover") or 0.0)
+            low_cands = [x for x in (rb_low, bar.low) if x > 0.0]
+            return MinuteBar(
+                symbol=bar.symbol,
+                dt=bar.dt,
+                open=rb_open,
+                high=max(rb_high, bar.high),
+                low=min(low_cands) if low_cands else bar.low,
+                close=bar.close,
+                volume=max(rb_vol, bar.volume),
+                turnover=max(rb_to, bar.turnover),
+                vwap=bar.vwap,
+                cum_turnover=bar.cum_turnover,
+                is_premarket=bar.is_premarket,
+                source=bar.source,
+            )
+    return bar
+
+
 async def handle_bar_close(runner: UnifiedTradingRunner, ev: BarCloseEvent) -> None:
     """Processes a completed 1-minute bar: Phase 2 elevation, exits, and backtest entries."""
     bar = ev.bar
@@ -140,7 +205,10 @@ async def handle_bar_close(runner: UnifiedTradingRunner, ev: BarCloseEvent) -> N
     if pos and pos.quantity > 0:
         entry_min = pos.entry_dt.replace(second=0, microsecond=0) if pos.entry_dt else None
         if entry_min is not None and bar_min == entry_min:
-            runner.strategy.exit_policy.elevate_to_phase2(pos, ref_bar=bar)
+            if fb is not None and fb.dt <= bar_min:
+                runner.strategy._forming_bars.pop(sym, None)
+            ref_bar = _merge_bar0_ref_bar(bar, fb, pos, bar_min)
+            runner.strategy.exit_policy.elevate_to_phase2(pos, ref_bar=ref_bar)
             return
         if entry_min is not None and bar_min < entry_min:
             return

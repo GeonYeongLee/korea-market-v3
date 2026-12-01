@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
-from engine.models import TradeRecord
+from v4.models import TradeRecord
 from engine.trade_reporter import (
     load_symbol_map,
     export_trades_to_csv,

@@ -30,6 +30,10 @@ def make_ref_bar_dict(bar: MinuteBar, prior_atr20_pct: Optional[float] = None) -
 class AllWeatherExitV4(IExitComponent):
     """
     Quad-layer exit policy with strict Bar 0 Phase 1 isolation and Dual-Bounds support.
+    Dynamic targets (KRX-15:30 T1-SLC20+SU10):
+      - TP target: clip(0.35 * prior_atr, 2.0%, 4.5%) (fixed fallback: +3.0%)
+      - Step-Up promotion: eff_tp + 1.0% (fixed fallback: +4.0%)
+      - Emergency SL: -clip(0.22 * prior_atr, 1.5%, 2.0%) (fixed fallback: -2.0%)
     """
 
     name: str = "all_weather_exit"
@@ -38,7 +42,7 @@ class AllWeatherExitV4(IExitComponent):
         self,
         emergency_sl_pct: float = -0.020,
         tp_target_pct: float = 0.030,
-        step_up_pct: float = 0.035,
+        step_up_pct: float = 0.040,
         step_up_holding_bars: int = 2,
         step_up_enabled: bool = True,
         volume_cliff_threshold: float = 0.40,
@@ -90,8 +94,8 @@ class AllWeatherExitV4(IExitComponent):
         prior_atr = position.metadata.get("prior_atr20_pct")
         if self.use_dynamic_targets and prior_atr is not None and prior_atr > 0.0:
             eff_tp = min(0.045, max(0.020, 0.35 * prior_atr))
-            eff_step_up = eff_tp + 0.005
-            eff_sl = -min(0.025, max(0.015, 0.22 * prior_atr))
+            eff_step_up = eff_tp + 0.010
+            eff_sl = -min(0.020, max(0.015, 0.22 * prior_atr))
         else:
             eff_tp = self.tp_target_pct
             eff_step_up = self.step_up_pct

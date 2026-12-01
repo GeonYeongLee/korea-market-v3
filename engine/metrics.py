@@ -8,9 +8,8 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Optional
 from rich.table import Table
 from rich.panel import Panel
-from rich.console import Console
 
-from engine.models import TradeRecord
+from v4.models import TradeRecord
 
 
 @dataclass(slots=True)

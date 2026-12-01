@@ -1,21 +1,76 @@
 """
-KIS REST Order Submission, Phase-2 Recovery & Net PnL Helpers for Korea Market v4.
+KIS REST Order Submission, Cancel & Phase-2 Recovery Helpers for Korea Market v4.
 No `/uapi/hashkey` calls; stops retrying immediately on `rt_cd == "1"`.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
 
 from core.krx_ticks import round_to_krx_tick
 from core.rest_client import KISRestClient
-from v4.adapters._broker_common import compute_sell_net_pnl  # noqa: F401 (re-export)
-from v4.models import OrderRequest, OrderSide, OrderType
+from v4.adapters.kis._parsers import safe_float, safe_int
+from v4.models import OrderEvent, OrderRequest, OrderSide, OrderStatus, OrderType
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.broker_orders")
+
+_NON_EXCHANGE_REJECTION_CODES = frozenset({
+    "APBK0001", "APBK0400", "APBK0656", "APBK0919", "APBK0952", "EGW00201",
+})
+_NON_EXCHANGE_REJECTION_TERMS = (
+    "부족", "예수금", "증거금", "가능금액", "가능수량", "잔고",
+    "상한가", "하한가", "호가단위", "주문단가", "주문가격", "주문수량", "단주",
+    "장운영", "장마감", "거래정지", "매매정지", "계좌", "비밀번호", "권한", "초과",
+    "INSUFFICIENT", "BALANCE", "FUND", "PRICE", "TICK", "HALT", "CLOSED", "AUTH", "RATE",
+)
+_SOR_FALLBACK_TERMS = (
+    "SOR", "NXT", "넥스트", "대체거래", "거래소", "최선집행", "복수시장", "통합주문",
+    "거래대상", "매매체결대상", "주문구분", "주문유형", "호가유형", "시장구분",
+    "EXCG", "EXCHANGE", "ORDER_TYPE", "ORDER TYPE",
+)
+_ALREADY_CANCELLED_CODES = frozenset({"APBK0341", "40230000"})
+_ALREADY_CANCELLED_TERMS = (
+    "기취소", "이미 취소", "취소된 주문", "취소가능수량이 없", "취소 가능수량이 없",
+    "정정취소 가능수량이 없", "정정/취소 가능수량이 없",
+    "ALREADY_CANCELLED", "ALREADY CANCELLED", "NO_CANCELABLE",
+)
+
+
+def should_fallback_sor_to_krx(resp: Dict[str, Any]) -> bool:
+    """Returns True when an SOR rejection reflects an exchange/order-type issue, not balance/price/halt."""
+    if not isinstance(resp, dict) or str(resp.get("rt_cd", "")) == "0":
+        return False
+    msg_cd = str(resp.get("msg_cd", "")).strip().upper()
+    msg1_up = str(resp.get("msg1", "")).strip().upper()
+    if msg_cd in _NON_EXCHANGE_REJECTION_CODES or any(t in msg1_up for t in _NON_EXCHANGE_REJECTION_TERMS):
+        return False
+    return any(t in msg1_up for t in _SOR_FALLBACK_TERMS)
+
+
+def is_already_cancelled_response(resp: Dict[str, Any]) -> bool:
+    """Returns True when KIS explicitly indicates the order is already cancelled / has no cancelable qty."""
+    if not isinstance(resp, dict):
+        return False
+    msg_cd = str(resp.get("msg_cd", "")).strip().upper()
+    msg1_up = str(resp.get("msg1", "")).strip().upper()
+    return msg_cd in _ALREADY_CANCELLED_CODES or any(t in msg1_up for t in _ALREADY_CANCELLED_TERMS)
+
+
+def extract_order_ack(resp: Dict[str, Any], fallback_oid: str) -> Tuple[str, str, int, float]:
+    """Extracts `(odno, org_no, phase2_qty, phase2_price)` from a successful order response."""
+    out = resp.get("output") or {}
+    odno = str(out.get("ODNO") or out.get("odno") or fallback_oid).strip()
+    org_no = str(out.get("KRX_FWDG_ORD_ORGNO") or out.get("krx_fwdg_ord_orgno") or "").strip()
+    return (
+        odno,
+        org_no,
+        safe_int(resp.get("_phase2_filled_qty")),
+        safe_float(resp.get("_phase2_filled_price")),
+    )
 
 
 def to_kis_ord_dvsn(order_type: OrderType) -> str:
@@ -44,16 +99,52 @@ def _format_http_error(resp: Any, err: Exception) -> str:
     return str(err)
 
 
+def _extract_ccld_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalizes a single KIS `inquire_daily_ccld` row with safe numeric parsing."""
+    odno = str(rec.get("odno") or rec.get("ODNO") or "").strip()
+    symbol = str(rec.get("pdno") or rec.get("PDNO") or "").strip()
+    org_no = str(
+        rec.get("ord_gno_brno") or rec.get("ORD_GNO_BRNO")
+        or rec.get("krx_fwdg_ord_orgno") or rec.get("KRX_FWDG_ORD_ORGNO") or ""
+    ).strip()
+    side_code = str(rec.get("sll_buy_dvsn_cd") or rec.get("SLL_BUY_DVSN_CD") or "").strip()
+    raw_rmn = next(
+        (rec.get(k) for k in ("rmn_qty", "psbl_qty", "RMN_QTY") if str(rec.get(k) or "").strip() != ""),
+        None,
+    )
+    rmn_qty = safe_int(raw_rmn) if raw_rmn is not None else None
+    return {
+        "odno": odno,
+        "symbol": symbol,
+        "org_no": org_no,
+        "side_code": side_code,
+        "ord_qty": safe_int(rec.get("ord_qty") or rec.get("ORD_QTY")),
+        "ord_price": safe_float(rec.get("ord_unpr") or rec.get("ORD_UNPR")),
+        "filled_qty": safe_int(rec.get("tot_ccld_qty") or rec.get("ccld_qty") or rec.get("CCLD_QTY")),
+        "filled_price": safe_float(rec.get("avg_prvs") or rec.get("ccld_unpr") or rec.get("CCLD_UNPR")),
+        "rmn_qty": rmn_qty,
+    }
+
+
 def _find_ccld_match(
-    records: List[Dict[str, Any]], symbol: str, qty: int, side: OrderSide
+    records: List[Dict[str, Any]],
+    symbol: str,
+    qty: int,
+    side: OrderSide,
+    known_order_ids: Optional[Set[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     expected_code = "02" if side == OrderSide.BUY else "01"
+    known = known_order_ids or set()
     for rec in records or []:
-        r_sym = str(rec.get("pdno") or rec.get("PDNO") or "").strip()
-        r_qty = int(float(rec.get("ord_qty") or rec.get("ORD_QTY") or 0))
-        r_side = str(rec.get("sll_buy_dvsn_cd") or rec.get("SLL_BUY_DVSN_CD") or "").strip()
-        if r_sym == symbol and r_qty == qty and r_side in (expected_code, side.value, ""):
-            return rec
+        fields = _extract_ccld_fields(rec)
+        if fields["odno"] and fields["odno"] in known:
+            continue
+        if (
+            fields["symbol"] == symbol
+            and fields["ord_qty"] == qty
+            and fields["side_code"] in (expected_code, side.value, "")
+        ):
+            return fields
     return None
 
 
@@ -62,6 +153,7 @@ async def submit_rest_order(
     req: OrderRequest,
     rounded_price: int,
     exchange: Optional[str] = None,
+    known_order_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
     Submits BUY/SELL order via `KISRestClient` (no hashkey).
@@ -71,20 +163,17 @@ async def submit_rest_order(
     ord_dvsn = to_kis_ord_dvsn(req.order_type)
     fn = client.order_cash_buy if req.side == OrderSide.BUY else client.order_cash_sell
     eff_exchange = exchange if exchange is not None else req.exchange
+    if req.order_type == OrderType.MARKET and req.exchange is None:
+        eff_exchange = "KRX"
 
     try:
         resp = await asyncio.to_thread(
             fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange
         )
-        if (
-            req.exchange is None
-            and eff_exchange == "SOR"
-            and str(resp.get("rt_cd", "")) != "0"
-            and "SOR" in str(resp.get("msg1", "")).upper()
-        ):
+        if req.exchange is None and eff_exchange == "SOR" and should_fallback_sor_to_krx(resp):
             logger.warning(
-                "%s order SOR rejected for %s (%s); retrying on KRX...",
-                req.side.value, req.symbol, resp.get("msg1", ""),
+                "%s order SOR rejected for %s (msg_cd=%s msg1=%s); retrying on KRX...",
+                req.side.value, req.symbol, resp.get("msg_cd", ""), resp.get("msg1", ""),
             )
             resp = await asyncio.to_thread(
                 fn, req.symbol, req.quantity, rounded_price, ord_dvsn, "KRX"
@@ -112,47 +201,41 @@ async def submit_rest_order(
             logger.error("Phase-2 inquire_daily_ccld failed: %s", ccld_err)
             records = []
 
-        matched = _find_ccld_match(records, req.symbol, req.quantity, req.side)
+        matched = _find_ccld_match(records, req.symbol, req.quantity, req.side, known_order_ids)
         if matched:
-            odno = str(matched.get("odno") or matched.get("ODNO") or "").strip()
-            filled_qty = int(float(matched.get("tot_ccld_qty") or matched.get("ccld_qty") or matched.get("CCLD_QTY") or 0))
-            filled_p = float(matched.get("avg_prvs") or matched.get("ccld_unpr") or matched.get("CCLD_UNPR") or 0.0)
+            out: Dict[str, Any] = {"ODNO": matched["odno"]}
+            if matched["org_no"]:
+                out["KRX_FWDG_ORD_ORGNO"] = matched["org_no"]
             return {
                 "rt_cd": "0",
                 "msg1": "PHASE2_VERIFIED_ON_EXCHANGE",
-                "output": {"ODNO": odno},
-                "_phase2_filled_qty": filled_qty,
-                "_phase2_filled_price": filled_p,
+                "output": out,
+                "_phase2_filled_qty": matched["filled_qty"],
+                "_phase2_filled_price": matched["filled_price"],
             }
         return {"rt_cd": "1", "msg1": f"TIMEOUT_REJECTED: {net_err}"}
 
 
-# compute_sell_net_pnl is imported and re-exported from v4.adapters._broker_common above.
-
-
 def parse_ccld_pending_events(
-    records: List[Dict[str, Any]], now_dt: Any
-) -> List[Any]:
+    records: List[Dict[str, Any]], now_dt: datetime
+) -> List[OrderEvent]:
     """Parses `inquire_daily_ccld(ccld_dvsn='02')` rows into `OrderEvent`s."""
-    from v4.models import OrderEvent, OrderSide, OrderStatus
-
     events: List[OrderEvent] = []
     for rec in records or []:
-        odno = str(rec.get("odno") or rec.get("ODNO") or "").strip()
-        sym = str(rec.get("pdno") or rec.get("PDNO") or "").strip()
-        rem = int(float(rec.get("rmn_qty") or rec.get("psbl_qty") or 0))
-        if not odno or not sym or rem <= 0:
+        fields = _extract_ccld_fields(rec)
+        rem = fields["rmn_qty"] or 0
+        if not fields["odno"] or not fields["symbol"] or rem <= 0:
             continue
-        side = OrderSide.BUY if str(rec.get("sll_buy_dvsn_cd") or "02") == "02" else OrderSide.SELL
+        side = OrderSide.BUY if (fields["side_code"] or "02") == "02" else OrderSide.SELL
         events.append(
             OrderEvent(
-                order_id=odno,
-                symbol=sym,
+                order_id=fields["odno"],
+                symbol=fields["symbol"],
                 side=side,
                 status=OrderStatus.PENDING,
                 unfilled_quantity=rem,
-                requested_quantity=int(float(rec.get("ord_qty") or rem)),
-                requested_price=float(rec.get("ord_unpr") or 0.0),
+                requested_quantity=fields["ord_qty"] or rem,
+                requested_price=fields["ord_price"],
                 dt=now_dt,
                 message="REST_SYNC",
             )
@@ -160,12 +243,46 @@ def parse_ccld_pending_events(
     return events
 
 
-def extract_ccld_fill(records: List[Dict[str, Any]], order_id: str) -> Optional[Tuple[int, float]]:
-    """Extracts `(filled_qty, filled_price)` for `order_id` from `inquire_daily_ccld` rows."""
+def extract_ccld_org_nos(records: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Extracts `{odno: org_no}` mapping from `inquire_daily_ccld` rows."""
+    org_nos: Dict[str, str] = {}
     for rec in records or []:
-        if str(rec.get("odno") or rec.get("ODNO") or "").strip() == order_id:
-            fq = int(float(rec.get("tot_ccld_qty") or rec.get("ccld_qty") or 0))
-            fp = float(rec.get("avg_prvs") or rec.get("ccld_unpr") or 0.0)
-            if fq > 0 and fp > 0.0:
-                return fq, fp
+        fields = _extract_ccld_fields(rec)
+        if fields["odno"] and fields["org_no"]:
+            org_nos[fields["odno"]] = fields["org_no"]
+    return org_nos
+
+
+def inspect_ccld_order(records: List[Dict[str, Any]], order_id: str) -> Optional[Dict[str, Any]]:
+    """Extracts `{filled_qty, filled_price, rmn_qty, org_no}` for `order_id` from `inquire_daily_ccld`."""
+    for rec in records or []:
+        fields = _extract_ccld_fields(rec)
+        if fields["odno"] != order_id:
+            continue
+        return {
+            "filled_qty": fields["filled_qty"],
+            "filled_price": fields["filled_price"],
+            "rmn_qty": fields["rmn_qty"],
+            "org_no": fields["org_no"],
+        }
     return None
+
+
+async def cancel_rest_order(
+    client: KISRestClient, order_id: str, org_no: str, symbol: str
+) -> Tuple[bool, Dict[str, Any], bool, Optional[Dict[str, Any]]]:
+    """Submits REST cancel and, on rejection, verifies state via `inquire_daily_ccld`."""
+    try:
+        resp = await asyncio.to_thread(client.order_cancel, order_id, org_no, 0, True, symbol=symbol)
+    except Exception as exc:
+        logger.warning("order_cancel failed for %s (%s): %s", order_id, symbol, exc)
+        resp = {}
+    ok = isinstance(resp, dict) and str(resp.get("rt_cd", "")) == "0"
+    if ok or not symbol:
+        return ok, resp, True, None
+    try:
+        records = await asyncio.to_thread(client.inquire_daily_ccld, order_id, symbol, "00")
+        return False, resp, True, inspect_ccld_order(records, order_id)
+    except Exception as exc:
+        logger.warning("inquire_daily_ccld after cancel reject failed for %s: %s", order_id, exc)
+        return False, resp, False, None

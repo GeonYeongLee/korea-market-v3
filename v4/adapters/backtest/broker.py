@@ -5,14 +5,14 @@ KRX tick rounding, shared mutable `Position`, and `OrderEvent.net_pnl` parity.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime
 from typing import Dict, List, Optional
 
 from core.krx_ticks import round_to_krx_tick
 from v4.adapters._broker_common import (
-    compute_sell_net_pnl,
+    apply_buy_position,
+    build_sell_trade_record,
     emit_order_event,
     make_reject_event,
     update_position_mtm,
@@ -94,12 +94,12 @@ class BacktestBrokerAdapter(IBrokerPort):
     def on_tick(self, tick: TickEvent) -> None:
         self.latest_prices[tick.symbol] = tick.price
         self.current_dt = tick.dt
-        update_position_mtm(self.positions, tick.symbol, tick.price, tick.dt)
+        update_position_mtm(self.positions, tick.symbol, tick.price)
 
     def on_bar(self, bar: MinuteBar) -> None:
         self.latest_prices[bar.symbol] = bar.close
         self.current_dt = bar.dt
-        update_position_mtm(self.positions, bar.symbol, bar.close, bar.dt, high=bar.high, low=bar.low)
+        update_position_mtm(self.positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
 
     def _reject(self, order_id: str, req: OrderRequest, dt: datetime, reason: str) -> OrderEvent:
         ev = make_reject_event(req, dt, reason, order_id=order_id)
@@ -138,55 +138,22 @@ class BacktestBrokerAdapter(IBrokerPort):
         net_pnl = 0.0
         if req.side == OrderSide.BUY:
             self.cash -= total_cost
-            pos = self.positions.get(req.symbol)
-            if pos is None:
-                self.positions[req.symbol] = Position(
-                    symbol=req.symbol,
-                    quantity=fill_qty,
-                    avg_price=exec_price,
-                    current_price=exec_price,
-                    high_water_mark=exec_price,
-                    low_water_mark=exec_price,
-                    entry_dt=ev_dt,
-                )
-            else:
-                new_qty = pos.quantity + fill_qty
-                pos.avg_price = (pos.avg_price * pos.quantity + trade_amount) / new_qty
-                pos.quantity = new_qty
-                pos.current_price = exec_price
-                pos.high_water_mark = max(pos.high_water_mark, exec_price)
-                if pos.low_water_mark <= 0.0 or exec_price < pos.low_water_mark:
-                    pos.low_water_mark = exec_price
+            apply_buy_position(self.positions, req.symbol, fill_qty, exec_price, ev_dt)
         else:
             pos = self.positions[req.symbol]
+            record, commission, tax, net_pnl = build_sell_trade_record(
+                self._trade_id_counter,
+                pos,
+                exec_price,
+                fill_qty,
+                ev_dt,
+                self.commission_rate,
+                self.tax_rate,
+                side="BUY",
+                exit_reason=req.tag or "SELL",
+            )
             self.cash += trade_amount - commission - tax
-            gross_pnl, commission, tax, net_pnl = compute_sell_net_pnl(
-                pos.avg_price, exec_price, fill_qty, self.commission_rate, self.tax_rate
-            )
-            ret_pct = (exec_price - pos.avg_price) / pos.avg_price if pos.avg_price > 0.0 else 0.0
-            entry_dt = pos.entry_dt or ev_dt
-            holding_sec = (ev_dt - entry_dt).total_seconds()
-            mfe_pct = (pos.high_water_mark - pos.avg_price) / pos.avg_price if pos.avg_price > 0.0 else 0.0
-            mae_pct = (pos.low_water_mark - pos.avg_price) / pos.avg_price if pos.avg_price > 0.0 else 0.0
-            self.completed_trades.append(
-                TradeRecord(
-                    trade_id=self._trade_id_counter,
-                    symbol=req.symbol,
-                    entry_dt=entry_dt,
-                    exit_dt=ev_dt,
-                    entry_price=pos.avg_price,
-                    exit_price=exec_price,
-                    quantity=fill_qty,
-                    side="BUY",
-                    gross_pnl=gross_pnl,
-                    net_pnl=net_pnl,
-                    return_pct=ret_pct,
-                    holding_seconds=holding_sec,
-                    exit_reason=req.tag or "SELL",
-                    mfe_pct=mfe_pct,
-                    mae_pct=mae_pct,
-                )
-            )
+            self.completed_trades.append(record)
             self._trade_id_counter += 1
             if fill_qty >= pos.quantity:
                 self.positions.pop(req.symbol, None)

@@ -1,6 +1,6 @@
 """
 Entry Contract Verifier.
-Validates IEntryRule components for ghost-bar lookahead zero, statutory KRX tick conformance,
+Validates IEntryComponent components for ghost-bar lookahead zero, statutory KRX tick conformance,
 collar-cap slippage defense, and single-fire daily execution.
 """
 from __future__ import annotations
@@ -9,13 +9,13 @@ from datetime import date, datetime, time
 from typing import List, Tuple, Any
 
 from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
-from engine.models import MinuteBar, EntrySignal
-from strategy.base import IEntryRule
+from v4.models import MinuteBar, EntrySignal
+from v4.interfaces import IEntryComponent
 from audit.scanner_verifier import ContractCheckResult
 
 
 class EntryContractVerifier:
-    """Rigorous contract verifier for IEntryRule components."""
+    """Rigorous contract verifier for IEntryComponent components."""
 
     @staticmethod
     def _create_bar(
@@ -39,7 +39,7 @@ class EntryContractVerifier:
             cum_turnover=1_500_000_000.0,
         )
 
-    def verify_ghost_bar_lookahead_zero(self, entry: IEntryRule) -> ContractCheckResult:
+    def verify_ghost_bar_lookahead_zero(self, entry: IEntryComponent) -> ContractCheckResult:
         """
         Ghost-Bar Tamper Detection:
         At the moment of entry breakout (Bar 0), the bar's future close is unknown in reality.
@@ -92,7 +92,7 @@ class EntryContractVerifier:
             message="Entry trigger and collar-cap pricing are strictly invariant to uncompleted Bar 0 close.",
         )
 
-    def verify_krx_tick_conformance(self, entry: IEntryRule) -> ContractCheckResult:
+    def verify_krx_tick_conformance(self, entry: IEntryComponent) -> ContractCheckResult:
         """
         Validates that across all 7 statutory KRX price increments, trigger_price and
         collar_cap_price strictly conform to statutory tick boundaries without exception.
@@ -149,7 +149,7 @@ class EntryContractVerifier:
             message="100% adherence to all 7 KRX statutory tick tiers; zero fractional price rejection risk.",
         )
 
-    def verify_collar_cap_bounds(self, entry: IEntryRule) -> ContractCheckResult:
+    def verify_collar_cap_bounds(self, entry: IEntryComponent) -> ContractCheckResult:
         """
         Validates collar-cap spread and 10,000,000 KRW fixed notional bounds.
         - collar_cap_price >= trigger_price
@@ -207,7 +207,7 @@ class EntryContractVerifier:
             message="Collar cap bounds tightly enforced; fixed 10M KRW capital sizing never exceeded by 1 KRW.",
         )
 
-    def verify_single_fire_daily(self, entry: IEntryRule) -> ContractCheckResult:
+    def verify_single_fire_daily(self, entry: IEntryComponent) -> ContractCheckResult:
         """
         Validates that evaluate_entry fires at most ONCE per symbol per trading day.
         Subsequent breakout bars within the same session must return None.
@@ -259,7 +259,7 @@ class EntryContractVerifier:
             message="Strict single-fire per symbol enforced; duplicate entries blocked and reset cleanly next day.",
         )
 
-    def run_all_checks(self, entry: IEntryRule) -> List[ContractCheckResult]:
+    def run_all_checks(self, entry: IEntryComponent) -> List[ContractCheckResult]:
         """Runs all 4 entry contract checks."""
         return [
             self.verify_ghost_bar_lookahead_zero(entry),

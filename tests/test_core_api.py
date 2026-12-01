@@ -1,27 +1,31 @@
 """
-Unit tests for Core KIS Live Trading API & Configuration infrastructure.
+Unit tests for Core KIS Live Trading API, Configuration, Rate Limiter, CLI & Preflight infrastructure.
 """
 from __future__ import annotations
 
 import asyncio
-import os
 import json
-from pathlib import Path
+import sys
+import threading
 from unittest.mock import MagicMock, patch
+
 import pytest
 
-from config.settings import Settings, KISEndpoints, settings, switch_env
+import check_live_readiness
+from check_live_readiness import mask_string
+from config.settings import KISEndpoints, Settings, switch_env
 from core.auth import TokenManager
-from core.rate_limiter import RateLimiter, get_rate_limiter
-from core.rest_client import KISRestClient
-from core.ws_client import KISWebSocketClient
-from core.telemetry import TelemetryManager
 from core.krx_symbols import (
-    get_krx_name_map,
     get_krx_code_map,
+    get_krx_name_map,
     get_name_by_symbol,
     get_symbol_by_name,
 )
+from core.rate_limiter import RateLimiter, get_rate_limiter, reset_rate_limiters
+from core.rest_client import KISRestClient
+from core.telemetry import TelemetryManager
+from main import main
+from v4.models import Position
 
 
 def test_settings_dual_environment():
@@ -59,15 +63,20 @@ def test_settings_dual_environment():
 
 
 def test_rate_limiter_token_bucket():
-    # VTS rate limiter: 1.8 TPS, capacity 2.0
+    reset_rate_limiters()
+    # VTS rate limiter singleton: 1.8 TPS, capacity 1.0
     limiter_vts = get_rate_limiter("vts")
+    assert limiter_vts is get_rate_limiter("VTS")
     assert limiter_vts.rate == pytest.approx(1.8)
-    assert limiter_vts.capacity == pytest.approx(2.0)
+    assert limiter_vts.capacity == pytest.approx(1.0)
 
-    # REAL rate limiter: 18.0 TPS, capacity 20.0
+    # REAL rate limiter singleton: 12.0 TPS, capacity 2.0, 80ms micro-burst spacing
     limiter_real = get_rate_limiter("real")
-    assert limiter_real.rate == pytest.approx(18.0)
-    assert limiter_real.capacity == pytest.approx(20.0)
+    assert limiter_real is get_rate_limiter("REAL")
+    assert limiter_real is not limiter_vts
+    assert limiter_real.rate == pytest.approx(12.0)
+    assert limiter_real.capacity == pytest.approx(2.0)
+    assert limiter_real.min_interval_sec == pytest.approx(0.08)
 
     # Sync acquire
     fast_limiter = RateLimiter(rate=100.0, capacity=10.0)
@@ -79,6 +88,24 @@ def test_rate_limiter_token_bucket():
         await fast_limiter.acquire_async(1.0)
 
     asyncio.run(_async_test())
+
+
+def test_rate_limiter_sync_async_thread_safety():
+    limiter = RateLimiter(rate=50.0, capacity=50.0)
+
+    async def run_async():
+        for _ in range(20):
+            await limiter.acquire_async(1.0)
+
+    def run_sync():
+        for _ in range(20):
+            limiter.acquire_sync(1.0)
+
+    t = threading.Thread(target=run_sync)
+    t.start()
+    asyncio.run(run_async())
+    t.join()
+    assert limiter.tokens < 50.0
 
 
 def test_auth_token_manager(tmp_path):
@@ -124,42 +151,117 @@ def test_rest_client_krx_tick_conformance():
             assert called_body["ORD_UNPR"] == "15240"
 
 
-def test_ws_client_parsing():
-    client = KISWebSocketClient()
-    assert "/tryitout/H0UNCNT0" in client.ws_url
+def test_real_orders_do_not_call_deprecated_hashkey():
+    """Verify real-env buy, sell, and cancel orders never call /uapi/hashkey or send a hashkey header."""
+    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
+    captured_urls: list[str] = []
+    captured_headers: list[dict[str, str]] = []
 
-    # Test raw tick message processing
-    received_ticks = []
+    def fake_send(method, url, headers=None, params=None, json=None, timeout=10):
+        captured_urls.append(str(url))
+        captured_headers.append(dict(headers or {}))
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"rt_cd": "0", "output": {"ODNO": "0001234"}}
+        return resp
 
-    async def callback(msg_type, data):
-        if msg_type == "TICK":
-            received_ticks.append(data)
+    with patch.object(client.token_mgr, "get_access_token", return_value="test_token"), \
+         patch.object(client, "_send_request", side_effect=fake_send):
+        r1 = client.order_cash_buy("005930", qty=1, price=50000, order_type="00")
+        r2 = client.order_cash_sell("005930", qty=1, price=50000, order_type="00")
+        r3 = client.order_cancel("0001234", qty=1)
 
-    client.register_callback(callback)
+    assert r1["rt_cd"] == "0" and r2["rt_cd"] == "0" and r3["rt_cd"] == "0"
+    assert len(captured_urls) == 3
+    for u in captured_urls:
+        assert "/uapi/hashkey" not in u
+    for hdrs in captured_headers:
+        assert "hashkey" not in {k.lower() for k in hdrs}
 
-    # Construct standard pipe tick message:
-    # 0: enc_flag | 1: tr_id | 2: cnt | 3: data_str
-    # fields: 0=symbol, 1=time, 2=price, 3=sign, 4=change, 5=change_rate, 6=vwap,
-    #         7=open, 8=high, 9=low, 10=ask, 11=bid, 12=cntg_vol, 13=acml_vol, 14=acml_tr_pbmn,
-    #         15=..., 16=..., 17=..., 18=total_sel_qty, 19=total_buy_qty
-    fields = [
-        "005930", "090500", "75000", "2", "1000", "1.35", "74800",
-        "74000", "75500", "73900", "75100", "75000", "100", "50000", "3750000000",
-        "0", "0", "0", "10000", "15000"
-    ]
-    raw_msg = f"0|H0UNCNT0|001|{'^'.join(fields)}"
 
-    async def run_ws_msg():
-        await client._handle_message(raw_msg)
+def test_send_request_skips_retry_on_business_http_500():
+    """Deterministic KIS HTTP 500 with rt_cd='1' & msg1 must NOT trigger transient retry sleeps."""
+    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
+    biz_resp = MagicMock()
+    biz_resp.status_code = 500
+    biz_resp.json.return_value = {"rt_cd": "1", "msg_cd": "EGW0000", "msg1": "Business error"}
 
-    asyncio.run(run_ws_msg())
+    with patch.object(client.session, "post", return_value=biz_resp) as mock_post, \
+         patch("core.rest_client.time.sleep") as mock_sleep:
+        resp = client._send_request("POST", "https://example.com/order", json={"a": 1})
 
-    assert len(received_ticks) == 1
-    tick = received_ticks[0]
-    assert tick["symbol"] == "005930"
-    assert tick["price"] == 75000.0
-    assert tick["volume"] == 100
-    assert tick["volume_power"] == 150.0  # 15000 / 10000 * 100
+    assert resp is biz_resp
+    assert mock_post.call_count == 1
+    mock_sleep.assert_not_called()
+
+
+def test_rest_client_transient_5xx_retry():
+    """Verify KISRestClient retries transient 500/502/503/504 errors up to 3 times."""
+    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
+    attempts = 0
+
+    def mock_get(url, headers=None, params=None, timeout=10):
+        nonlocal attempts
+        attempts += 1
+        resp = MagicMock()
+        if attempts < 3:
+            resp.status_code = 502
+            resp.json.return_value = {"rt_cd": "502", "msg1": "Bad Gateway"}
+        else:
+            resp.status_code = 200
+            resp.json.return_value = {"rt_cd": "0", "msg1": "Success"}
+        return resp
+
+    with patch.object(client.session, "get", side_effect=mock_get), \
+         patch("core.rest_client.time.sleep", return_value=None):
+        resp = client._send_request("GET", "https://api.test/test")
+        assert attempts == 3
+        assert resp.status_code == 200
+
+
+def test_rest_client_exchange_default():
+    vts_client = KISRestClient(cfg=Settings(env="vts"), limiter=RateLimiter(rate=100.0, capacity=10.0))
+    real_client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0))
+
+    with patch.object(vts_client.session, "post") as mock_vts_post, \
+         patch.object(real_client.session, "post") as mock_real_post:
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"rt_cd": "0"}
+        mock_vts_post.return_value = mock_resp
+        mock_real_post.return_value = mock_resp
+
+        with patch.object(vts_client.token_mgr, "get_access_token", return_value="tok"), \
+             patch.object(real_client.token_mgr, "get_access_token", return_value="tok"):
+            vts_client.order_cash_buy("005930", qty=10, price=50000)
+            assert mock_vts_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "KRX"
+
+            real_client.order_cash_buy("005930", qty=10, price=50000)
+            assert mock_real_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "SOR"
+
+
+def test_rest_client_volume_rank_no_small_krw_inflation():
+    """Verify <100M KRW turnover is NOT multiplied by 1,000,000 in UN merge."""
+    client = KISRestClient(cfg=Settings(env="vts"), limiter=RateLimiter(rate=100.0, capacity=10.0))
+    with patch.object(
+        client,
+        "_fetch_volume_rank_single",
+        side_effect=[
+            [{"mksc_shrn_iscd": "005930", "acml_tr_pbmn": "50000000", "acml_vol": "1000"}],
+            [],
+        ],
+    ):
+        items = client.get_volume_rank(market_div="UN")
+        assert len(items) == 1
+        assert items[0]["_tot_to"] == 50_000_000.0
+
+
+def test_position_low_water_mark_initialization():
+    pos = Position(symbol="005930", quantity=10, avg_price=50000.0)
+    assert pos.high_water_mark == 50000.0
+    assert pos.low_water_mark == 50000.0
+
+    pos2 = Position(symbol="005930", quantity=10, avg_price=50000.0, low_water_mark=48000.0)
+    assert pos2.low_water_mark == 48000.0
 
 
 def test_telemetry_manager(tmp_path):
@@ -272,39 +374,38 @@ def test_approval_key_in_memory_lifecycle(tmp_path):
         assert len(list(cfg.token_cache_dir.glob("approval_*.json"))) == 0
 
 
-def test_ws_client_connection_state_and_auth_failure():
-    """
-    Verifies WebSocket client connection_state tracking, health check,
-    and transition to AUTH_FAILED on OPSP0011 frame.
-    """
-    cfg = Settings()
-    mock_token_mgr = MagicMock()
-    mock_token_mgr.get_approval_key.return_value = "dummy_app_key"
+def test_mask_string():
+    assert mask_string("") == "N/A"
+    assert mask_string("12345", 4, 2) == "*****"
+    masked = mask_string("1234567890", 2, 2)
+    assert masked.startswith("12")
+    assert masked.endswith("90")
+    assert "*" in masked
 
-    client = KISWebSocketClient(cfg=cfg, token_mgr=mock_token_mgr)
-    assert client.connection_state == "DISCONNECTED"
-    assert client.is_healthy is False
-    assert client.total_messages_received == 0
-    assert client.last_msg_time == 0.0
 
-    # Simulate arrival of an auth failure frame (OPSP0011)
-    auth_fail_raw = json.dumps({
-        "header": {"tr_id": "H0UNCNT0"},
-        "body": {"msg_cd": "OPSP0011", "msg1": "Invalid approval key: NOT FOUND"}
-    })
+def test_cli_live_safety_gate():
+    """Verify `python main.py live` without `--yes` exits with code 1."""
+    test_args = ["main.py", "live"]
+    with patch.object(sys, "argv", test_args):
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+        assert exc_info.value.code == 1
 
-    async def _test_msg():
-        await client._handle_message(auth_fail_raw)
 
-    asyncio.run(_test_msg())
+def test_cli_check_live_invocation():
+    """Verify `python main.py check-live --skip-ws` calls run_preflight_checks."""
+    test_args = ["main.py", "check-live", "--env", "vts", "--skip-ws"]
+    with patch.object(sys, "argv", test_args):
+        with patch("check_live_readiness.run_preflight_checks", return_value=True) as mock_check:
+            with pytest.raises(SystemExit) as exc:
+                main()
+            assert exc.value.code == 0
+            mock_check.assert_called_once_with(env_override="vts", skip_ws=True)
 
-    assert client.connection_state == "AUTH_FAILED"
-    assert client.is_healthy is False
-    mock_token_mgr.invalidate_approval_key.assert_called_once()
 
-    # Test hard_reconnect resets state
-    async def _test_reconnect():
-        await client.hard_reconnect()
-
-    asyncio.run(_test_reconnect())
-    assert client.connection_state == "DISCONNECTED"
+def test_v4_adapters_readiness_preflight():
+    """Verify check_live_readiness.test_v4_adapters_readiness validates v4 KIS adapters & WS routing."""
+    ok, details = check_live_readiness.test_v4_adapters_readiness(Settings())
+    assert ok is True
+    assert details["status"] == "PASS"
+    assert "NXT=H0UNCNT0, KRX=H0STCNT0" in details["routing"]

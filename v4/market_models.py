@@ -1,6 +1,6 @@
 """
 Market & Event Data Models for Korea Market v4.
-Slotted dataclasses for market regime, causal snapshots, bars, condition candidates, and feed events.
+Slotted dataclasses for session schedules, causal snapshots, bars, condition candidates, and feed events.
 """
 from __future__ import annotations
 
@@ -22,19 +22,11 @@ def shift_from_0900(base_t: time, market_open_time: time) -> time:
 
 
 @dataclass(frozen=True, slots=True)
-class MarketIndexRegime:
-    """Point-in-time market regime, opening index gaps, and trading session schedule."""
+class SessionSchedule:
+    """Trading session open/close schedule for a trading date."""
     trade_date: date
-    ks_gap_pct: float
-    kq_gap_pct: float
-    ks_trend: float = 0.0
-    kq_trend: float = 0.0
-    market_gap_std20: float = 0.85
-    is_bear_market: bool = False
-    dynamic_max_gap: float = 0.85
     market_open_time: time = time(9, 0)
     market_close_time: time = time(15, 30)
-    source: str = "parquet"
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,8 +121,9 @@ class IntradaySnapshot:
 @dataclass(slots=True)
 class MinutePulseEvent:
     """
-    Session pulse driving HTS polling (`is_minute_boundary=False` on sub-second live polls,
-    `True` on minute `M` rollovers and in backtest) and `15:21` timeout checks up to `market_close_time`.
+    Session pulse driving stale-buy cleanup, `15:21` timeout checks up to `market_close_time`,
+    and minute-boundary HTS polling in backtest (`condition_poll_interval_sec is None`).
+    Live housekeeping pulses emit with `is_minute_boundary=False` between minute rollovers.
     """
     dt: datetime
     is_minute_boundary: bool = True

@@ -1,6 +1,6 @@
 """
 Live HTS Condition Search (`HHKST03900400`) & Causal Snapshot Adapter for Korea Market v4.
-Implements `IConditionSearchPort` with strict <= 18 TPS rate limiting and KRX/NXT
+Implements `IConditionSearchPort` with dynamic KIS API TPS rate limiting and KRX/NXT
 regular-session `day_open`/`day_low`/`day_high` isolation from 08:00~08:50 premarket.
 """
 from __future__ import annotations
@@ -10,11 +10,10 @@ import logging
 from datetime import datetime, time
 from typing import Any, Dict, List, Optional, Set
 
-from core.rate_limiter import RateLimiter, get_rate_limiter
+from core.rate_limiter import RateLimiter, compute_condition_poll_min_cycle_sec, get_rate_limiter
 from core.rest_client import KISRestClient
 from v4.adapters.kis._parsers import safe_float as _f
 from v4.adapters.kis._parsers import safe_int as _i
-from v4.adapters.kis.regime_data import load_nxt_symbol_set
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.interfaces import IConditionSearchPort
 from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar
@@ -35,20 +34,21 @@ class KisConditionSearchAdapter(IConditionSearchPort):
         venue: Optional[KisVenueResolver] = None,
     ) -> None:
         self.client = client or KISRestClient()
-        if venue is not None:
-            self.venue = venue
-            self.nxt_symbols: Optional[Set[str]] = (
-                set(venue.nxt_symbols) if venue.has_nxt_metadata else None
-            )
-        else:
-            self.nxt_symbols = (
-                nxt_symbols if nxt_symbols is not None else load_nxt_symbol_set(nxt_file)
-            )
-            self.venue = KisVenueResolver(self.nxt_symbols)
+        self.venue = KisVenueResolver.from_config(venue, nxt_symbols, nxt_file)
         self.market_open_time = market_open_time
-        self.limiter = rate_limiter or get_rate_limiter(getattr(self.client.cfg, "env", "real"))
-        if self.limiter.rate > 18.0:
-            self.limiter = RateLimiter(rate=18.0, capacity=18.0)
+        client_limiter = getattr(self.client, "limiter", None)
+        if rate_limiter is not None:
+            self.limiter = rate_limiter
+        elif isinstance(client_limiter, RateLimiter):
+            self.limiter = client_limiter
+        else:
+            self.limiter = get_rate_limiter(getattr(getattr(self.client, "cfg", None), "env", "real"))
+        self.rest_call_count: int = 0
+        self._last_dropped_log_key: Dict[str, tuple] = {}
+
+    def compute_min_cycle_sec(self, calls_in_cycle: int = 1) -> float:
+        """Computes minimum condition-poll cycle seconds from active KIS API TPS."""
+        return compute_condition_poll_min_cycle_sec(self.limiter.rate, calls_in_cycle=calls_in_cycle)
 
     def set_market_open_time(self, market_open_time: time) -> None:
         """Updates regular-session open time (e.g., 10:00 on CSAT/New Year days)."""
@@ -57,14 +57,27 @@ class KisConditionSearchAdapter(IConditionSearchPort):
     def _is_nxt(self, symbol: str) -> Optional[bool]:
         return self.venue.is_nxt_or_none(symbol)
 
+    async def _acquire_if_unshared(self) -> None:
+        """Acquires limiter only when not already shared with `self.client.limiter` (avoids 2x token burn)."""
+        if self.limiter is not getattr(self.client, "limiter", None):
+            await self.limiter.acquire_async()
+
     async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
-        """Polls `HHKST03900400` (`seq="0"` or `"1"`) rate-limited <= 18 TPS."""
-        await self.limiter.acquire_async()
-        rows = await asyncio.to_thread(self.client.get_condition_search_result, seq)
+        """Polls `HHKST03900400` (`seq="0"` or `"1"`) via shared rate limiter; returns `[]` on failure."""
+        try:
+            await self._acquire_if_unshared()
+            self.rest_call_count += 1
+            rows = await asyncio.to_thread(self.client.get_condition_search_result, seq)
+        except Exception as exc:
+            logger.warning("poll_candidates(seq=%s) failed: %s", seq, exc)
+            return []
         candidates: List[ConditionCandidate] = []
-        for row in rows or []:
+        dropped_codes: List[str] = []
+        raw_rows = rows or []
+        for row in raw_rows:
             sym = str(row.get("code") or row.get("stck_shrn_iscd") or "").strip()
             if len(sym) != 6 or not sym.isdigit():
+                dropped_codes.append(sym or "<empty>")
                 continue
             candidates.append(
                 ConditionCandidate(
@@ -81,6 +94,15 @@ class KisConditionSearchAdapter(IConditionSearchPort):
                     cttr=_f(row.get("cttr")),
                 )
             )
+        if dropped_codes:
+            seq_key = str(seq)
+            dedup_key = (as_of.strftime("%Y%m%d%H%M"), seq_key, tuple(dropped_codes))
+            if self._last_dropped_log_key.get(seq_key) != dedup_key:
+                self._last_dropped_log_key[seq_key] = dedup_key
+                logger.info(
+                    "poll_candidates(seq=%s) filtered non-6digit symbols: raw_count=%d kept=%d dropped=%s",
+                    seq_key, len(raw_rows), len(candidates), dropped_codes[:10],
+                )
         return candidates
 
     async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]:
@@ -96,13 +118,15 @@ class KisConditionSearchAdapter(IConditionSearchPort):
 
         if is_nxt is not False:
             try:
-                await self.limiter.acquire_async()
+                await self._acquire_if_unshared()
+                self.rest_call_count += 1
                 un_out = await asyncio.to_thread(self.client.get_current_price, symbol, "UN") or {}
             except Exception as exc:
                 logger.warning("get_current_price(%s, UN) failed: %s", symbol, exc)
 
         try:
-            await self.limiter.acquire_async()
+            await self._acquire_if_unshared()
+            self.rest_call_count += 1
             j_out = await asyncio.to_thread(self.client.get_current_price, symbol, "J") or {}
         except Exception as exc:
             logger.warning("get_current_price(%s, J) failed: %s", symbol, exc)
@@ -147,26 +171,18 @@ class KisConditionSearchAdapter(IConditionSearchPort):
             cum_volume=_i(turn_src.get("acml_vol")),
             is_nxt_eligible=bool(resolved_nxt),
             source="UN+J" if resolved_nxt else "J",
-            prev_close=_f(j_out.get("stck_prdy_clpr")) or _f(un_out.get("stck_prdy_clpr")),
+            prev_close=(
+                _f(j_out.get("stck_sdpr"))
+                or _f(j_out.get("stck_prdy_clpr"))
+                or _f(un_out.get("stck_sdpr"))
+                or _f(un_out.get("stck_prdy_clpr"))
+            ),
         )
 
-    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> List[MinuteBar]:
-        """Fetches regular-session (>= market_open_time, volume > 0) 1m bars up to `as_of`."""
-        to_hour = as_of.strftime("%H%M%S")
-        raw_bars: List[Dict[str, Any]] = []
-        for m_div in self.venue.minute_bar_divs():
-            try:
-                await self.limiter.acquire_async()
-                raw_bars = await asyncio.to_thread(
-                    self.client.get_today_minute_bars, symbol, to_hour, m_div
-                )
-                if raw_bars:
-                    break
-            except Exception as exc:
-                logger.warning("get_today_minute_bars(%s, %s) failed: %s", symbol, m_div, exc)
-        if not raw_bars:
-            return []
-
+    def _parse_regular_minute_bars(
+        self, symbol: str, raw_bars: List[Dict[str, Any]], as_of: datetime
+    ) -> List[MinuteBar]:
+        """Parses raw KIS minute rows into regular-session (>= market_open_time, volume > 0) MinuteBars."""
         as_of_time = as_of.time()
         parsed: List[MinuteBar] = []
         for row in raw_bars:
@@ -207,6 +223,33 @@ class KisConditionSearchAdapter(IConditionSearchPort):
                     source="kis_rest",
                 )
             )
+        return parsed
+
+    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> List[MinuteBar]:
+        """Fetches regular-session (>= market_open_time, volume > 0) 1m bars up to `as_of`."""
+        to_hour = as_of.strftime("%H%M%S")
+        fn = self.client.get_today_minute_bars
+        # Disable internal fallback on real KISRestClient so ordered divs never double-loop (e.g. UN->J then J->UN).
+        disable_inner_fallback = getattr(fn, "__func__", None) is KISRestClient.get_today_minute_bars
+        parsed: List[MinuteBar] = []
+        for m_div in self.venue.minute_bar_divs(symbol):
+            try:
+                await self._acquire_if_unshared()
+                self.rest_call_count += 1
+                if disable_inner_fallback:
+                    raw_bars = await asyncio.to_thread(fn, symbol, to_hour, m_div, False)
+                else:
+                    raw_bars = await asyncio.to_thread(fn, symbol, to_hour, m_div)
+            except Exception as exc:
+                logger.warning("get_today_minute_bars(%s, %s) failed: %s", symbol, m_div, exc)
+                continue
+            if not raw_bars:
+                continue
+            parsed = self._parse_regular_minute_bars(symbol, raw_bars, as_of)
+            if parsed:
+                break
+        if not parsed:
+            return []
 
         parsed.sort(key=lambda b: b.dt)
         if len(parsed) > 1:

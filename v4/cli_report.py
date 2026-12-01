@@ -33,7 +33,7 @@ def render_init_banner(
         Panel(
             f"[bold cyan]Korea Market v4 Unified Backtest Engine[/bold cyan]\n"
             f"• Exec Mode : [yellow]{args.mode.upper()}[/yellow] | Strategy: [yellow]{args.scanner}[/yellow]{parity_info}\n"
-            f"• Regime    : [magenta]{getattr(args, 'regime_mode', 'all_weather')}[/magenta] | Sizing: [green]{slots_info}[/green]\n"
+            f"• Sizing    : [green]{slots_info}[/green]\n"
             f"• Range     : [white]{args.start or 'Full'} ~ {args.end or 'Latest'}[/white]\n"
             f"• Capital   : [white]{capital:,.0f} KRW[/white]\n"
             f"• Data Dir  : [dim]{data_dir}[/dim]",

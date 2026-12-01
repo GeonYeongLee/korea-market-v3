@@ -1,18 +1,18 @@
 """
-KIS WebSocket Frame Parser & Quiet-Bar Wall-Clock Accumulator for Korea Market v4.
+KIS WebSocket Frame Parser for Korea Market v4.
 Handles multi-record (`cnt > 1`) `H0UNCNT0`/`H0STCNT0` tick frames, AES-encrypted
-`H0STCNI0`/`H0STCNI9` execution notices, and `M+1:00.1` quiet-symbol bar rollover.
+`H0STCNI0`/`H0STCNI9` execution notices, and JSON control/subscription frames.
 """
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from v4.adapters.kis._parsers import safe_float as _sf
 from v4.adapters.kis._parsers import safe_int as _si
-from v4.adapters.kis.bar_accumulator import BarAccumulator, _FormingBarState  # noqa: F401
 from v4.models import TickEvent
 
 try:
@@ -167,7 +167,6 @@ def parse_execution_notice(
 
 def build_ws_sub_payload(symbol: str, tr_id: str, tr_type: str, approval_key: str) -> str:
     """Builds JSON subscription payload for KIS WebSocket."""
-    import json
     return json.dumps({
         "header": {
             "approval_key": approval_key,
@@ -181,19 +180,22 @@ def build_ws_sub_payload(symbol: str, tr_id: str, tr_type: str, approval_key: st
 
 def parse_ws_control_frame(raw: str) -> Dict[str, Any]:
     """Parses JSON control frame; flags `pingpong` or `auth_failed` and extracts AES key/IV."""
-    import json
     try:
         data = json.loads(raw)
     except Exception:
         return {}
-    tr_id = data.get("header", {}).get("tr_id")
+    tr_id = str(data.get("header", {}).get("tr_id") or "")
     if tr_id == "PINGPONG":
-        return {"pingpong": True}
+        return {"pingpong": True, "tr_id": tr_id}
     body = data.get("body", {})
     msg_cd, msg1 = body.get("msg_cd"), str(body.get("msg1", ""))
-    if msg_cd in ("OPSP0011", "OPSP0012", "OPSP0013") or "invalid approval" in msg1.lower() or "not found" in msg1.lower():
-        return {"auth_failed": True, "msg_cd": msg_cd, "msg1": msg1}
+    if (
+        msg_cd in ("OPSP0011", "OPSP0012", "OPSP0013")
+        or "invalid approval" in msg1.lower()
+        or "not found" in msg1.lower()
+    ):
+        return {"auth_failed": True, "tr_id": tr_id, "msg_cd": msg_cd, "msg1": msg1}
     out = body.get("output", {})
     if tr_id in ("H0STCNI0", "H0STCNI9") and out:
-        return {"aes_iv": out.get("iv"), "aes_key": out.get("key")}
+        return {"tr_id": tr_id, "aes_iv": out.get("iv"), "aes_key": out.get("key")}
     return {}

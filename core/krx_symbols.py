@@ -20,6 +20,9 @@ from config.settings import settings
 
 logger = logging.getLogger("kis.symbols")
 
+DEFAULT_NXT_SYMBOLS_PATH: str = "data/metadata/nxt_symbols.json"
+DEFAULT_MARKET_MAP_PATH: str = "data/metadata/market_map.json"
+
 _symbol_to_name: Dict[str, str] = {}
 _name_to_symbol: Dict[str, str] = {}
 _nxt_symbols: Set[str] = set()
@@ -31,13 +34,20 @@ def _clean_name(name: str) -> str:
     return re.sub(r"\s{2,}.*$", "", name).strip()
 
 
-def _load_local_metadata() -> Dict[str, str]:
-    """Attempt loading symbols from local market_map.json."""
-    candidates = [
+def load_market_map(path: Optional[str | Path] = None) -> Dict[str, str]:
+    """Load symbol-to-cleaned-name mapping from market_map.json with local metadata fallbacks."""
+    candidates: list[Path] = []
+    if path:
+        candidates.append(Path(path))
+    candidates.extend([
         settings.data_dir / "metadata" / "market_map.json",
         Path(__file__).resolve().parent.parent / "data" / "metadata" / "market_map.json",
-    ]
+    ])
+    seen: Set[Path] = set()
     for p in candidates:
+        if p in seen:
+            continue
+        seen.add(p)
         if p.exists():
             try:
                 with open(p, "r", encoding="utf-8") as f:
@@ -84,7 +94,7 @@ def refresh_krx_symbols(force_download: bool = False) -> Dict[str, str]:
 
     # Fall back to local metadata if download returned nothing
     if not downloaded:
-        downloaded = _load_local_metadata()
+        downloaded = load_market_map()
 
     if downloaded:
         _symbol_to_name = downloaded
@@ -204,12 +214,7 @@ def get_nxt_symbols() -> Set[str]:
     return set(_nxt_symbols)
 
 
-def is_nxt_symbol(symbol: str) -> bool:
-    """Returns True if symbol is eligible for integrated NXT+KRX tick stream (H0UNCNT0)."""
-    return str(symbol).strip() in get_nxt_symbols()
-
-
-def load_nxt_symbol_set(nxt_file: Optional[str]) -> Optional[Set[str]]:
+def load_nxt_symbol_set(nxt_file: Optional[str] = DEFAULT_NXT_SYMBOLS_PATH) -> Optional[Set[str]]:
     """Loads NXT-eligible 6-digit symbol codes from JSON metadata if present."""
     if not nxt_file or not os.path.exists(nxt_file):
         return None

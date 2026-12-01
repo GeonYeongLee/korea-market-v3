@@ -13,12 +13,12 @@ from v4.interfaces import IEntryComponent, IExitComponent, IScannerComponent
 from v4.models import (
     EntrySignal,
     ExecutionMode,
-    MarketIndexRegime,
     MinuteBar,
     OrderEvent,
     OrderSide,
     OrderStatus,
     Position,
+    SessionSchedule,
     SymbolFeatures,
 )
 from v4.strategy.exit import make_ref_bar_dict
@@ -38,7 +38,6 @@ class CompositeStrategyV4:
         max_daily_positions: int = 2,
         base_slots: int = 2,
         dynamic_slots: bool = True,
-        regime_mode: str = "all_weather",
         execution_mode: ExecutionMode = "pessimistic",
         name: str = "Composite_all_weather_v4",
     ) -> None:
@@ -49,7 +48,6 @@ class CompositeStrategyV4:
         self.base_max_daily_positions = self.max_daily_positions = int(max_daily_positions)
         self.base_slots = int(base_slots)
         self.dynamic_slots = dynamic_slots
-        self.regime_mode = regime_mode
         self.execution_mode: ExecutionMode = execution_mode
         self.name = name
 
@@ -83,15 +81,6 @@ class CompositeStrategyV4:
     def is_locked_out(self, symbol: str) -> bool:
         return self._rejection_counts.get(symbol, 0) >= 3
 
-    def sync_capital_with_balance(self, available_cash: float) -> None:
-        if available_cash <= 0.0:
-            return
-        self.effective_capital = available_cash * 0.995 if available_cash < self.total_capital else self.total_capital
-        if self.max_daily_positions > 0:
-            self.current_slot_notional = self.effective_capital / self.max_daily_positions
-            if hasattr(self.entry, "target_notional"):
-                self.entry.target_notional = self.current_slot_notional
-
     def compute_order_quantity(self, collar_cap_price: float, available_cash: Optional[float] = None) -> int:
         if self.current_slot_notional <= 0.0 or collar_cap_price <= 0.0:
             return 0
@@ -116,7 +105,7 @@ class CompositeStrategyV4:
         context_or_date: Any,
         current_date: Optional[date] = None,
         *,
-        regime: Optional[MarketIndexRegime] = None,
+        session: Optional[SessionSchedule] = None,
         features: Optional[Dict[str, SymbolFeatures]] = None,
         prev_closes: Optional[Dict[str, float]] = None,
         cash: Optional[float] = None,
@@ -157,8 +146,8 @@ class CompositeStrategyV4:
         if hasattr(self.entry, "target_notional"):
             self.entry.target_notional = self.current_slot_notional
 
-        m_open = regime.market_open_time if regime is not None else time(9, 0)
-        m_close = regime.market_close_time if regime is not None else time(15, 30)
+        m_open = session.market_open_time if session is not None else time(9, 0)
+        m_close = session.market_close_time if session is not None else time(15, 30)
         self.scanner.on_day_open(
             d,
             prev_closes=prev_closes,

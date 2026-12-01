@@ -12,7 +12,7 @@ from typing import Dict, List, Optional
 
 from v4.adapters.backtest._causal_state import CausalDayState
 from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex, resolve_data_dir
-from v4.interfaces import IConditionSearchPort, IRegimeDataPort
+from v4.interfaces import IConditionSearchPort, IMarketDataPort
 from v4.market_models import shift_from_0900
 from v4.models import ConditionCandidate, ExecutionMode, IntradaySnapshot, MinuteBar
 
@@ -22,7 +22,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
     def __init__(
         self,
-        regime_data: Optional[IRegimeDataPort] = None,
+        market_data: Optional[IMarketDataPort] = None,
         execution_mode: ExecutionMode = "pessimistic",
         min_gap_pct: Optional[float] = 0.000,
         max_gap_pct: Optional[float] = 0.060,
@@ -32,7 +32,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         day_store: Optional[CurrentDayStore] = None,
         optimistic_prior_mae: bool = True,
     ) -> None:
-        self.regime_data = regime_data
+        self.market_data = market_data
         self.execution_mode: ExecutionMode = execution_mode
         self.min_gap_pct = min_gap_pct
         self.max_gap_pct = max_gap_pct
@@ -71,12 +71,12 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         if self._meta_date == trade_date:
             return
         self._meta_date = trade_date
-        if self.regime_data is None:
+        if self.market_data is None:
             self._prev_closes = {}
             self._nxt_flags = {}
             return
-        pcs = await self.regime_data.get_prev_closes(trade_date)
-        feats = await self.regime_data.get_symbol_features(trade_date)
+        pcs = await self.market_data.get_prev_closes(trade_date)
+        feats = await self.market_data.get_symbol_features(trade_date)
         self._prev_closes = dict(pcs)
         self._nxt_flags = {sym: f.is_nxt_eligible for sym, f in feats.items()}
 

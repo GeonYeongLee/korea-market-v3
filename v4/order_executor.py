@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Set
 
 from v4.audit_sink import NullAuditSink
 from v4.interfaces import IAuditSink, IBrokerPort, IClock, IRiskGuard
@@ -30,6 +30,8 @@ logger = logging.getLogger("korea_market.v4.order_executor")
 class OrderExecutor:
     """Owns the canonical OrderEvent asyncio.Queue and coordinates order lifecycle with IBrokerPort."""
 
+    _TERMINAL_STATUSES = (OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED)
+
     def __init__(
         self,
         strategy: CompositeStrategyV4,
@@ -50,10 +52,12 @@ class OrderExecutor:
 
         self._order_queue: asyncio.Queue[OrderEvent] = asyncio.Queue()
         self._buy_submit_times: Dict[str, datetime] = {}
+        self._terminal_order_ids: Set[str] = set()
         self.broker.on_execution_event(self._enqueue_order_event)
 
     def reset_day(self) -> None:
         self._buy_submit_times.clear()
+        self._terminal_order_ids.clear()
 
     def _enqueue_order_event(self, event: OrderEvent) -> None:
         self._order_queue.put_nowait(event)
@@ -81,12 +85,32 @@ class OrderExecutor:
         while not self._order_queue.empty():
             ev = self._order_queue.get_nowait()
             drained.append(ev)
-            self._process_order_event(ev)
-            if ev.side == OrderSide.SELL and ev.status == OrderStatus.FILLED:
+            processed = self._process_order_event(ev)
+            if processed and ev.side == OrderSide.SELL and ev.status == OrderStatus.FILLED:
                 await self._maybe_unsubscribe_idle(ev.symbol)
         return drained
 
-    def _process_order_event(self, ev: OrderEvent) -> None:
+    def _is_duplicate_terminal(self, ev: OrderEvent) -> bool:
+        return bool(ev.order_id) and ev.order_id in self._terminal_order_ids
+
+    def _reconcile_submit_result(self, ret: OrderEvent, drained: List[OrderEvent]) -> bool:
+        """Processes `ret` if non-PENDING and not already drained/terminal; returns True if already handled."""
+        already_handled = any(self._matches_event(ev, ret) for ev in drained) or self._is_duplicate_terminal(ret)
+        if ret.status != OrderStatus.PENDING and not already_handled:
+            self._process_order_event(ret)
+        return already_handled
+
+    def _process_order_event(self, ev: OrderEvent) -> bool:
+        if self._is_duplicate_terminal(ev):
+            logger.debug(
+                "Skipping post-terminal OrderEvent %s (%s %s)",
+                ev.order_id, ev.symbol, ev.status.value,
+            )
+            return False
+        is_terminal = ev.status in self._TERMINAL_STATUSES
+        if is_terminal and ev.order_id:
+            self._terminal_order_ids.add(ev.order_id)
+
         self.audit_sink.emit(
             "ORDER_EVENT",
             ev.dt or self.clock.now(),
@@ -101,10 +125,11 @@ class OrderExecutor:
         )
         if ev.side == OrderSide.SELL and ev.status == OrderStatus.FILLED:
             self.risk_guard.on_trade_completed(ev.net_pnl)
-        if ev.status in (OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED):
+        if is_terminal:
             self._buy_submit_times.pop(ev.order_id, None)
         pos = self.broker.get_position(ev.symbol)
         self.strategy.handle_order_event(ev, pos)
+        return True
 
     async def cancel_stale_buy_orders(self, now_dt: datetime) -> None:
         for pend in self.broker.get_pending_orders():
@@ -173,11 +198,10 @@ class OrderExecutor:
                 self.strategy.entry.rollback_entered_symbol(symbol)
             return None
 
-        if ret.order_id and ret.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED):
+        if ret.order_id and ret.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED) and ret.order_id not in self._terminal_order_ids:
             self._buy_submit_times[ret.order_id] = ret.submitted_at or self.clock.now()
         drained = await self.drain_order_events()
-        if ret.status != OrderStatus.PENDING and not any(self._matches_event(ev, ret) for ev in drained):
-            self._process_order_event(ret)
+        self._reconcile_submit_result(ret, drained)
         return self.broker.get_position(symbol)
 
     async def submit_exit_order(
@@ -206,8 +230,6 @@ class OrderExecutor:
             return
 
         drained = await self.drain_order_events()
-        matched = any(self._matches_event(ev, ret) for ev in drained)
-        if ret.status != OrderStatus.PENDING and not matched:
-            self._process_order_event(ret)
-        if not (matched and ret.status == OrderStatus.FILLED):
+        already_handled = self._reconcile_submit_result(ret, drained)
+        if not (already_handled and ret.status == OrderStatus.FILLED):
             await self._maybe_unsubscribe_idle(symbol)

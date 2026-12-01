@@ -1,38 +1,54 @@
 """
-Unit and Contract Verification Tests for UniversalStrategyAuditor.
-Verifies both production strategy compliance and fault-injection detection power.
+Unit and Contract Verification Tests for UniversalStrategyAuditor (Korea Market v4).
+Verifies both production CompositeStrategyV4 compliance and fault-injection detection power.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, time
-from typing import Optional, List, Dict, Any
-import pytest
+import argparse
+from datetime import date, time
+from typing import Any, Dict, List, Optional
 
-from engine.models import MinuteBar, Position, EntrySignal, ExitSignal, OrderType
-from strategy.base import IScanner, IEntryRule, IExitPolicy
-from strategy.composite import CompositeStrategy
-from strategy.registry import build_strategy
-from audit.scanner_verifier import ScannerContractVerifier
 from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
+from audit.scanner_verifier import ScannerContractVerifier
 from audit.universal_auditor import UniversalStrategyAuditor
+from v4.interfaces import IEntryComponent, IExitComponent, IScannerComponent
+from v4.models import (
+    ConditionCandidate,
+    EntrySignal,
+    ExecutionMode,
+    ExitSignal,
+    IntradaySnapshot,
+    MinuteBar,
+    OrderType,
+    Position,
+    SymbolFeatures,
+    TickEvent,
+)
+from v4.strategy.composite import CompositeStrategyV4
+from v4.strategy.factory import build_v4_strategy
 
 
 # ============================================================================
 # 1. Faulty Mock Components (for Verifier Defect Detection Verification)
 # ============================================================================
 
-class BuggyLookaheadScanner(IScanner):
+class BuggyLookaheadScanner(IScannerComponent):
     """Buggy Scanner that alters past candidate decision based on future bars."""
     name = "buggy_lookahead_scanner"
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._history: List[MinuteBar] = []
 
-    def filter_universe(self, current_date: date) -> Optional[List[str]]:
-        return None
-
-    def on_day_open(self, current_date: date) -> None:
+    def on_day_open(
+        self,
+        current_date: date,
+        prev_closes: Optional[Dict[str, float]] = None,
+        features: Optional[Dict[str, SymbolFeatures]] = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: Optional[ExecutionMode] = None,
+    ) -> None:
         self._history.clear()
 
     def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
@@ -42,99 +58,206 @@ class BuggyLookaheadScanner(IScanner):
             return [bar.symbol]
         return None
 
+    def evaluate_candidate(
+        self,
+        cand: ConditionCandidate,
+        snapshot: Optional[IntradaySnapshot] = None,
+        recent_bars: Optional[List[MinuteBar]] = None,
+    ) -> bool:
+        return False
 
-class BuggyZeroDivScanner(IScanner):
+
+class BuggyZeroDivScanner(IScannerComponent):
     """Buggy Scanner that unhandledly crashes on zero open price."""
     name = "buggy_zero_div_scanner"
 
-    def filter_universe(self, current_date: date) -> Optional[List[str]]:
-        return None
+    def on_day_open(
+        self,
+        current_date: date,
+        prev_closes: Optional[Dict[str, float]] = None,
+        features: Optional[Dict[str, SymbolFeatures]] = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: Optional[ExecutionMode] = None,
+    ) -> None:
+        pass
 
     def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
         # Unconditionally divides by open price without checking for 0.0
         pct = (bar.close - bar.open) / bar.open
         return [bar.symbol] if pct > 0.01 else None
 
+    def evaluate_candidate(
+        self,
+        cand: ConditionCandidate,
+        snapshot: Optional[IntradaySnapshot] = None,
+        recent_bars: Optional[List[MinuteBar]] = None,
+    ) -> bool:
+        return False
 
-class BuggyGhostBarEntry(IEntryRule):
+
+class BuggyGhostBarEntry(IEntryComponent):
     """Buggy Entry that peeks at Bar 0 future close to cancel entry."""
     name = "buggy_ghost_bar_entry"
 
-    def on_day_open(self, current_date: date) -> None:
+    def on_day_open(
+        self,
+        current_date: date,
+        features: Optional[Dict[str, SymbolFeatures]] = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+    ) -> None:
         pass
 
-    def evaluate_entry(self, symbol: str, bar: MinuteBar, tick=None, context_state=None) -> Optional[EntrySignal]:
+    def evaluate_entry(
+        self,
+        symbol: str,
+        bar: Optional[MinuteBar] = None,
+        tick: Optional[TickEvent] = None,
+        context_state: Optional[Dict[str, Any]] = None,
+    ) -> Optional[EntrySignal]:
         # Breaches Lookahead: Refuses to enter if in-flight candle dumps before close
-        if bar.high >= 52000.0 and bar.close >= 50000.0:
-            return EntrySignal(symbol, bar.dt, trigger_price=52000, collar_cap_price=52200)
+        if bar is not None and bar.high >= 52000.0 and bar.close >= 50000.0:
+            return EntrySignal(symbol, bar.dt, trigger_price=52000.0, collar_cap_price=52200.0)
         return None
 
 
-class BuggyTickEntry(IEntryRule):
+class BuggyTickEntry(IEntryComponent):
     """Buggy Entry that generates invalid KRX tick increments (e.g. 10 KRW on 50,000+ KRW)."""
     name = "buggy_tick_entry"
 
-    def on_day_open(self, current_date: date) -> None:
+    def on_day_open(
+        self,
+        current_date: date,
+        features: Optional[Dict[str, SymbolFeatures]] = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+    ) -> None:
         pass
 
-    def evaluate_entry(self, symbol: str, bar: MinuteBar, tick=None, context_state=None) -> Optional[EntrySignal]:
+    def evaluate_entry(
+        self,
+        symbol: str,
+        bar: Optional[MinuteBar] = None,
+        tick: Optional[TickEvent] = None,
+        context_state: Optional[Dict[str, Any]] = None,
+    ) -> Optional[EntrySignal]:
+        if bar is None:
+            return None
         # 52,345 KRW is invalid on KRX (must be 100 KRW tick -> 52,300 or 52,400)
         return EntrySignal(symbol, bar.dt, trigger_price=52345.0, collar_cap_price=52345.0)
 
 
-class BuggyMultiFireEntry(IEntryRule):
+class BuggyMultiFireEntry(IEntryComponent):
     """Buggy Entry that repeatedly fires on every single bar."""
     name = "buggy_multi_fire_entry"
 
-    def on_day_open(self, current_date: date) -> None:
+    def on_day_open(
+        self,
+        current_date: date,
+        features: Optional[Dict[str, SymbolFeatures]] = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+    ) -> None:
         pass
 
-    def evaluate_entry(self, symbol: str, bar: MinuteBar, tick=None, context_state=None) -> Optional[EntrySignal]:
-        return EntrySignal(symbol, bar.dt, trigger_price=52000, collar_cap_price=52200)
+    def evaluate_entry(
+        self,
+        symbol: str,
+        bar: Optional[MinuteBar] = None,
+        tick: Optional[TickEvent] = None,
+        context_state: Optional[Dict[str, Any]] = None,
+    ) -> Optional[EntrySignal]:
+        if bar is None:
+            return None
+        return EntrySignal(symbol, bar.dt, trigger_price=52000.0, collar_cap_price=52200.0)
 
 
-class BuggyRegressingSlExit(IExitPolicy):
+class BuggyRegressingSlExit(IExitComponent):
     """Buggy Exit whose stop-loss regresses downwards when price pulls back."""
     name = "buggy_regressing_sl_exit"
+
+    def on_day_open(
+        self,
+        current_date: date,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: Optional[ExecutionMode] = None,
+    ) -> None:
+        pass
 
     def on_position_opened(self, position: Position) -> None:
         position.stop_loss_price = position.avg_price * 0.98
 
-    def evaluate_exit(self, position: Position, bar=None, tick=None) -> Optional[ExitSignal]:
+    def evaluate_exit(
+        self,
+        position: Position,
+        bar: Optional[MinuteBar] = None,
+        tick: Optional[TickEvent] = None,
+    ) -> Optional[ExitSignal]:
         # Fatal flaw: sets SL relative to current lower close, allowing SL to drop!
-        if bar:
+        if bar is not None:
             position.stop_loss_price = bar.close * 0.98
         return None
 
 
-class BuggyOptimisticAmbiguityExit(IExitPolicy):
+class BuggyOptimisticAmbiguityExit(IExitComponent):
     """Buggy Exit that awards Take-Profit on ambiguous bars under pessimistic mode."""
     name = "buggy_optimistic_ambiguity_exit"
 
-    def __init__(self, ambiguity_mode: str = "pessimistic"):
-        self.ambiguity_mode = ambiguity_mode
+    def __init__(self, execution_mode: ExecutionMode = "pessimistic") -> None:
+        self.execution_mode = execution_mode
+
+    def on_day_open(
+        self,
+        current_date: date,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: Optional[ExecutionMode] = None,
+    ) -> None:
+        if execution_mode is not None:
+            self.execution_mode = execution_mode
 
     def on_position_opened(self, position: Position) -> None:
         position.stop_loss_price = 49000.0
         position.take_profit_price = 53000.0
 
-    def evaluate_exit(self, position: Position, bar=None, tick=None) -> Optional[ExitSignal]:
+    def evaluate_exit(
+        self,
+        position: Position,
+        bar: Optional[MinuteBar] = None,
+        tick: Optional[TickEvent] = None,
+    ) -> Optional[ExitSignal]:
         # Always evaluates TP first regardless of pessimism
-        if bar and bar.high >= position.take_profit_price:
+        if bar is not None and bar.high >= position.take_profit_price:
             return ExitSignal(position.symbol, bar.dt, OrderType.LIMIT, position.take_profit_price, "TAKE_PROFIT")
-        if bar and bar.low <= position.stop_loss_price:
+        if bar is not None and bar.low <= position.stop_loss_price:
             return ExitSignal(position.symbol, bar.dt, OrderType.MARKET, position.stop_loss_price, "STOP_LOSS")
         return None
 
 
-class BuggyNoTimeoutExit(IExitPolicy):
-    """Buggy Exit that ignores 15:15 hard timeout."""
+class BuggyNoTimeoutExit(IExitComponent):
+    """Buggy Exit that ignores 15:21 hard timeout."""
     name = "buggy_no_timeout_exit"
+
+    def on_day_open(
+        self,
+        current_date: date,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: Optional[ExecutionMode] = None,
+    ) -> None:
+        pass
 
     def on_position_opened(self, position: Position) -> None:
         position.stop_loss_price = position.avg_price * 0.98
 
-    def evaluate_exit(self, position: Position, bar=None, tick=None) -> Optional[ExitSignal]:
+    def evaluate_exit(
+        self,
+        position: Position,
+        bar: Optional[MinuteBar] = None,
+        tick: Optional[TickEvent] = None,
+    ) -> Optional[ExitSignal]:
         # Completely omits timeout check, exposing positions to overnight risk
         return None
 
@@ -144,66 +267,29 @@ class BuggyNoTimeoutExit(IExitPolicy):
 # ============================================================================
 
 def test_production_composite_strategies_audit_pass():
-    """Validates that all standard registry strategy combinations pass 100% of audit contracts."""
+    """Validates that v4 All-Weather CompositeStrategyV4 passes 100% of audit contracts in both modes."""
     auditor = UniversalStrategyAuditor()
+    default_args = argparse.Namespace(
+        scanner="all_weather",
+        entry="all_weather",
+        exit="all_weather",
+        dynamic=True,
+        capital=10_000_000.0,
+    )
 
-    # Production Combo: morning_leader + morning_breakout + morning_leader (pessimistic mode)
-    strat1 = build_strategy("morning_leader", "morning_breakout", "morning_leader", ambiguity_mode="pessimistic")
-    assert strat1.scanner.min_body_pct == 0.035
-    assert strat1.scanner.min_cum_turnover == 1_000_000_000.0
-    report1 = auditor.audit(strat1)
-    assert report1.passed is True
-    assert report1.total_checks == 14
-    assert report1.passed_checks == 14
+    strat_pess = build_v4_strategy(default_args, execution_mode="pessimistic")
+    assert strat_pess.scanner.min_body_pct == 0.035
+    assert strat_pess.scanner.min_cum_turnover == 1_000_000_000.0
+    report_pess = auditor.audit(strat_pess)
+    assert report_pess.passed is True, [r for r in report_pess.results if not r.passed]
+    assert report_pess.total_checks == 14
+    assert report_pess.passed_checks == 14
 
-    # Production Combo: morning_leader + morning_breakout + morning_leader (optimistic mode)
-    strat2 = build_strategy("morning_leader", "morning_breakout", "morning_leader", ambiguity_mode="optimistic")
-    report2 = auditor.audit(strat2)
-    assert report2.passed is True
-    assert report2.total_checks == 14
-    assert report2.passed_checks == 14
-
-    # Dynamic Leader Combo: morning_leader + morning_breakout + dynamic_leader (pessimistic mode)
-    strat3 = build_strategy("morning_leader", "morning_breakout", "dynamic_leader", ambiguity_mode="pessimistic")
-    report3 = auditor.audit(strat3)
-    assert report3.passed is True
-    assert report3.total_checks == 14
-    assert report3.passed_checks == 14
-
-    # Dynamic Leader Combo: morning_leader + morning_breakout + dynamic_leader (optimistic mode)
-    strat4 = build_strategy("morning_leader", "morning_breakout", "dynamic_leader", ambiguity_mode="optimistic")
-    report4 = auditor.audit(strat4)
-    assert report4.passed is True
-    assert report4.total_checks == 14
-    assert report4.passed_checks == 14
-
-    # Bear Market Dip-Rebound Combo: bear_dip_rebound + vwap_rebound + eod_trend (pessimistic mode)
-    strat5 = build_strategy("bear_dip_rebound", "vwap_rebound", "eod_trend", ambiguity_mode="pessimistic")
-    report5 = auditor.audit(strat5)
-    assert report5.passed is True
-    assert report5.total_checks == 14
-    assert report5.passed_checks == 14
-
-    # Bear Market Dip-Rebound Combo: bear_dip_rebound + vwap_rebound + eod_trend (optimistic mode)
-    strat6 = build_strategy("bear_dip_rebound", "vwap_rebound", "eod_trend", ambiguity_mode="optimistic")
-    report6 = auditor.audit(strat6)
-    assert report6.passed is True
-    assert report6.total_checks == 14
-    assert report6.passed_checks == 14
-
-    # All-Weather Integrated Strategy: all_weather + all_weather + all_weather (pessimistic mode)
-    strat7 = build_strategy("all_weather", "all_weather", "all_weather", ambiguity_mode="pessimistic")
-    report7 = auditor.audit(strat7)
-    assert report7.passed is True
-    assert report7.total_checks == 14
-    assert report7.passed_checks == 14
-
-    # All-Weather Integrated Strategy: all_weather + all_weather + all_weather (optimistic mode)
-    strat8 = build_strategy("all_weather", "all_weather", "all_weather", ambiguity_mode="optimistic")
-    report8 = auditor.audit(strat8)
-    assert report8.passed is True
-    assert report8.total_checks == 14
-    assert report8.passed_checks == 14
+    strat_opt = build_v4_strategy(default_args, execution_mode="optimistic")
+    report_opt = auditor.audit(strat_opt)
+    assert report_opt.passed is True, [r for r in report_opt.results if not r.passed]
+    assert report_opt.total_checks == 14
+    assert report_opt.passed_checks == 14
 
 
 # ============================================================================
@@ -254,7 +340,7 @@ def test_exit_verifier_catches_sl_regression():
 
 def test_exit_verifier_catches_ambiguous_bar_optimism():
     verifier = ExitContractVerifier()
-    res = verifier.verify_ambiguous_bar_defense(BuggyOptimisticAmbiguityExit(ambiguity_mode="pessimistic"))
+    res = verifier.verify_ambiguous_bar_defense(BuggyOptimisticAmbiguityExit(execution_mode="pessimistic"))
     assert res.passed is False
     assert "Pessimistic failure" in res.message
 
@@ -267,9 +353,9 @@ def test_exit_verifier_catches_missing_timeout():
 
 
 def test_universal_auditor_flags_flawed_composite_strategy():
-    """Ensures that a CompositeStrategy assembled with a flawed component fails the overall audit."""
+    """Ensures that a CompositeStrategyV4 assembled with flawed components fails the overall audit."""
     auditor = UniversalStrategyAuditor()
-    flawed_strat = CompositeStrategy(
+    flawed_strat = CompositeStrategyV4(
         scanner=BuggyZeroDivScanner(),
         entry=BuggyTickEntry(),
         exit_policy=BuggyNoTimeoutExit(),

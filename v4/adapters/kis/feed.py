@@ -16,13 +16,12 @@ import websockets
 
 from config.settings import Settings, settings
 from core.auth import TokenManager
+from core.telemetry import telemetry
 from v4.adapters.kis.bar_accumulator import BarAccumulator
 from v4.adapters.kis.clock import KisLiveClock
 from v4.adapters.kis.feed_parser import build_ws_sub_payload
-from v4.adapters.kis.regime_data import load_nxt_symbol_set
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.adapters.kis.ws_session import (
-    SILENCE_WATCHDOG_SEC,
     handle_ws_raw_message,
     run_pulse_and_watchdog_loop,
     run_ws_loop,
@@ -46,26 +45,24 @@ class KisRealtimeFeed(IRealtimeFeedPort):
         clock: Optional[IClock] = None,
         nxt_symbols: Optional[Set[str]] = None,
         nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
+        market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        poll_interval_sec: float = 0.25,
+        poll_interval_sec: float = 0.0,
+        housekeeping_interval_sec: float = 1.0,
         venue: Optional[KisVenueResolver] = None,
     ) -> None:
         self.cfg = cfg or settings
         self.token_mgr = token_mgr or TokenManager(self.cfg)
         self.broker = broker
         self.clock = clock or KisLiveClock()
-        if venue is not None:
-            self.venue = venue
-            self.nxt_symbols: Optional[Set[str]] = set(venue.nxt_symbols)
-        else:
-            self.nxt_symbols = (
-                nxt_symbols if nxt_symbols is not None else load_nxt_symbol_set(nxt_file)
-            )
-            self.venue = KisVenueResolver(self.nxt_symbols)
+        self.venue = KisVenueResolver.from_config(venue, nxt_symbols, nxt_file)
+        self.market_open_time = market_open_time
         self.market_close_time = market_close_time
         self.poll_interval_sec = float(poll_interval_sec)
+        self.housekeeping_interval_sec = float(housekeeping_interval_sec)
 
         self._subscriptions: OrderedDict[str, str] = OrderedDict()  # symbol -> H0UNCNT0 | H0STCNT0
+        self._sub_lock = asyncio.Lock()
         self._accumulator = BarAccumulator()
         self._queue: asyncio.Queue[Optional[MarketEvent]] = asyncio.Queue()
         self._ws: Any = None
@@ -75,9 +72,6 @@ class KisRealtimeFeed(IRealtimeFeedPort):
         self._aes_iv: Optional[str] = None
         self.connection_state: str = "DISCONNECTED"
         self.last_msg_mono: float = 0.0
-
-    def set_broker(self, broker: IBrokerPort) -> None:
-        self.broker = broker
 
     @property
     def ws_url(self) -> str:
@@ -116,34 +110,45 @@ class KisRealtimeFeed(IRealtimeFeedPort):
     async def _send_ws_sub(self, symbol: str, tr_id: str, tr_type: str, approval_key: str) -> None:
         if self.is_connected and self._ws is not None:
             await self._ws.send(build_ws_sub_payload(symbol, tr_id, tr_type, approval_key))
+            telemetry.record_ws_frame(
+                frame_type="SUBSCRIBE" if tr_type == "1" else "UNSUBSCRIBE",
+                tr_id=tr_id,
+                symbol=symbol,
+                data={"tr_type": tr_type},
+            )
 
-    async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
-        """Idempotently subscribes `symbol` (`H0UNCNT0` for NXT, `H0STCNT0` for non-NXT) within 40-slot cap."""
-        if symbol in self._subscriptions:
-            return True
-
-        if len(self._subscriptions) >= MAX_WS_SLOTS:
-            protected = self._protected_symbols()
-            evict_sym = next((s for s in self._subscriptions if s not in protected), None)
-            if evict_sym is None:
-                logger.warning("WS 40-slot cap reached and all symbols are protected; rejecting %s", symbol)
-                return False
-            await self.unsubscribe(evict_sym)
-            logger.info("Evicted unprotected WS symbol %s to make room for %s", evict_sym, symbol)
-
-        tr_id = self._resolve_tr_id(symbol, is_nxt)
-        self._subscriptions[symbol] = tr_id
-        if self.is_connected:
-            approval_key = await asyncio.to_thread(self.token_mgr.get_approval_key)
-            await self._send_ws_sub(symbol, tr_id, "1", approval_key)
-        return True
-
-    async def unsubscribe(self, symbol: str) -> None:
+    async def _unsubscribe_unlocked(self, symbol: str) -> None:
         tr_id = self._subscriptions.pop(symbol, None)
         self._accumulator.discard(symbol)
         if tr_id and self.is_connected:
             approval_key = await asyncio.to_thread(self.token_mgr.get_approval_key)
             await self._send_ws_sub(symbol, tr_id, "2", approval_key)
+
+    async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
+        """Idempotently subscribes `symbol` (`H0UNCNT0` for NXT, `H0STCNT0` for non-NXT) within 40-slot cap."""
+        async with self._sub_lock:
+            if symbol in self._subscriptions:
+                return True
+
+            if len(self._subscriptions) >= MAX_WS_SLOTS:
+                protected = self._protected_symbols()
+                evict_sym = next((s for s in self._subscriptions if s not in protected), None)
+                if evict_sym is None:
+                    logger.warning("WS 40-slot cap reached and all symbols are protected; rejecting %s", symbol)
+                    return False
+                await self._unsubscribe_unlocked(evict_sym)
+                logger.info("Evicted unprotected WS symbol %s to make room for %s", evict_sym, symbol)
+
+            tr_id = self._resolve_tr_id(symbol, is_nxt)
+            self._subscriptions[symbol] = tr_id
+            if self.is_connected:
+                approval_key = await asyncio.to_thread(self.token_mgr.get_approval_key)
+                await self._send_ws_sub(symbol, tr_id, "1", approval_key)
+            return True
+
+    async def unsubscribe(self, symbol: str) -> None:
+        async with self._sub_lock:
+            await self._unsubscribe_unlocked(symbol)
 
     async def start(self) -> None:
         if self._running:
@@ -163,16 +168,23 @@ class KisRealtimeFeed(IRealtimeFeedPort):
             self._ws = None
 
     async def stop(self) -> None:
+        was_connected = self.is_connected or self.connection_state == "CONNECTED"
         self._running = False
         self.connection_state = "DISCONNECTED"
         await self._close_ws()
-        for t in self._tasks:
-            t.cancel()
+        if was_connected:
+            telemetry.record_ws_frame(frame_type="DISCONNECT", tr_id="WS", data={"reason": "stop"})
+        tasks = list(self._tasks)
         self._tasks.clear()
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         await self._queue.put(None)
 
     async def hard_reconnect(self) -> None:
         logger.warning("Initiating hard WS reconnect (silence watchdog / auth reset)...")
+        telemetry.record_ws_frame(frame_type="DISCONNECT", tr_id="WS", data={"reason": "hard_reconnect"})
         await asyncio.to_thread(self.token_mgr.invalidate_approval_key)
         self.connection_state = "DISCONNECTED"
         await self._close_ws()

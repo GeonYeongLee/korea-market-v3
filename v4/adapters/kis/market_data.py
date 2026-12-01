@@ -1,0 +1,189 @@
+"""
+Live Session Calendar & t-1 Symbol Features Adapter for Korea Market v4.
+Implements `IMarketDataPort` using `LATE_OPEN_CALENDAR` (zero KIS API calls),
+`DynamicFeatureProvider` with `live_only=True` (ATR20/ADTO20), weekday parquet
+staleness detection, and NXT eligibility metadata.
+
+Live `prev_close` is intentionally NEVER sourced from `daily_bars_2y.parquet`,
+because the daily parquet stores KIS `"UN"` after-hours/NXT closes which can
+diverge materially from the official KRX 15:30 reference price (`stck_sdpr`),
+including ex-dividend/split adjustments. Instead, live `prev_close` comes
+exclusively from KIS `inquire-price("J")` `stck_sdpr` (cached per symbol in
+memory by `candidate_gate`).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import date, datetime, time, timedelta
+from typing import Any, Dict, Optional, Set, Tuple
+
+from core.dynamic_features import DynamicFeatureProvider
+from core.krx_symbols import get_krx_name_map, load_nxt_symbol_set, refresh_nxt_symbols
+from v4.adapters.kis.venue import KisVenueResolver
+from v4.interfaces import IMarketDataPort
+from v4.models import SessionSchedule, SymbolFeatures
+
+logger = logging.getLogger("korea_market.v4.adapters.kis.market_data")
+
+LATE_OPEN_CALENDAR: Dict[date, Tuple[time, time]] = {
+    date(2025, 11, 13): (time(10, 0), time(15, 30)),
+    date(2026, 1, 2): (time(10, 0), time(15, 30)),
+    date(2026, 11, 19): (time(10, 0), time(15, 30)),
+}
+
+
+def prev_weekday(d: date) -> date:
+    """Returns the immediately preceding weekday (Mon/Sun/Sat -> Fri; Tue-Fri -> d - 1 day)."""
+    wd = d.weekday()
+    if wd == 0:
+        return d - timedelta(days=3)
+    if wd == 6:
+        return d - timedelta(days=2)
+    return d - timedelta(days=1)
+
+
+def _parse_date(val: Any) -> Optional[date]:
+    """Parses date/datetime/YYYYMMDD/YYYY-MM-DD into a `date`, returning None if invalid."""
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        if len(s) == 8 and s.isdigit():
+            return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+        if len(s) >= 10:
+            return date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+    return None
+
+
+class KisMarketDataAdapter(IMarketDataPort):
+    """
+    Live `IMarketDataPort` providing session schedule, `live_only` t-1 ATR20/ADTO20 features,
+    and NXT metadata.
+
+    Live `prev_close` is deliberately omitted (`{}` / `0.0`) so `candidate_gate` resolves the
+    exact legal KRX 15:30 reference price (`stck_sdpr`) from KIS `inquire-price("J")` once per
+    unique candidate rather than leaking `"UN"` after-hours/NXT closes from `daily_bars_2y.parquet`.
+    """
+
+    def __init__(
+        self,
+        feature_provider: Optional[DynamicFeatureProvider] = None,
+        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
+        daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
+    ) -> None:
+        self.feature_provider = feature_provider or DynamicFeatureProvider(daily_file=daily_file)
+        nxt_set: Optional[Set[str]] = None
+        try:
+            refreshed = refresh_nxt_symbols()
+            if refreshed:
+                nxt_set = refreshed
+        except Exception as exc:
+            logger.debug(f"refresh_nxt_symbols failed; falling back to local file: {exc}")
+        if not nxt_set:
+            nxt_set = load_nxt_symbol_set(nxt_file)
+        self.nxt_symbols: Optional[Set[str]] = nxt_set
+        self.venue: KisVenueResolver = KisVenueResolver(self.nxt_symbols)
+        self._parquet_max_date: Optional[date] = None
+        self._stale_warned: Set[Tuple[date, date]] = set()
+        self._features_loaded: bool = False
+
+    def _check_parquet_staleness(self, d: date) -> bool:
+        """Returns True if daily parquet max date is older than expected prior weekday; logs WARNING."""
+        if self._parquet_max_date is None:
+            return False
+        expected_prev = prev_weekday(d)
+        if self._parquet_max_date < expected_prev:
+            warn_key = (self._parquet_max_date, expected_prev)
+            if warn_key not in self._stale_warned:
+                self._stale_warned.add(warn_key)
+                gap_days = (expected_prev - self._parquet_max_date).days
+                logger.warning(
+                    "STALE daily_bars_2y.parquet detected: parquet max %s < expected prior weekday %s "
+                    "(lag=%d calendar day(s)). ATR20/ADTO20 features may be stale "
+                    "(live prev_close always comes from KIS inquire-price('J') stck_sdpr).",
+                    self._parquet_max_date.isoformat(),
+                    expected_prev.isoformat(),
+                    gap_days,
+                )
+            return True
+        return False
+
+    def _ensure_features_loaded(self) -> None:
+        if self._features_loaded:
+            return
+        self.feature_provider.load(live_only=True, lookback_days=60)
+        try:
+            get_krx_name_map()
+        except Exception as exc:
+            logger.debug(f"KRX symbol map warm-up skipped: {exc}")
+
+        if os.path.exists(self.feature_provider.daily_file):
+            try:
+                df = self.feature_provider._read_recent_daily_parquet(
+                    cols=["date"], lookback_days=14
+                )
+                if not df.empty:
+                    date_strs = df["date"].map(self.feature_provider._to_date_str).dropna().unique()
+                    parsed_dates = [dt for dt in (_parse_date(s) for s in date_strs) if dt is not None]
+                    if parsed_dates:
+                        self._parquet_max_date = max(parsed_dates)
+            except Exception as exc:
+                logger.warning(f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}")
+        self._features_loaded = True
+
+    @staticmethod
+    def get_session_bounds(d: date) -> Tuple[time, time]:
+        """Returns `(market_open_time, market_close_time)` for trading date `d`."""
+        return LATE_OPEN_CALENDAR.get(d, (time(9, 0), time(15, 30)))
+
+    async def get_session_schedule(self, d: date) -> SessionSchedule:
+        """Returns regular-session open/close schedule purely from `LATE_OPEN_CALENDAR` (0 API calls)."""
+        m_open, m_close = self.get_session_bounds(d)
+        return SessionSchedule(
+            trade_date=d,
+            market_open_time=m_open,
+            market_close_time=m_close,
+        )
+
+    async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
+        """
+        Returns causal t-1 ATR20/ADTO20 and NXT eligibility per symbol (`prev_close=0.0`).
+        Live `prev_close` is intentionally left at `0.0` so `candidate_gate` fetches exact KRX
+        15:30 `stck_sdpr` from KIS `inquire-price("J")` rather than `"UN"` daily parquet closes.
+        """
+        await asyncio.to_thread(self._ensure_features_loaded)
+        self._check_parquet_staleness(d)
+        dyn_feats = self.feature_provider.get_day_stock_features(d)
+        nxt = self.nxt_symbols
+
+        return {
+            sym: SymbolFeatures(
+                symbol=sym,
+                prior_atr20_pct=f.prior_atr20_pct,
+                prior_adto20=f.prior_adto20,
+                prev_close=0.0,
+                is_nxt_eligible=(sym in nxt) if nxt is not None else None,
+            )
+            for sym, f in dyn_feats.items()
+        }
+
+    async def get_prev_closes(self, d: date) -> Dict[str, float]:
+        """
+        Returns `{}` in live mode so `candidate_gate` resolves exact KRX 15:30 `stck_sdpr`
+        via KIS `inquire-price("J")` once per unique candidate and caches it for the day,
+        preventing `"UN"` after-hours/NXT closes in `daily_bars_2y.parquet` from leaking.
+        Still checks daily parquet freshness to surface ATR20/ADTO20 staleness warnings.
+        """
+        await asyncio.to_thread(self._ensure_features_loaded)
+        self._check_parquet_staleness(d)
+        return {}

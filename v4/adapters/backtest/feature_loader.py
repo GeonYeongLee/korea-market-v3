@@ -1,5 +1,5 @@
 """
-Parquet Daily Feature, ATR20, Index Gap & Prev-Close Loader for Korea Market v4.
+Parquet Daily Feature, ATR20 & Prev-Close Loader for Korea Market v4.
 Provides causal t-1 feature computation and predicate-pushdown parquet reading.
 """
 from __future__ import annotations
@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import date, timedelta
-from typing import Dict, Optional
+from typing import Dict, Iterable, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -15,7 +15,8 @@ import pyarrow.dataset as ds
 import pyarrow.types as patypes
 
 from core.dynamic_features import DynamicFeatureProvider, SymbolDynamicFeatures
-from core.market_regime import MarketRegimeProvider
+from v4.adapters.backtest._dates import list_trading_dates
+from v4.adapters.backtest._krx_daily import load_krx_regular_prev_closes
 
 logger = logging.getLogger("korea_market.v4.adapters.backtest.feature_loader")
 
@@ -59,24 +60,6 @@ def read_filtered_daily(
     except Exception as exc:
         logger.debug(f"Predicate pushdown fallback for {daily_file}: {exc}")
         return pd.read_parquet(daily_file, columns=cols)
-
-
-def load_index_gaps(
-    regime_provider: MarketRegimeProvider, index_file: str, is_external: bool
-) -> None:
-    """Populates KOSPI/KOSDAQ opening gap caches into `regime_provider`."""
-    if is_external:
-        regime_provider._load_cache()
-        return
-    if os.path.exists(index_file):
-        df_idx = pd.read_parquet(index_file, columns=["date", "ks_gap_pct", "kq_gap_pct"])
-        date_strs = pd.to_datetime(df_idx["date"]).dt.strftime("%Y-%m-%d")
-        for d_str, ks, kq in zip(date_strs, df_idx["ks_gap_pct"], df_idx["kq_gap_pct"]):
-            if pd.notna(ks):
-                regime_provider._kospi_gap_cache[d_str] = float(ks)
-            if pd.notna(kq):
-                regime_provider._kosdaq_gap_cache[d_str] = float(kq)
-    regime_provider._is_loaded = True
 
 
 def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: Dict[str, Dict[str, float]]) -> None:
@@ -157,3 +140,33 @@ def populate_features_and_prev_closes(
         else:
             feature_provider._latest_settled_stock_date = None
         feature_provider._latest_settled_features = settled
+
+
+def overlay_krx_regular_prev_closes(
+    data_dir: str,
+    prev_closes_by_date: Dict[str, Dict[str, float]],
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    target_dates: Optional[Iterable[date]] = None,
+    all_trading_dates: Optional[List[date]] = None,
+) -> List[date]:
+    """
+    Overlays exact KRX regular-session (`09:00~15:30`) prior-day closes from
+    `daily_packed/*.parquet` onto `prev_closes_by_date[YYYY-MM-DD][symbol]`.
+    Falls back to existing `daily_bars_2y.parquet` entries for missing days/symbols.
+    Returns the list of target dates processed.
+    """
+    all_dates = all_trading_dates if all_trading_dates is not None else list_trading_dates(data_dir)
+    if target_dates is not None:
+        dates = sorted(set(target_dates))
+    else:
+        dates = [
+            d for d in all_dates
+            if (start_date is None or d >= start_date) and (end_date is None or d <= end_date)
+        ]
+    if not dates:
+        return []
+    krx_prevs = load_krx_regular_prev_closes(data_dir, dates, all_trading_dates=all_dates)
+    for d_str, sym_closes in krx_prevs.items():
+        prev_closes_by_date.setdefault(d_str, {}).update(sym_closes)
+    return dates

@@ -12,8 +12,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 from v4.models import (
     AccountBalance, ConditionCandidate, EntrySignal, ExecutionMode, ExitSignal,
-    IntradaySnapshot, MarketEvent, MarketIndexRegime, MinuteBar, OrderEvent,
-    OrderRequest, Position, SymbolFeatures, TickEvent, TradeRecord,
+    IntradaySnapshot, MarketEvent, MinuteBar, OrderEvent, OrderRequest,
+    Position, SessionSchedule, SymbolFeatures, TickEvent, TradeRecord,
 )
 
 ExecutionCallback = Callable[[OrderEvent], Union[None, Awaitable[None]]]
@@ -34,12 +34,12 @@ class IClock(ABC):
     async def sleep(self, seconds: float) -> None: """Awaits wall time in live; no-op in backtest."""
 
 
-class IRegimeDataPort(ABC):
-    """Pre-market index regime, session open/close schedule, and t-1 symbol features."""
+class IMarketDataPort(ABC):
+    """Session open/close schedule, causal t-1 symbol features, and prior closes."""
 
     @abstractmethod
-    async def get_index_regime(self, d: date) -> MarketIndexRegime:
-        """Returns index regime, 09:00/10:00 open & close times, and gap thresholds."""
+    async def get_session_schedule(self, d: date) -> SessionSchedule:
+        """Returns regular-session open/close schedule (e.g., 09:00 or 10:00 open)."""
 
     @abstractmethod
     async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:

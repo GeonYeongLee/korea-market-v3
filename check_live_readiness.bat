@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Korea Market v3 - PRE-FLIGHT READINESS CHECK (VTS)
+title Korea Market v4 - PRE-FLIGHT READINESS CHECK (VTS)
 cd /d "%~dp0"
 
 echo [INFO] Running Pre-Flight Live Trading Diagnostic (VTS)...

@@ -1,18 +1,18 @@
 """In-memory fake ports implementing v4/interfaces.py for deterministic unit/integration tests."""
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime
 from typing import AsyncIterator, Callable, Dict, List, Optional
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import (
     ExecutionCallback, IBrokerPort, IClock, IConditionSearchPort,
-    IRealtimeFeedPort, IRegimeDataPort,
+    IMarketDataPort, IRealtimeFeedPort,
 )
 from v4.models import (
     AccountBalance, ConditionCandidate, ExecutionMode, IntradaySnapshot, MarketEvent,
-    MarketIndexRegime, MinuteBar, OrderEvent, OrderRequest, OrderSide, OrderStatus,
-    Position, SymbolFeatures, TickEvent, TradeRecord,
+    MinuteBar, OrderEvent, OrderRequest, OrderSide, OrderStatus,
+    Position, SessionSchedule, SymbolFeatures, TickEvent, TradeRecord,
 )
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
@@ -33,19 +33,19 @@ class FakeClock(IClock):
         return None
 
 
-class FakeRegimeData(IRegimeDataPort):
+class FakeMarketData(IMarketDataPort):
     def __init__(
         self,
-        regimes: Optional[Dict[date, MarketIndexRegime]] = None,
+        schedules: Optional[Dict[date, SessionSchedule]] = None,
         features: Optional[Dict[str, SymbolFeatures]] = None,
         prev_closes: Optional[Dict[str, float]] = None,
     ) -> None:
-        self.regimes = regimes or {}
+        self.schedules = schedules or {}
         self.features = features or {}
         self.prev_closes = prev_closes or {}
 
-    async def get_index_regime(self, d: date) -> MarketIndexRegime:
-        return self.regimes.get(d, MarketIndexRegime(trade_date=d, ks_gap_pct=0.2, kq_gap_pct=0.3))
+    async def get_session_schedule(self, d: date) -> SessionSchedule:
+        return self.schedules.get(d, SessionSchedule(trade_date=d))
 
     async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
         return dict(self.features)
@@ -262,7 +262,7 @@ def make_v4_runner(
     events: List[MarketEvent],
     cond: Optional[FakeConditionSearch] = None,
     broker: Optional[FakeBroker] = None,
-    regime: Optional[FakeRegimeData] = None,
+    market_data: Optional[FakeMarketData] = None,
     strategy: Optional[CompositeStrategyV4] = None,
     mode: str = "pessimistic",
     **kwargs,
@@ -270,7 +270,7 @@ def make_v4_runner(
     return UnifiedTradingRunner(
         strategy or make_v4_strategy(mode=mode),
         FakeClock(),
-        regime or FakeRegimeData(),
+        market_data or FakeMarketData(),
         cond or FakeConditionSearch(),
         FakeFeed(events),
         broker or FakeBroker(),

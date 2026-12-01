@@ -10,22 +10,14 @@ import os
 from datetime import date
 from typing import Optional
 
-import pyarrow as pa
 import pyarrow.parquet as pq
 
 from v4.adapters.backtest._dates import list_trading_dates, resolve_data_dir
-from v4.adapters.backtest.parquet_loader import _read_day_table
+from v4.adapters.backtest.parquet_loader import _read_day_table, _sort_day_table, packed_day_path
 
 logger = logging.getLogger("korea_market.v4.adapters.backtest.packer")
 
 PACK_COLS = ["symbol", "timestamp", "open", "high", "low", "close", "volume", "turnover", "vwap", "is_premarket"]
-
-
-def packed_day_path(data_dir: str, trade_date: date) -> str:
-    """Returns `.../daily_packed/YYYYMMDD.parquet` path alongside `data_dir`."""
-    norm = os.path.normpath(data_dir)
-    packed_dir = os.path.join(os.path.dirname(norm), f"{os.path.basename(norm)}_packed")
-    return os.path.join(packed_dir, f"{trade_date:%Y%m%d}.parquet")
 
 
 def pack_trading_days(
@@ -51,12 +43,7 @@ def pack_trading_days(
             skipped += 1
             continue
 
-        avail = set(table.schema.names)
-        sort_keys = [("timestamp", "ascending")]
-        if "turnover" in avail:
-            sort_keys.append(("turnover", "descending"))
-        sort_keys.append(("symbol", "ascending"))
-        table = table.sort_by(sort_keys)
+        table = _sort_day_table(table)
 
         meta = dict(table.schema.metadata or {})
         meta[b"v4_sorted"] = b"1"

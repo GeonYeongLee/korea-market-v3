@@ -24,6 +24,5 @@ class KisLiveClock(IClock):
         return None
 
     async def sleep(self, seconds: float) -> None:
-        """Awaits wall-clock duration asynchronously."""
-        if seconds > 0.0:
-            await asyncio.sleep(seconds)
+        """Awaits wall-clock duration asynchronously (always yielding on 0.0)."""
+        await asyncio.sleep(max(0.0, seconds))

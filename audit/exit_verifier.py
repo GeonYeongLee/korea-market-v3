@@ -1,6 +1,6 @@
 """
 Exit Policy Contract Verifier.
-Validates IExitPolicy components for ratchet SL monotonicity, ambiguous bar defense,
+Validates IExitComponent components for ratchet SL monotonicity, ambiguous bar defense,
 and 15:15 hard timeout liquidation.
 """
 from __future__ import annotations
@@ -8,13 +8,13 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from typing import List, Optional, Any
 
-from engine.models import MinuteBar, Position, ExitSignal, OrderType
-from strategy.base import IExitPolicy
+from v4.models import MinuteBar, Position, ExitSignal, OrderType
+from v4.interfaces import IExitComponent
 from audit.scanner_verifier import ContractCheckResult
 
 
 class ExitContractVerifier:
-    """Rigorous contract verifier for IExitPolicy components."""
+    """Rigorous contract verifier for IExitComponent components."""
 
     @staticmethod
     def _create_position(
@@ -35,7 +35,7 @@ class ExitContractVerifier:
             metadata={"ref_bar": {"open": 50000.0, "high": 52500.0, "low": 49800.0, "close": 52000.0, "dt": dt}},
         )
 
-    def verify_ratchet_sl_monotonicity(self, exit_policy: IExitPolicy) -> ContractCheckResult:
+    def verify_ratchet_sl_monotonicity(self, exit_policy: IExitComponent) -> ContractCheckResult:
         """
         Ratchet SL Monotonicity:
         Once a Stop-Loss level is elevated (via phase transition, ATR midpoint lock, or trailing step),
@@ -95,7 +95,7 @@ class ExitContractVerifier:
             message="Stop-loss price adheres strictly to monotonic ratchet rule (never regressed across volatility).",
         )
 
-    def verify_ambiguous_bar_defense(self, exit_policy: IExitPolicy) -> ContractCheckResult:
+    def verify_ambiguous_bar_defense(self, exit_policy: IExitComponent) -> ContractCheckResult:
         """
         Ambiguous Bar Defense:
         When a single 1-minute bar touches BOTH the profit target (High) and the stop-loss (Low),
@@ -162,7 +162,7 @@ class ExitContractVerifier:
             message="Ambiguous bar successfully settled defensively with Stop Loss under pessimistic assumptions.",
         )
 
-    def verify_hard_timeout_1515(self, exit_policy: IExitPolicy) -> ContractCheckResult:
+    def verify_hard_timeout_1515(self, exit_policy: IExitComponent) -> ContractCheckResult:
         """
         Hard Timeout EOD Invariant:
         Any position open at hard_timeout cutoff (15:15 or 15:21) or later MUST be liquidated
@@ -222,7 +222,7 @@ class ExitContractVerifier:
             message=f"Hard timeout at {timeout.strftime('%H:%M')}:00 strictly enforced with Market order; overnight risk eliminated.",
         )
 
-    def run_all_checks(self, exit_policy: IExitPolicy) -> List[ContractCheckResult]:
+    def run_all_checks(self, exit_policy: IExitComponent) -> List[ContractCheckResult]:
         """Runs all 3 exit contract checks."""
         return [
             self.verify_ratchet_sl_monotonicity(exit_policy),

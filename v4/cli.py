@@ -1,6 +1,6 @@
 """
 Unified CLI Backtest Orchestrator for Korea Market v4.
-Wires `ParquetRegimeDataAdapter`, `BacktestConditionSearchAdapter`,
+Wires `BacktestMarketDataAdapter`, `BacktestConditionSearchAdapter`,
 `BacktestRealtimeFeed`, `BacktestBrokerAdapter`, `DailyRiskGuard`,
 and `UnifiedTradingRunner` with `EngineMetrics` / `TradeReporter` output.
 """
@@ -17,8 +17,8 @@ from rich.console import Console
 from config.settings import settings
 from engine.metrics import PerformanceSummary, calculate_performance
 from v4.adapters.backtest import (
-    BacktestBrokerAdapter, BacktestClock, BacktestConditionSearchAdapter, BacktestRealtimeFeed,
-    CurrentDayStore, ParquetRegimeDataAdapter, list_trading_dates, parse_date_arg, resolve_data_dir,
+    BacktestBrokerAdapter, BacktestClock, BacktestConditionSearchAdapter, BacktestMarketDataAdapter,
+    BacktestRealtimeFeed, CurrentDayStore, list_trading_dates, parse_date_arg, resolve_data_dir,
 )
 from v4.audit_sink import JsonlAuditSink, NullAuditSink
 from v4.cli_report import render_dual_report, render_init_banner, render_single_report
@@ -34,10 +34,10 @@ def build_v4_runner(
     execution_mode: ExecutionMode,
     data_dir: str,
     day_store: CurrentDayStore,
-    regime_adapter: ParquetRegimeDataAdapter,
+    market_data: BacktestMarketDataAdapter,
     audit_sink: Optional[IAuditSink] = None,
 ) -> UnifiedTradingRunner:
-    """Wires an isolated `UnifiedTradingRunner` sharing `day_store` and `regime_adapter`."""
+    """Wires an isolated `UnifiedTradingRunner` sharing `day_store` and `market_data`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
     strategy = build_v4_strategy(args, execution_mode)
@@ -46,7 +46,7 @@ def build_v4_runner(
     risk_guard = DailyRiskGuard()
 
     cond = BacktestConditionSearchAdapter(
-        regime_data=regime_adapter,
+        market_data=market_data,
         execution_mode=execution_mode,
         min_gap_pct=strategy.scanner.min_gap_pct,
         max_gap_pct=strategy.scanner.max_gap_pct,
@@ -88,7 +88,7 @@ def build_v4_runner(
     runner = UnifiedTradingRunner(
         strategy=strategy,
         clock=clock,
-        regime_data=regime_adapter,
+        market_data=market_data,
         condition_search=cond,
         feed=feed,
         broker=broker,
@@ -105,19 +105,20 @@ async def run_v4_backtest_async(
     execution_mode: ExecutionMode,
     data_dir: str,
     day_store: Optional[CurrentDayStore] = None,
-    regime_adapter: Optional[ParquetRegimeDataAdapter] = None,
+    market_data: Optional[BacktestMarketDataAdapter] = None,
     audit_sink: Optional[IAuditSink] = None,
 ) -> PerformanceSummary:
     """Executes one deterministic async `UnifiedTradingRunner` backtest pass."""
     capital = float(getattr(args, "capital", 10_000_000.0))
     store = day_store or CurrentDayStore()
-    regime = regime_adapter or ParquetRegimeDataAdapter(
+    mdata = market_data or BacktestMarketDataAdapter(
         data_dir=data_dir,
         start_date=getattr(args, "start", None),
         end_date=getattr(args, "end", None),
         day_store=store,
+        use_krx_regular_close=bool(getattr(args, "use_krx_regular_close", True)),
     )
-    runner = build_v4_runner(args, execution_mode, data_dir, store, regime, audit_sink=audit_sink)
+    runner = build_v4_runner(args, execution_mode, data_dir, store, mdata, audit_sink=audit_sink)
     s_dt = parse_date_arg(getattr(args, "start", None))
     e_dt = parse_date_arg(getattr(args, "end", None))
     trades = await runner.run(start_date=s_dt, end_date=e_dt)
@@ -128,14 +129,14 @@ async def run_v4_dual_backtest_async(
     args: argparse.Namespace,
     data_dir: str,
     day_store: CurrentDayStore,
-    regime_adapter: ParquetRegimeDataAdapter,
+    market_data: BacktestMarketDataAdapter,
     pess_audit_sink: Optional[IAuditSink] = None,
     opti_audit_sink: Optional[IAuditSink] = None,
 ) -> tuple[PerformanceSummary, PerformanceSummary]:
     """Executes 1-pass day-by-day dual-bounds backtest sharing each day's `DayBarIndex`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
-    pess_runner = build_v4_runner(args, "pessimistic", data_dir, day_store, regime_adapter, audit_sink=pess_audit_sink)
-    opti_runner = build_v4_runner(args, "optimistic", data_dir, day_store, regime_adapter, audit_sink=opti_audit_sink)
+    pess_runner = build_v4_runner(args, "pessimistic", data_dir, day_store, market_data, audit_sink=pess_audit_sink)
+    opti_runner = build_v4_runner(args, "optimistic", data_dir, day_store, market_data, audit_sink=opti_audit_sink)
     s_dt = parse_date_arg(getattr(args, "start", None))
     e_dt = parse_date_arg(getattr(args, "end", None))
     for d in list_trading_dates(data_dir, s_dt, e_dt):
@@ -151,7 +152,7 @@ def run_v4_backtest(
     execution_mode: ExecutionMode,
     data_dir: str,
     day_store: Optional[CurrentDayStore] = None,
-    regime_adapter: Optional[ParquetRegimeDataAdapter] = None,
+    market_data: Optional[BacktestMarketDataAdapter] = None,
     audit_sink: Optional[IAuditSink] = None,
 ) -> PerformanceSummary:
     """Executes one deterministic `UnifiedTradingRunner` backtest pass."""
@@ -161,7 +162,7 @@ def run_v4_backtest(
             execution_mode=execution_mode,
             data_dir=data_dir,
             day_store=day_store,
-            regime_adapter=regime_adapter,
+            market_data=market_data,
             audit_sink=audit_sink,
         )
     )
@@ -175,8 +176,12 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None)
     render_init_banner(out, args, data_dir, capital)
 
     shared_store = CurrentDayStore()
-    shared_regime = ParquetRegimeDataAdapter(
-        data_dir=data_dir, start_date=getattr(args, "start", None), end_date=getattr(args, "end", None), day_store=shared_store
+    shared_market_data = BacktestMarketDataAdapter(
+        data_dir=data_dir,
+        start_date=getattr(args, "start", None),
+        end_date=getattr(args, "end", None),
+        day_store=shared_store,
+        use_krx_regular_close=bool(getattr(args, "use_krx_regular_close", True)),
     )
     tag = f"{getattr(args, 'start', 'all')}_{getattr(args, 'end', 'all')}".replace("-", "")
     use_audit = bool(getattr(args, "audit_log", False))
@@ -191,7 +196,7 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None)
         try:
             summary = run_v4_backtest(
                 args, execution_mode=args.mode, data_dir=data_dir,
-                day_store=shared_store, regime_adapter=shared_regime, audit_sink=audit_sink,
+                day_store=shared_store, market_data=shared_market_data, audit_sink=audit_sink,
             )
             render_single_report(out, args, summary)
         finally:
@@ -202,7 +207,7 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None)
     try:
         pess, opti = asyncio.run(
             run_v4_dual_backtest_async(
-                args, data_dir, shared_store, shared_regime,
+                args, data_dir, shared_store, shared_market_data,
                 pess_audit_sink=pess_sink, opti_audit_sink=opti_sink,
             )
         )

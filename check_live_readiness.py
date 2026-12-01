@@ -1,5 +1,5 @@
 """
-Korea Market v3 - Live Trading Pre-Flight Readiness Inspection Tool
+Korea Market v4 - Live Trading Pre-Flight Readiness Inspection Tool
 ===================================================================
 Comprehensive diagnostic script verifying all KIS Open APIs, credentials,
 account balance, stock holdings, and real-time streaming feeds prior to live trading.
@@ -247,14 +247,14 @@ def test_order_inquiry(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
 def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
     """Verifies v4.adapters.kis imports, NXT metadata, and H0UNCNT0/H0STCNT0 WS routing."""
     try:
+        from core.krx_symbols import load_nxt_symbol_set
         from v4.adapters.kis import (
             KisConditionSearchAdapter,
             KisLiveBrokerAdapter,
             KisLiveClock,
+            KisMarketDataAdapter,
             KisRealtimeFeed,
-            KisRegimeDataAdapter,
         )
-        from v4.adapters.kis.regime_data import load_nxt_symbol_set
 
         nxt_set = load_nxt_symbol_set("data/metadata/nxt_symbols.json")
         feed = KisRealtimeFeed(cfg=cfg, nxt_symbols=nxt_set or {"005930"})
@@ -267,7 +267,7 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
             KisConditionSearchAdapter,
             KisLiveBrokerAdapter,
             KisLiveClock,
-            KisRegimeDataAdapter,
+            KisMarketDataAdapter,
         )
         return True, {
             "status": "PASS",
@@ -279,32 +279,30 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
 
 
 async def test_websocket_handshake(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
-    """Test 7: WebSocket Handshake & Connectivity."""
+    """Test 7: WebSocket Handshake & Connectivity via v4 KisRealtimeFeed."""
     import asyncio
-    from core.ws_client import KISWebSocketClient
+    from v4.adapters.kis.feed import KisRealtimeFeed
 
     t0 = time.time()
-    ws = KISWebSocketClient(cfg)
+    feed = KisRealtimeFeed(cfg=cfg)
     try:
-        connect_task = asyncio.create_task(ws.connect())
+        await feed.start()
         start_wait = time.time()
-        while not ws.is_connected and (time.time() - start_wait) < 5.0:
+        while not feed.is_connected and (time.time() - start_wait) < 5.0:
             await asyncio.sleep(0.1)
 
-        connected = ws.is_connected
+        connected = feed.is_connected
 
         hts_ack_ok = False
         if connected and cfg.hts_id:
             wait_aes = time.time()
-            while not getattr(ws, "_aes_key", None) and (time.time() - wait_aes) < 2.5:
+            while not getattr(feed, "_aes_key", None) and (time.time() - wait_aes) < 2.5:
                 await asyncio.sleep(0.1)
-            hts_ack_ok = bool(getattr(ws, "_aes_key", None))
+            hts_ack_ok = bool(getattr(feed, "_aes_key", None))
 
         t_el = (time.time() - t0) * 1000
 
-        await ws.disconnect()
-        if not connect_task.done():
-            connect_task.cancel()
+        await feed.stop()
 
         if connected:
             return True, {
@@ -317,6 +315,10 @@ async def test_websocket_handshake(cfg: Settings) -> tuple[bool, Dict[str, Any]]
         else:
             return False, {"status": "FAIL", "error": "WebSocket connection timed out (5s)", "url": cfg.endpoints.ws_url}
     except Exception as e:
+        try:
+            await feed.stop()
+        except Exception:
+            pass
         return False, {"status": "FAIL", "error": str(e), "url": cfg.endpoints.ws_url}
 
 
@@ -528,8 +530,7 @@ def run_preflight_checks(env_override: Optional[str] = None, skip_ws: bool = Fal
     console.print(Panel.fit(
         f"종합 판정: {status_text}\n"
         f"가동 명령어:\n"
-        f"  - 실전투자 가동 (v4): [bold red]python main.py live --v4 --yes[/bold red]\n"
-        f"  - 전자동 데일리 루틴: [bold cyan]python main.py routine --mode mock[/bold cyan]",
+        f"  - 실전투자 가동 (v4): [bold red]python main.py live --yes[/bold red]",
         border_style="green" if all_passed else "red"
     ))
     console.print()
@@ -537,7 +538,7 @@ def run_preflight_checks(env_override: Optional[str] = None, skip_ws: bool = Fal
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Korea Market v3 - Pre-Flight Live Trading Diagnostic")
+    parser = argparse.ArgumentParser(description="Korea Market v4 - Pre-Flight Live Trading Diagnostic")
     parser.add_argument("--env", type=str, choices=["real", "vts"], default=None, help="Environment to test (defaults to .env setting)")
     parser.add_argument("--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake test")
     args = parser.parse_args()

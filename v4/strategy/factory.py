@@ -37,8 +37,8 @@ def build_v4_strategy(args: argparse.Namespace, execution_mode: ExecutionMode) -
     raw_max_gap = getattr(args, "max_gap", None)
     raw_max_mae = getattr(args, "max_mae", None)
     min_gap = 0.000 if raw_min_gap is None else float(raw_min_gap)
-    max_gap = 0.060 if raw_max_gap in (None, 0.10) else float(raw_max_gap)
-    max_mae = -0.012 if raw_max_mae in (None, -0.015) else float(raw_max_mae)
+    max_gap = 0.060 if raw_max_gap is None else float(raw_max_gap)
+    max_mae = -0.012 if raw_max_mae is None else float(raw_max_mae)
 
     scanner = AllWeatherScannerV4(
         min_gap_pct=min_gap,
@@ -59,10 +59,6 @@ def build_v4_strategy(args: argparse.Namespace, execution_mode: ExecutionMode) -
         enable_bar0_bar_sl=enable_bar0_bar_sl,
     )
 
-    regime_mode = getattr(args, "regime_mode", "all_weather")
-    if regime_mode in ("all", None):
-        regime_mode = "all_weather"
-
     return CompositeStrategyV4(
         scanner=scanner,
         entry=entry,
@@ -71,7 +67,6 @@ def build_v4_strategy(args: argparse.Namespace, execution_mode: ExecutionMode) -
         max_daily_positions=base_slots,
         base_slots=base_slots,
         dynamic_slots=dynamic_slots,
-        regime_mode=regime_mode,
         execution_mode=execution_mode,
         name="Composite_all_weather_v4",
     )
