@@ -171,7 +171,8 @@ async def run_pulse_and_watchdog_loop(feed: Any) -> None:
 
             if last_min_key is None or cur_min > last_min_key:
                 last_min_key = cur_min
-                is_end = now_dt.time() >= feed.market_close_time
+                end_cutoff = getattr(feed, "session_end_time", None) or feed.market_close_time
+                is_end = now_dt.time() >= end_cutoff
                 await feed._queue.put(MinutePulseEvent(dt=cur_min, is_minute_boundary=True, is_session_end=is_end))
                 if is_end:
                     await feed._queue.put(None)

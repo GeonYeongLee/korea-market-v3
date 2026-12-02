@@ -72,6 +72,7 @@ def make_reject_event(
         client_order_id=req.client_order_id,
         message=reason,
         tag=req.tag,
+        strategy_id=req.strategy_id,
     )
 
 
@@ -98,6 +99,11 @@ def apply_buy_position(
     qty: int,
     price: float,
     dt: datetime,
+    *,
+    strategy_id: str = "",
+    asset_class: str = "KR_EQUITY",
+    venue: str = "KRX",
+    contract_multiplier: float = 1.0,
 ) -> Position:
     """Opens or averages into a long `Position` on a BUY fill."""
     pos = positions.get(symbol)
@@ -110,6 +116,10 @@ def apply_buy_position(
             high_water_mark=price,
             low_water_mark=price,
             entry_dt=dt,
+            strategy_id=strategy_id,
+            asset_class=asset_class,
+            venue=venue,
+            contract_multiplier=contract_multiplier,
         )
         positions[symbol] = pos
         return pos
@@ -119,6 +129,8 @@ def apply_buy_position(
     pos.current_price = price
     pos.high_water_mark = max(pos.high_water_mark, price)
     pos.low_water_mark = min(pos.low_water_mark, price) if pos.low_water_mark > 0.0 else price
+    if strategy_id and not pos.strategy_id:
+        pos.strategy_id = strategy_id
     return pos
 
 
@@ -133,11 +145,31 @@ def build_sell_trade_record(
     *,
     side: str = "BUY",
     exit_reason: str = "SELL",
+    strategy_id: str = "",
+    contract_multiplier: float = 1.0,
+    commission_override: Optional[float] = None,
+    tax_override: Optional[float] = None,
+    buy_commission_override: Optional[float] = None,
 ) -> Tuple[TradeRecord, float, float, float]:
     """Computes SELL PnL/MFE/MAE and builds `TradeRecord`; returns `(record, commission, tax, net_pnl)`."""
     gross_pnl, commission, tax, net_pnl = compute_sell_net_pnl(
         pos.avg_price, exit_price, qty, commission_rate, tax_rate
     )
+    if (
+        contract_multiplier != 1.0
+        or commission_override is not None
+        or tax_override is not None
+        or buy_commission_override is not None
+    ):
+        gross_pnl = (exit_price - pos.avg_price) * qty * contract_multiplier
+        commission = commission if commission_override is None else float(commission_override)
+        tax = tax if tax_override is None else float(tax_override)
+        buy_comm = (
+            pos.avg_price * qty * contract_multiplier * commission_rate
+            if buy_commission_override is None
+            else float(buy_commission_override)
+        )
+        net_pnl = gross_pnl - commission - tax - buy_comm
     entry_dt = pos.entry_dt or exit_dt
     avg_p = pos.avg_price
     ret_pct = ((exit_price - avg_p) / avg_p) if avg_p > 0.0 else 0.0
@@ -159,6 +191,8 @@ def build_sell_trade_record(
         exit_reason=exit_reason,
         mfe_pct=mfe_pct,
         mae_pct=mae_pct,
+        strategy_id=strategy_id or pos.strategy_id,
+        asset_class=pos.asset_class,
     )
     return record, commission, tax, net_pnl
 

@@ -10,6 +10,7 @@ from v4.adapters.backtest.clock import BacktestClock
 from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.feed import BacktestRealtimeFeed
 from v4.adapters.backtest.market_data import BacktestMarketDataAdapter, load_nxt_symbols
+from v4.adapters.backtest.screener import BacktestScreenerAdapter
 from v4.adapters.backtest.parquet_loader import (
     CurrentDayStore,
     DayBarIndex,
@@ -26,6 +27,7 @@ __all__ = [
     "BacktestConditionSearchAdapter",
     "BacktestMarketDataAdapter",
     "BacktestRealtimeFeed",
+    "BacktestScreenerAdapter",
     "CurrentDayStore",
     "DayBarIndex",
     "detect_session_times",

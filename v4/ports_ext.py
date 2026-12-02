@@ -1,0 +1,48 @@
+"""
+Extended Ports for Korea Market v4 (Screener & Overnight Position Ledger).
+Separated from `v4/interfaces.py` to keep each module <= 300 lines and re-exported there.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from datetime import datetime
+from typing import Dict, List
+
+from v4.market_models import ScreenerCandidate
+from v4.order_models import Position
+
+
+class IScreenerPort(ABC):
+    """Cross-sectional universe screener for point-in-time ranking (e.g., 15:20 close)."""
+
+    @abstractmethod
+    async def scan_universe(
+        self, as_of: datetime, max_candidates: int = 30
+    ) -> List[ScreenerCandidate]:
+        """Returns causal point-in-time candidates strictly using data < `as_of`."""
+
+
+class IPositionStore(ABC):
+    """Durable overnight position ownership store surviving restarts across days."""
+
+    @abstractmethod
+    def load(self) -> Dict[str, Position]:
+        """Loads persisted positions keyed by `strategy_id:symbol` (or symbol)."""
+
+    @abstractmethod
+    def save(self, positions: Dict[str, Position]) -> None:
+        """Atomically persists full position ledger to durable storage."""
+
+    @abstractmethod
+    def upsert(self, position: Position) -> None:
+        """Inserts or updates a single held position."""
+
+    @abstractmethod
+    def remove(self, symbol: str, strategy_id: str = "") -> None:
+        """Removes a closed position from durable storage."""
+
+    @abstractmethod
+    def reconcile_with_broker_positions(
+        self, broker_positions: Dict[str, Position]
+    ) -> Dict[str, Position]:
+        """Reconciles authoritative broker holdings with persisted strategy metadata & entry_dt."""

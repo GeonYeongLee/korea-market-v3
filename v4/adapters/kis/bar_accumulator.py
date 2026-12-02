@@ -5,7 +5,7 @@ Builds 1-minute bars from live ticks and flushes quiet bars at `M+1:00.1`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Dict, List, Optional
 
 from v4.models import BarCloseEvent, MinuteBar, TickEvent
@@ -28,7 +28,8 @@ class _FormingBarState:
 class BarAccumulator:
     """Builds 1-minute bars from live ticks and flushes quiet bars at `M+1:00.1`."""
 
-    def __init__(self) -> None:
+    def __init__(self, market_open_time: time = time(9, 0)) -> None:
+        self.market_open_time = market_open_time
         self._bars: Dict[str, _FormingBarState] = {}
 
     def _to_event(self, st: _FormingBarState) -> BarCloseEvent:
@@ -43,7 +44,7 @@ class BarAccumulator:
             turnover=st.turnover if st.turnover > 0.0 else float(st.close * st.volume),
             vwap=st.vwap if st.vwap > 0.0 else st.close,
             cum_turnover=st.cum_turnover,
-            is_premarket=False,
+            is_premarket=(st.bar_dt.time() < self.market_open_time),
             source="kis_ws",
         )
         return BarCloseEvent(symbol=st.symbol, dt=st.bar_dt, bar=bar)

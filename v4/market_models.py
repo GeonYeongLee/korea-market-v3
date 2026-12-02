@@ -4,9 +4,9 @@ Slotted dataclasses for session schedules, causal snapshots, bars, condition can
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
-from typing import Literal, Optional
+from typing import Any, Dict, Literal, Optional
 
 ExecutionMode = Literal["pessimistic", "optimistic"]
 MarketDivision = Literal["UN", "J", "NX"]
@@ -27,6 +27,8 @@ class SessionSchedule:
     trade_date: date
     market_open_time: time = time(9, 0)
     market_close_time: time = time(15, 30)
+    premarket_open_time: Optional[time] = field(default=None, compare=False)
+    auction_close_start: time = field(default=time(15, 20), compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +39,32 @@ class SymbolFeatures:
     prior_adto20: float
     prev_close: float = 0.0
     is_nxt_eligible: Optional[bool] = None
+    prev_60d_high: float = 0.0
+
+
+@dataclass(slots=True)
+class ScreenerCandidate:
+    """Cross-sectional universe screener candidate at point-in-time `as_of`."""
+    symbol: str
+    name: str = ""
+    as_of: Optional[datetime] = None
+    turnover: float = 0.0
+    turnover_rank: int = 0
+    day_open: float = 0.0
+    day_high: float = 0.0
+    day_low: float = 0.0
+    current_price: float = 0.0
+    prev_close: float = 0.0
+    change_pct: float = 0.0
+    body_ret: float = 0.0
+    upper_shadow: float = 0.0
+    lower_shadow: float = 0.0
+    prev_60d_high: float = 0.0
+    ratio_60d: float = 1.0
+    is_nxt_eligible: Optional[bool] = None
+    tier: int = 1
+    score: float = 0.0
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

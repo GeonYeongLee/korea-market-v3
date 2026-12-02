@@ -14,8 +14,8 @@ from config.settings import Settings, settings
 from core.rest_client import KISRestClient
 from v4.adapters._broker_common import emit_order_event, make_reject_event, update_position_mtm
 from v4.adapters.kis.broker_orders import (
-    cancel_rest_order, extract_ccld_org_nos, extract_order_ack,
-    is_already_cancelled_response, parse_ccld_pending_events, resolve_order_price, submit_rest_order,
+    cancel_rest_order, extract_ccld_exchanges, extract_ccld_org_nos, extract_order_ack,
+    inspect_ccld_order, is_already_cancelled_response, parse_ccld_pending_events, resolve_order_price, submit_rest_order,
 )
 from v4.adapters.kis.broker_state import (
     apply_fill_state, apply_ws_execution_notice, drain_deferred_ws_fills,
@@ -58,6 +58,10 @@ class KisLiveBrokerAdapter(IBrokerPort):
         self._order_symbols: Dict[str, str] = {}
         self._order_sides: Dict[str, OrderSide] = {}
         self._order_tags: Dict[str, str] = {}
+        self._order_strategy_ids: Dict[str, str] = {}
+        self._order_exchanges: Dict[str, str] = {}
+        self._inflight_strategy_ids: Dict[tuple[str, OrderSide], str] = {}
+        self._inflight_tags: Dict[tuple[str, OrderSide], str] = {}
         self._order_org_no: Dict[str, str] = {}
         self._order_cum_notional: Dict[str, float] = {}
         self._order_cum_pnl: Dict[str, float] = {}
@@ -69,19 +73,18 @@ class KisLiveBrokerAdapter(IBrokerPort):
         self._filled_emitted: Set[str] = set()
         self._completed_trades: List[TradeRecord] = []
         self._latest_balance: Optional[AccountBalance] = None
-        self._consecutive_buy_rejections: int = 0
-        self._order_seq: int = 1
-        self._trade_seq: int = 1
+        self._consecutive_buy_rejections, self._order_seq, self._trade_seq = 0, 1, 1
 
-    def on_execution_event(self, cb: ExecutionCallback) -> None:
-        self._callbacks.append(cb)
-
-    def set_execution_mode(self, mode: ExecutionMode) -> None:
-        return None
+    def on_execution_event(self, cb: ExecutionCallback) -> None: self._callbacks.append(cb)
+    def set_execution_mode(self, mode: ExecutionMode) -> None: return None
 
     def _emit_event(self, ev: OrderEvent) -> None:
-        if ev.status == OrderStatus.FILLED and ev.order_id:
-            with self._lock:
+        with self._lock:
+            if not ev.strategy_id and ev.order_id:
+                ev.strategy_id = self._order_strategy_ids.get(ev.order_id, "")
+            if not ev.strategy_id:
+                ev.strategy_id = self._inflight_strategy_ids.get((ev.symbol, ev.side), "")
+            if ev.status == OrderStatus.FILLED and ev.order_id:
                 self._filled_emitted.add(ev.order_id)
         emit_order_event(self._callbacks, ev, logger)
 
@@ -90,44 +93,44 @@ class KisLiveBrokerAdapter(IBrokerPort):
             if self._latest_balance is not None:
                 return self._latest_balance
             pos_val = sum(p.current_price * p.quantity for p in self._positions.values())
-            return AccountBalance(
-                total_equity=self.initial_capital + pos_val, cash=self.initial_capital,
-                positions=dict(self._positions), initial_capital=self.initial_capital,
-            )
+            return AccountBalance(total_equity=self.initial_capital + pos_val, cash=self.initial_capital, positions=dict(self._positions), initial_capital=self.initial_capital)
 
     def get_positions(self) -> Dict[str, Position]:
-        with self._lock:
-            return dict(self._positions)
+        with self._lock: return dict(self._positions)
 
     def get_position(self, symbol: str) -> Optional[Position]:
-        with self._lock:
-            return self._positions.get(symbol)
+        with self._lock: return self._positions.get(symbol)
 
     def get_pending_orders(self) -> List[OrderEvent]:
-        with self._lock:
-            return list(self._pending_orders.values())
+        with self._lock: return list(self._pending_orders.values())
 
     def get_completed_trades(self) -> List[TradeRecord]:
-        with self._lock:
-            return list(self._completed_trades)
+        with self._lock: return list(self._completed_trades)
 
     def on_bar(self, bar: MinuteBar) -> None:
-        with self._lock:
-            update_position_mtm(self._positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
+        with self._lock: update_position_mtm(self._positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
 
     def on_tick(self, tick: TickEvent) -> None:
-        with self._lock:
-            update_position_mtm(self._positions, tick.symbol, tick.price)
+        with self._lock: update_position_mtm(self._positions, tick.symbol, tick.price)
 
     def _record_fill_delta(
         self, order_id: str, symbol: str, delta_qty: int, price: float, side: OrderSide, dt: datetime
     ) -> tuple[int, float, float, float]:
         """Applies `delta_qty` fill under `self._lock`; returns `(cum_qty, cum_comm, cum_tax, cum_pnl)`."""
+        prev_trades = len(self._completed_trades)
+        sid = self._order_strategy_ids.get(order_id) or self._inflight_strategy_ids.get((symbol, side), "")
         self._trade_seq, self._latest_balance, comm, tax, net_pnl = apply_fill_state(
             self._positions, self._completed_trades, self._trade_seq, self._latest_balance,
             self.initial_capital, self.commission_rate, self.tax_rate,
-            symbol, delta_qty, price, side, dt, exit_reason=self._order_tags.get(order_id, ""),
+            symbol, delta_qty, price, side, dt,
+            exit_reason=self._order_tags.get(order_id) or self._inflight_tags.get((symbol, side), ""),
         )
+        if sid:
+            if side == OrderSide.BUY and symbol in self._positions and not self._positions[symbol].strategy_id:
+                self._positions[symbol].strategy_id = sid
+            for tr in self._completed_trades[prev_trades:]:
+                if not tr.strategy_id:
+                    tr.strategy_id = sid
         cum_qty = self._order_cum_filled.get(order_id, 0) + delta_qty
         self._order_cum_filled[order_id] = cum_qty
         self._order_cum_notional[order_id] = self._order_cum_notional.get(order_id, 0.0) + price * delta_qty
@@ -167,6 +170,10 @@ class KisLiveBrokerAdapter(IBrokerPort):
         with self._lock:
             known_oids = set(self._order_symbols.keys())
             self._inflight_submits[key] = self._inflight_submits.get(key, 0) + 1
+            if req.strategy_id:
+                self._inflight_strategy_ids[key] = req.strategy_id
+            if req.tag:
+                self._inflight_tags[key] = req.tag
         try:
             resp = await submit_rest_order(self.client, req, rounded_price, exchange=exchange, known_order_ids=known_oids)
             if str(resp.get("rt_cd", "")) != "0":
@@ -184,6 +191,12 @@ class KisLiveBrokerAdapter(IBrokerPort):
                 self._consecutive_buy_rejections = 0
 
             odno, org_no, p2_qty, p2_px = extract_order_ack(resp, oid)
+            if odno and (req.strategy_id or exchange):
+                with self._lock:
+                    if req.strategy_id:
+                        self._order_strategy_ids[odno] = req.strategy_id
+                    if exchange:
+                        self._order_exchanges[odno] = exchange
             ev, should_emit = reconcile_submit_ack(
                 self, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0),
                 str(resp.get("msg1") or ""), now_dt,
@@ -196,6 +209,8 @@ class KisLiveBrokerAdapter(IBrokerPort):
                 rem_in = self._inflight_submits.get(key, 1) - 1
                 if rem_in <= 0:
                     self._inflight_submits.pop(key, None)
+                    self._inflight_strategy_ids.pop(key, None)
+                    self._inflight_tags.pop(key, None)
                 else:
                     self._inflight_submits[key] = rem_in
             if rem_in <= 0:
@@ -208,10 +223,11 @@ class KisLiveBrokerAdapter(IBrokerPort):
             sym = symbol or (pend.symbol if pend else self._order_symbols.get(order_id, ""))
             side = pend.side if pend else self._order_sides.get(order_id, OrderSide.BUY)
             org_no, req_qty = self._order_org_no.get(order_id) or "00000", self._order_req_qty.get(order_id, 0)
+            exch = self._order_exchanges.get(order_id)
             if req_qty > 0 and self._order_cum_filled.get(order_id, 0) >= req_qty:
                 self._pending_orders.pop(order_id, None)
                 return False
-        ok, resp, ccld_ok, info = await cancel_rest_order(self.client, order_id, org_no, sym)
+        ok, resp, ccld_ok, info = await cancel_rest_order(self.client, order_id, org_no, sym, exchange=exch)
         now_dt = self.clock.now()
         if ok:
             self._emit_cancelled(order_id, sym, side, now_dt, "CANCELLED")
@@ -241,19 +257,40 @@ class KisLiveBrokerAdapter(IBrokerPort):
             self._emit_event(ev)
 
     async def sync_open_orders(self) -> List[OrderEvent]:
-        """Reconciles open orders & holdings against KIS `inquire_daily_ccld` and `get_balance`."""
-        bal = await asyncio.to_thread(self.client.get_balance)
+        """Reconciles open orders, missed fills, and holdings against KIS `inquire_daily_ccld` and `get_balance`."""
+        with self._lock:
+            prev_pending = dict(self._pending_orders)
+        records = await asyncio.to_thread(self.client.inquire_daily_ccld, None, "", "00")
         now_dt = self.clock.now()
+        events = parse_ccld_pending_events(records, now_dt)
+        open_ids = {ev.order_id for ev in events}
+        for oid, prev in prev_pending.items():
+            if oid in open_ids or (info := inspect_ccld_order(records, oid)) is None:
+                continue
+            ev_fill, cancel_info = reconcile_cancel_ccld(
+                self, oid, prev.symbol, prev.side, self._order_req_qty.get(oid, prev.requested_quantity), info, now_dt
+            )
+            if ev_fill is not None:
+                self._emit_event(ev_fill)
+            elif cancel_info is not None:
+                self._emit_cancelled(oid, prev.symbol, prev.side, now_dt, cancel_info[0], cum_filled=cancel_info[1])
+        bal = await asyncio.to_thread(self.client.get_balance)
         with self._lock:
             self._latest_balance = reconcile_balance_state(self._positions, bal, self.initial_capital, now_dt)
-        records = await asyncio.to_thread(self.client.inquire_daily_ccld, None, "", "02")
-        events = parse_ccld_pending_events(records, now_dt)
-        with self._lock:
-            self._pending_orders = {ev.order_id: ev for ev in events}
+            sym_sids = {self._order_symbols[o]: s for o, s in self._order_strategy_ids.items() if o in self._order_symbols and s}
+            for sym, pos in self._positions.items():
+                if not pos.strategy_id and sym in sym_sids:
+                    pos.strategy_id = sym_sids[sym]
             self._order_org_no.update(extract_ccld_org_nos(records))
+            self._order_exchanges.update(extract_ccld_exchanges(records))
+            self._pending_orders = {ev.order_id: ev for ev in events}
             for ev in events:
-                self._order_symbols[ev.order_id] = ev.symbol
-                self._order_sides[ev.order_id] = ev.side
+                pos = self._positions.get(ev.symbol)
+                ev.strategy_id = self._order_strategy_ids.get(ev.order_id) or (pos.strategy_id if pos else "")
+                ev.tag = self._order_tags.get(ev.order_id, "")
+                if ev.order_id in prev_pending and prev_pending[ev.order_id].submitted_at:
+                    ev.submitted_at = prev_pending[ev.order_id].submitted_at
+                self._order_symbols[ev.order_id], self._order_sides[ev.order_id] = ev.symbol, ev.side
                 self._order_req_qty.setdefault(ev.order_id, ev.requested_quantity)
                 self._order_cum_filled.setdefault(ev.order_id, max(0, ev.requested_quantity - ev.unfilled_quantity))
         return events

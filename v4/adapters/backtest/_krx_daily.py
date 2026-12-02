@@ -141,3 +141,28 @@ def load_krx_regular_prev_closes(
         closes_by_prev = {dp: res for (dp, _), res in zip(prev_items, results)}
 
     return {d.strftime("%Y-%m-%d"): closes_by_prev[dp] for d, dp in day_pairs if closes_by_prev.get(dp)}
+
+
+def dedup_sorted_day_table(
+    table: pa.Table, dts: List[datetime], syms: List[str]
+) -> Tuple[pa.Table, bool]:
+    """Drops duplicate `(minute, symbol)` rows keeping first (highest turnover KRX 15:30 auction)."""
+    seen: set[str] = set()
+    cur_m: Optional[datetime] = None
+    keep_mask: Optional[List[bool]] = None
+    n = len(dts)
+    for i in range(n):
+        dt_r = dts[i]
+        sym_r = syms[i]
+        if dt_r != cur_m:
+            seen.clear()
+            cur_m = dt_r
+        if sym_r in seen:
+            if keep_mask is None:
+                keep_mask = [True] * n
+            keep_mask[i] = False
+        else:
+            seen.add(sym_r)
+    if keep_mask is None:
+        return table, False
+    return table.filter(pa.array(keep_mask)), True

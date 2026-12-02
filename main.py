@@ -35,39 +35,43 @@ def cmd_backtest(args: argparse.Namespace) -> None:
 
 def cmd_audit(args: argparse.Namespace) -> None:
     """Runs Universal Strategy Contract Verification Suite on assembled v4 strategy."""
-    from v4.strategy.factory import build_v4_strategy
+    from v4.strategy.factory import build_v4_strategies, resolve_strategy_name
 
-    console.print(Panel(
-        f"[bold cyan]Universal Strategy Contract Suite (v4)[/bold cyan]\n"
-        f"• Target Strategy : [bold white]Composite_{args.scanner}_{args.entry}_{args.exit}_v4[/bold white]\n"
-        f"• Scanner Block   : [yellow]{args.scanner}[/yellow]\n"
-        f"• Entry Block     : [yellow]{args.entry}[/yellow]\n"
-        f"• Exit Block      : [yellow]{args.exit}[/yellow] (Mode: {args.ambiguity_mode})\n"
-        f"• North Star Goal : [bold green]0% Simulation-to-Live Discrepancy[/bold green]",
-        title="[bold magenta]🛡️ Initializing Strategy Contract Audit[/bold magenta]",
-        expand=False,
-    ))
-
-    strategy = build_v4_strategy(args, execution_mode=args.ambiguity_mode)
-
+    profile_name = resolve_strategy_name(args)
+    strategies = build_v4_strategies(args, execution_mode=args.ambiguity_mode)
     auditor = UniversalStrategyAuditor()
-    report = auditor.audit(strategy)
 
-    console.print("")
-    console.print(report.render_table())
-    console.print("")
+    all_passed = True
+    for strategy in strategies:
+        console.print(Panel(
+            f"[bold cyan]Universal Strategy Contract Suite (v4)[/bold cyan]\n"
+            f"• Profile         : [bold white]{profile_name}[/bold white] -> [yellow]{strategy.name}[/yellow]\n"
+            f"• Ambiguity Mode  : [yellow]{args.ambiguity_mode}[/yellow]\n"
+            f"• North Star Goal : [bold green]0% Simulation-to-Live Discrepancy[/bold green]",
+            title="[bold magenta]🛡️ Initializing Strategy Contract Audit[/bold magenta]",
+            expand=False,
+        ))
+        report = auditor.audit(strategy)
+        console.print("")
+        console.print(report.render_table())
+        console.print("")
+        if not report.passed:
+            all_passed = False
+            failed_count = report.total_checks - report.passed_checks
+            console.print(Panel(
+                f"[bold red]❌ AUDIT FAILED ({failed_count} Violations)[/bold red]\n치명적 불변 계약 위반 발견.",
+                title="[bold red]🚨 Audit Rejected[/bold red]",
+                expand=False,
+            ))
+        else:
+            console.print(Panel(
+                f"[bold green]✅ ALL CONTRACTS PASSED ({report.passed_checks}/{report.total_checks})[/bold green]\n"
+                f"Lookahead 0%, KRX 호가 규격 등 실전 배포 계약을 100% 충족하였습니다.",
+                title="[bold green]🏆 Audit Approved[/bold green]",
+                expand=False,
+            ))
 
-    if report.passed:
-        verdict_msg = (
-            f"[bold green]✅ ALL CONTRACTS PASSED ({report.passed_checks}/{report.total_checks})[/bold green]\n"
-            f"Lookahead 0%, KRX 호가 규격, 래칫 SL 단조성 등 실전 배포 계약을 100% 충족하였습니다."
-        )
-        console.print(Panel(verdict_msg, title="[bold green]🏆 Audit Approved[/bold green]", expand=False))
-        sys.exit(0)
-    failed_count = report.total_checks - report.passed_checks
-    verdict_msg = f"[bold red]❌ AUDIT FAILED ({failed_count} Violations)[/bold red]\n치명적 불변 계약 위반 발견."
-    console.print(Panel(verdict_msg, title="[bold red]🚨 Audit Rejected[/bold red]", expand=False))
-    sys.exit(1)
+    sys.exit(0 if all_passed else 1)
 
 
 def cmd_review_failures() -> None:
@@ -111,6 +115,7 @@ def main() -> None:
 
     # backtest
     bt_parser = subparsers.add_parser("backtest", help="Run unified v4 deterministic pure 1-minute bar backtest")
+    bt_parser.add_argument("--strategy", choices=["all_weather", "anchor_overnight", "combined"], default=None, help="Strategy profile")
     bt_parser.add_argument("--scanner", default="all_weather", help="Scanner module name")
     bt_parser.add_argument("--entry", default="all_weather", help="Entry module name")
     bt_parser.add_argument("--exit", default="all_weather", help="Exit module name")
@@ -132,6 +137,7 @@ def main() -> None:
 
     # audit
     audit_parser = subparsers.add_parser("audit", help="Run Universal Strategy Contract Suite audit (v4)")
+    audit_parser.add_argument("--strategy", choices=["all_weather", "anchor_overnight", "combined"], default=None, help="Strategy profile")
     audit_parser.add_argument("--scanner", default="all_weather", help="Scanner module name (default: all_weather)")
     audit_parser.add_argument("--entry", default="all_weather", help="Entry module name (default: all_weather)")
     audit_parser.add_argument("--exit", default="all_weather", help="Exit module name (default: all_weather)")
@@ -148,6 +154,7 @@ def main() -> None:
     # live
     live_parser = subparsers.add_parser("live", help="Run unified v4 live cash trading on KIS REAL (requires --yes)")
     live_parser.add_argument("--yes", action="store_true", help="Confirm real cash execution safety gate")
+    live_parser.add_argument("--strategy", choices=["all_weather", "anchor_overnight", "combined"], default=None, help="Strategy profile")
     live_parser.add_argument("--scanner", default="all_weather", help="Scanner module name")
     live_parser.add_argument("--entry", default="all_weather", help="Entry module name")
     live_parser.add_argument("--exit", default="all_weather", help="Exit module name")

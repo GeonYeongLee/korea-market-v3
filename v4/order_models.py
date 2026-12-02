@@ -31,7 +31,7 @@ class OrderStatus(str, Enum):
 
 @dataclass(slots=True)
 class EntrySignal:
-    """Emitted by IEntryComponent when breakout + collar-cap conditions hold."""
+    """Emitted by IEntryComponent when entry conditions hold."""
     symbol: str
     dt: datetime
     trigger_price: float
@@ -39,6 +39,10 @@ class EntrySignal:
     target_notional: float = 10_000_000.0
     reason: str = "MORNING_BREAKOUT"
     metadata: Dict[str, Any] = field(default_factory=dict)
+    order_type: OrderType = OrderType.LIMIT
+    exchange: Optional[str] = None
+    is_auction: bool = False
+    strategy_id: str = ""
 
 
 @dataclass(slots=True)
@@ -50,6 +54,9 @@ class ExitSignal:
     target_price: Optional[float] = None
     reason: str = "STOP_LOSS"
     metadata: Dict[str, Any] = field(default_factory=dict)
+    exchange: Optional[str] = None
+    is_auction: bool = False
+    strategy_id: str = ""
 
 
 @dataclass(slots=True)
@@ -71,6 +78,9 @@ class OrderRequest:
     created_at: Optional[datetime] = None
     client_order_id: str = ""
     exchange: Optional[str] = None
+    is_auction: bool = False
+    strategy_id: str = ""
+    asset_class: str = "KR_EQUITY"
 
 
 @dataclass(slots=True)
@@ -98,6 +108,7 @@ class OrderEvent:
     client_order_id: str = ""
     message: str = ""
     tag: str = ""
+    strategy_id: str = ""
 
 
 @dataclass(slots=True)
@@ -118,6 +129,10 @@ class Position:
     stop_loss_price: float = 0.0
     take_profit_price: float = 0.0
     metadata: Dict[str, Any] = field(default_factory=dict)
+    strategy_id: str = ""
+    asset_class: str = "KR_EQUITY"
+    venue: str = "KRX"
+    contract_multiplier: float = 1.0
 
     def __post_init__(self) -> None:
         base = self.avg_price if self.avg_price > 0.0 else self.current_price
@@ -158,3 +173,5 @@ class TradeRecord:
     exit_reason: str
     mfe_pct: float = 0.0
     mae_pct: float = 0.0
+    strategy_id: str = ""
+    asset_class: str = "KR_EQUITY"

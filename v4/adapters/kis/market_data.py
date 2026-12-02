@@ -96,6 +96,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         self._parquet_max_date: Optional[date] = None
         self._stale_warned: Set[Tuple[date, date]] = set()
         self._features_loaded: bool = False
+        self._prev_60d_highs: Dict[str, float] = {}
 
     def _check_parquet_staleness(self, d: date) -> bool:
         """Returns True if daily parquet max date is older than expected prior weekday; logs WARNING."""
@@ -130,13 +131,18 @@ class KisMarketDataAdapter(IMarketDataPort):
         if os.path.exists(self.feature_provider.daily_file):
             try:
                 df = self.feature_provider._read_recent_daily_parquet(
-                    cols=["date"], lookback_days=14
+                    cols=["date", "symbol", "high"], lookback_days=120
                 )
                 if not df.empty:
                     date_strs = df["date"].map(self.feature_provider._to_date_str).dropna().unique()
                     parsed_dates = [dt for dt in (_parse_date(s) for s in date_strs) if dt is not None]
                     if parsed_dates:
                         self._parquet_max_date = max(parsed_dates)
+                    if "symbol" in df.columns and "high" in df.columns:
+                        df_h = df.sort_values(["symbol", "date"]).groupby("symbol", sort=False)["high"].apply(
+                            lambda s: float(s.tail(60).max())
+                        )
+                        self._prev_60d_highs = {str(k): float(v) for k, v in df_h.items() if float(v) > 0.0}
             except Exception as exc:
                 logger.warning(f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}")
         self._features_loaded = True
@@ -153,6 +159,7 @@ class KisMarketDataAdapter(IMarketDataPort):
             trade_date=d,
             market_open_time=m_open,
             market_close_time=m_close,
+            premarket_open_time=time(8, 0) if m_open == time(9, 0) else None,
         )
 
     async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
@@ -162,7 +169,8 @@ class KisMarketDataAdapter(IMarketDataPort):
         15:30 `stck_sdpr` from KIS `inquire-price("J")` rather than `"UN"` daily parquet closes.
         """
         await asyncio.to_thread(self._ensure_features_loaded)
-        self._check_parquet_staleness(d)
+        is_stale = self._check_parquet_staleness(d)
+        include_h60 = (not is_stale) and (self._parquet_max_date is None or self._parquet_max_date < d)
         dyn_feats = self.feature_provider.get_day_stock_features(d)
         nxt = self.nxt_symbols
 
@@ -173,6 +181,7 @@ class KisMarketDataAdapter(IMarketDataPort):
                 prior_adto20=f.prior_adto20,
                 prev_close=0.0,
                 is_nxt_eligible=(sym in nxt) if nxt is not None else None,
+                prev_60d_high=self._prev_60d_highs.get(sym, 0.0) if include_h60 else 0.0,
             )
             for sym, f in dyn_feats.items()
         }

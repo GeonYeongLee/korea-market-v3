@@ -55,11 +55,8 @@ def reconcile_balance_state(
     holdings = (bal or {}).get("holdings", []) or []
     summary = (bal or {}).get("summary", {}) or {}
 
-    cash_val = parse_optional_float(summary.get("ord_psbl_cash"))
-    if cash_val is None:
-        cash_val = parse_optional_float(summary.get("dnca_tot_amt"))
+    cash_val = next((v for k in ("ord_psbl_cash", "prvs_rcdl_excc_amt", "dnca_tot_amt") if (v := parse_optional_float(summary.get(k))) is not None), None)
     cash = cash_val if cash_val is not None else initial_capital
-
     eq_val = parse_optional_float(summary.get("tot_evlu_amt"))
     equity = eq_val if eq_val is not None else cash
 
@@ -87,9 +84,7 @@ def reconcile_balance_state(
         if code not in seen:
             positions.pop(code, None)
 
-    return AccountBalance(
-        total_equity=equity, cash=cash, positions=dict(positions), initial_capital=initial_capital,
-    )
+    return AccountBalance(total_equity=equity, cash=cash, positions=dict(positions), initial_capital=initial_capital)
 
 
 def reconcile_submit_ack(
@@ -103,6 +98,8 @@ def reconcile_submit_ack(
         broker._order_sides[odno] = req.side
         if req.tag:
             broker._order_tags[odno] = req.tag
+        if req.strategy_id:
+            broker._order_strategy_ids[odno] = req.strategy_id
         if org_no:
             broker._order_org_no[odno] = org_no
         prev_cum = broker._order_cum_filled.get(odno, 0)
@@ -175,6 +172,8 @@ def promote_deferred_ws_fill(
         broker._order_sides[odno] = req.side
         if req.tag:
             broker._order_tags[odno] = req.tag
+        if req.strategy_id:
+            broker._order_strategy_ids[odno] = req.strategy_id
         rem = max(0, req.quantity - cum_q)
         status = OrderStatus.FILLED if rem == 0 else OrderStatus.PARTIALLY_FILLED
         avg_px = broker._order_cum_notional.get(odno, 0.0) / cum_q

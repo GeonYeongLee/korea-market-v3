@@ -55,7 +55,7 @@ class KISEndpoints(BaseModel):
                 tr_sell="TTTC0011U",     # 실전 현금 매도 (신규 SOR/대체거래소 대응)
                 tr_cancel="TTTC0013U",   # 실전 주문 정정/취소
                 tr_balance="TTTC8434R",  # 실전 주식 잔고
-                tr_ccld="TTTC8001R",     # 실전 주식 일별 주문 체결 조회
+                tr_ccld="TTTC0081R",     # 실전 주식 일별 주문 체결 조회 (통합/NXT 대응)
             )
         else:
             return cls(
@@ -66,7 +66,7 @@ class KISEndpoints(BaseModel):
                 tr_sell="VTTC0011U",     # 모의 현금 매도 (신규 SOR/대체거래소 대응)
                 tr_cancel="VTTC0013U",   # 모의 주문 정정/취소
                 tr_balance="VTTC8434R",  # 모의 주식 잔고
-                tr_ccld="VTTC8001R",     # 모의 주식 일별 주문 체결 조회
+                tr_ccld="VTTC0081R",     # 모의 주식 일별 주문 체결 조회 (통합 대응)
             )
 
 

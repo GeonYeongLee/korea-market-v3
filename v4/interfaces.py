@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import date, datetime, time
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from v4.models import (
     AccountBalance, ConditionCandidate, EntrySignal, ExecutionMode, ExitSignal,
@@ -247,7 +247,7 @@ class IExitComponent(ABC):
 
     name: str = "base_exit"
     execution_mode: ExecutionMode = "pessimistic"
-    hard_timeout: time = time(15, 21)
+    hard_timeout: Optional[time] = time(15, 21)
 
     @property
     def ambiguity_mode(self) -> ExecutionMode: return self.execution_mode
@@ -275,11 +275,13 @@ class IExitComponent(ABC):
     def evaluate_exit(
         self, position: Position, bar: Optional[MinuteBar] = None, tick: Optional[TickEvent] = None,
     ) -> Optional[ExitSignal]:
-        """
-        Enforces `if position.phase == 1: evaluate GRACE_EMERGENCY_SL ONLY` (never TP,
-        Super Leader, or body-center SL inside Bar 0; skipped when `execution_mode == "optimistic"`).
-        Phase 2+ evaluates ref/trailing SL, TP, and `hard_timeout` (`15:21` or `< market_close_time`).
-        """
+        """Evaluates bar/tick exit rules (Phase 1 emergency SL vs Phase 2+ trailing/TP/timeout)."""
+
+    def planned_live_exit_actions(
+        self, positions: Dict[str, Position], dt: datetime
+    ) -> List[Tuple[ExitSignal, bool]]:
+        """Returns scheduled `(ExitSignal, cancel_existing_sells)` actions for live wall-clock pulse `dt`."""
+        return []
 
 
 class IAuditSink(ABC):
@@ -292,3 +294,6 @@ class IAuditSink(ABC):
     def close(self) -> None:
         """Flushes and closes any underlying sink resources."""
         return None
+
+
+from v4.ports_ext import IPositionStore, IScreenerPort  # noqa: E402, F401

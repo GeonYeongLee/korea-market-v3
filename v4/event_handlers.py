@@ -1,31 +1,35 @@
 """
 Event Handlers for UnifiedTradingRunner (MinutePulse, Tick, BarClose).
-Separates event-level execution flow from lifecycle orchestration in `v4/runner.py`.
+Drives intraday/overnight exit dispatch, HTS/screener entries, and idle feed cleanup polymorphically.
 """
 from __future__ import annotations
 
+import logging
+from dataclasses import replace
 from datetime import datetime, time
 from typing import TYPE_CHECKING, Optional
 
-from v4.candidate_gate import process_condition_candidates
+from v4.candidate_gate import process_condition_candidates, run_screener_window
 from v4.forming_bar import update_forming_bar
-from v4.models import BarCloseEvent, MinuteBar, MinutePulseEvent, Position, TickEvent
+from v4.models import BarCloseEvent, ExitSignal, MinuteBar, MinutePulseEvent, OrderStatus, Position, TickEvent, shift_from_0900
 
 if TYPE_CHECKING:
     from v4.runner import UnifiedTradingRunner
+
+logger = logging.getLogger("korea_market.v4.event_handlers")
 
 
 def resolve_condition_seq(market_open_time: time, dt: datetime) -> str:
     """Returns HTS condition search sequence ('0' during open..open+1m, else '1')."""
     open_min = market_open_time.hour * 60 + market_open_time.minute
-    ev_min = dt.hour * 60 + dt.minute
-    return "0" if ev_min <= open_min + 1 else "1"
+    return "0" if (dt.hour * 60 + dt.minute) <= open_min + 1 else "1"
 
 
 def can_poll_conditions(runner: UnifiedTradingRunner, dt: datetime) -> bool:
     """Returns True if HTS condition search polling is allowed at `dt`."""
     return (
-        not runner.strategy.is_daily_trading_completed
+        runner.screener is None
+        and not runner.strategy.is_daily_trading_completed
         and runner.strategy.max_daily_positions > 0
         and not runner.risk_guard.is_circuit_broken
         and runner.strategy.scanner.start_time <= dt.time() <= runner.strategy.scanner.end_time
@@ -44,11 +48,12 @@ def entry_blocked(runner: UnifiedTradingRunner, symbol: str) -> bool:
 
 
 async def unsubscribe_if_idle(runner: UnifiedTradingRunner, symbol: str) -> None:
-    """Unsubscribes `symbol` from feed if it has no open position and no pending buy."""
-    pos = runner.broker.get_position(symbol)
-    if (pos is None or pos.quantity <= 0) and symbol not in runner.strategy._pending_buy_symbols:
-        if symbol in runner.feed.active_symbols():
-            await runner.feed.unsubscribe(symbol)
+    """Unsubscribes `symbol` from feed if idle across the shared broker."""
+    root_broker = getattr(runner.broker, "inner", runner.broker)
+    pos = root_broker.get_position(symbol)
+    has_pending = symbol in runner.strategy._pending_buy_symbols or any(o.symbol == symbol for o in root_broker.get_pending_orders())
+    if (pos is None or pos.quantity <= 0) and not has_pending and symbol in runner.feed.active_symbols():
+        await runner.feed.unsubscribe(symbol)
 
 
 async def prepare_exit_position(runner: UnifiedTradingRunner, sym: str, pos: Position) -> Optional[Position]:
@@ -60,43 +65,100 @@ async def prepare_exit_position(runner: UnifiedTradingRunner, sym: str, pos: Pos
     return pos
 
 
+async def _sync_and_drain(runner: UnifiedTradingRunner) -> None:
+    try:
+        await runner.broker.sync_open_orders()
+        await runner.executor.drain_order_events()
+    except Exception as exc:
+        logger.warning("Reconcile sync_open_orders failed: %s", exc)
+
+
+async def _submit_exit_signal(
+    runner: UnifiedTradingRunner, sym: str, pos: Position, sig: ExitSignal,
+    fallback_price: Optional[float], dt: datetime, *, cancel_pending_sells: bool = False,
+) -> bool:
+    if sym in runner.strategy._pending_sell_symbols:
+        if not cancel_pending_sells:
+            return False
+        await runner.executor.cancel_pending_sells_for_transition(sym)
+        if sym in runner.strategy._pending_sell_symbols:
+            await _sync_and_drain(runner)
+    if sym in runner.strategy._pending_sell_symbols:
+        return False
+    cur = await prepare_exit_position(runner, sym, pos)
+    cur = runner.broker.get_position(sym) if cancel_pending_sells else cur
+    if not cur or cur.quantity <= 0:
+        return True
+    exec_p = sig.target_price if (sig.target_price is not None and sig.target_price > 0.0) else fallback_price
+    ret = await runner.executor.submit_exit_order(
+        sym, cur.quantity, exec_p, sig.reason, dt,
+        order_type=sig.order_type, exchange=sig.exchange, is_auction=sig.is_auction,
+    )
+    return ret is not None and ret.status != OrderStatus.REJECTED
+
+
 async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> None:
-    """Processes a 1-minute pulse: stale buy cleanup, hard timeout, and HTS polling."""
+    """Processes 1-minute pulse: stale buy cleanup, scheduled/timeout exits, screener & HTS polling."""
     runner.clock.sync_time(ev.dt)
     await runner.executor.cancel_stale_buy_orders(ev.dt)
 
-    if ev.time >= runner.strategy.exit_policy.hard_timeout:
+    if (
+        runner.screener is None
+        and runner.strategy._daily_trade_count == 0
+        and not runner.broker.get_positions()
+        and runner.strategy.scanner.start_time <= ev.time <= runner.strategy.scanner.end_time
+    ):
+        bal = runner.broker.get_balance()
+        runner.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
+
+    if runner.is_live_tick_driven:
+        for sig, cancel_sells in runner.strategy.exit_policy.planned_live_exit_actions(runner.broker.get_positions(), ev.dt):
+            pos = runner.broker.get_position(sig.symbol)
+            if pos and pos.quantity > 0 and not await _submit_exit_signal(runner, sig.symbol, pos, sig, sig.target_price, ev.dt, cancel_pending_sells=cancel_sells):
+                rb = getattr(runner.strategy.exit_policy, "rollback_live_exit", None)
+                if callable(rb): rb(sig.symbol, is_krx_open=cancel_sells)
+        open_sync_t = shift_from_0900(time(9, 0, 15), runner._market_open_time)
+        if runner.strategy.allow_overnight and ev.time >= open_sync_t and not runner._post_open_reconciled and (runner.broker.get_positions() or runner.broker.get_pending_orders()):
+            runner._post_open_reconciled = True
+            await _sync_and_drain(runner)
+        if ev.time >= time(15, 30, 5) and not runner._post_auction_reconciled and (runner.strategy.allow_overnight or runner.broker.get_pending_orders()):
+            runner._post_auction_reconciled = True
+            await _sync_and_drain(runner)
+            if runner.position_store is not None:
+                runner.position_store.save(getattr(runner.broker, "inner", runner.broker).get_positions())
+        if ev.time >= time(15, 30, 15) and runner.broker.get_pending_orders():
+            await runner.broker.cancel_pending(); await runner.executor.drain_order_events()
+
+    scanner = runner.strategy.scanner
+    if runner.screener is not None and not runner._screener_ran_today and scanner.start_time <= ev.time <= scanner.end_time and not runner.strategy.is_daily_trading_completed and not runner.risk_guard.is_circuit_broken:
+        await run_screener_window(runner, ev)
+
+    hard_timeout = getattr(runner.strategy.exit_policy, "hard_timeout", None)
+    if hard_timeout is not None and ev.time >= hard_timeout:
         for sym, pos in list(runner.broker.get_positions().items()):
             if pos and pos.quantity > 0 and sym not in runner.strategy._pending_sell_symbols:
-                await runner.broker.cancel_pending(sym)
-                await runner.executor.drain_order_events()
+                await runner.broker.cancel_pending(sym); await runner.executor.drain_order_events()
                 cur = runner.broker.get_position(sym)
                 if cur and cur.quantity > 0:
-                    exec_p = cur.current_price if cur.current_price > 0.0 else cur.avg_price
-                    await runner.executor.submit_exit_order(sym, cur.quantity, exec_p, "HARD_TIMEOUT_1521", ev.dt)
+                    await runner.executor.submit_exit_order(sym, cur.quantity, cur.current_price if cur.current_price > 0.0 else cur.avg_price, "HARD_TIMEOUT_1521", ev.dt)
 
-    if ev.time > runner.strategy.cutoff_time or (
-        runner.strategy.is_daily_trading_completed and not runner.strategy._pending_buy_symbols
-    ):
+    if ev.time > runner.strategy.cutoff_time or (runner.strategy.is_daily_trading_completed and not runner.strategy._pending_buy_symbols):
         for sym in list(runner.feed.active_symbols()):
             await unsubscribe_if_idle(runner, sym)
         return
 
     if getattr(runner, "condition_poll_interval_sec", None) is None and can_poll_conditions(runner, ev.dt):
         seq = resolve_condition_seq(runner._market_open_time, ev.dt)
-        await process_condition_candidates(
-            runner.strategy, runner.condition_search, runner.feed,
-            runner._day_features, runner._day_prev_closes, ev.dt, seq,
-            audit_sink=runner.audit_sink,
-        )
+        await process_condition_candidates(runner.strategy, runner.condition_search, runner.feed, runner._day_features, runner._day_prev_closes, ev.dt, seq, audit_sink=runner.audit_sink)
 
 
 async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
     """Processes a real-time execution tick for exit evaluation or forming-bar entry."""
-    if tick.time < runner._market_open_time:
-        return
     runner.clock.sync_time(tick.dt)
     runner.broker.on_tick(tick)
+    is_premarket_tick = tick.time < runner._market_open_time
+    if is_premarket_tick and not runner.strategy.enable_premarket:
+        return
     await runner.executor.drain_order_events()
 
     sym = tick.symbol
@@ -105,12 +167,10 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
         if sym not in runner.strategy._pending_sell_symbols:
             sig = runner.strategy.exit_policy.evaluate_exit(pos, tick=tick)
             if sig:
-                cur = await prepare_exit_position(runner, sym, pos)
-                if cur and cur.quantity > 0:
-                    await runner.executor.submit_exit_order(sym, cur.quantity, tick.price, sig.reason, tick.dt)
+                await _submit_exit_signal(runner, sym, pos, sig, tick.price, tick.dt)
         return
 
-    if entry_blocked(runner, sym):
+    if is_premarket_tick or runner.screener is not None or entry_blocked(runner, sym):
         return
 
     forming_bar = update_forming_bar(runner.strategy._forming_bars, tick, runner.strategy._mid_minute_promoted)
@@ -130,70 +190,44 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
                 runner.strategy._active_candidates.add(sym)
 
     if sym in runner.strategy._active_candidates:
-        ctx = runner.strategy.build_entry_context(sym)
         eval_bar = None if sym in runner.strategy._mid_minute_promoted else forming_bar
-        entry_sig = runner.strategy.entry.evaluate_entry(sym, bar=eval_bar, tick=tick, context_state=ctx)
+        entry_sig = runner.strategy.entry.evaluate_entry(sym, bar=eval_bar, tick=tick, context_state=runner.strategy.build_entry_context(sym))
         if entry_sig:
             await runner.executor.submit_entry_order(sym, forming_bar, entry_sig)
 
 
-def _merge_bar0_ref_bar(
-    bar: MinuteBar,
-    fb: Optional[MinuteBar],
-    pos: Position,
-    bar_min: datetime,
-) -> MinuteBar:
+def _merge_bar0_ref_bar(bar: MinuteBar, fb: Optional[MinuteBar], pos: Position, bar_min: datetime) -> MinuteBar:
     """Preserves true minute open/high/low/volume/turnover from forming_bar or entry ref_bar on Bar 0 close."""
+    src_o = src_h = src_l = src_to = 0.0
+    src_v = 0
     if fb is not None and fb.dt == bar_min:
-        low_cands = [x for x in (fb.low, bar.low) if x > 0.0]
-        return MinuteBar(
-            symbol=bar.symbol,
-            dt=bar.dt,
-            open=fb.open if fb.open > 0.0 else bar.open,
-            high=max(fb.high, bar.high),
-            low=min(low_cands) if low_cands else bar.low,
-            close=bar.close,
-            volume=max(fb.volume, bar.volume),
-            turnover=max(fb.turnover, bar.turnover),
-            vwap=bar.vwap,
-            cum_turnover=max(fb.cum_turnover, bar.cum_turnover),
-            is_premarket=bar.is_premarket,
-            source=bar.source,
-        )
-    rb = pos.metadata.get("ref_bar")
-    if isinstance(rb, dict):
-        rb_dt = rb.get("dt")
-        rb_open = float(rb.get("open") or 0.0)
-        if isinstance(rb_dt, datetime) and rb_dt.replace(second=0, microsecond=0) == bar_min and rb_open > 0.0:
-            rb_high = float(rb.get("high") or 0.0)
-            rb_low = float(rb.get("low") or 0.0)
-            rb_vol = int(rb.get("volume") or 0)
-            rb_to = float(rb.get("turnover") or 0.0)
-            low_cands = [x for x in (rb_low, bar.low) if x > 0.0]
-            return MinuteBar(
-                symbol=bar.symbol,
-                dt=bar.dt,
-                open=rb_open,
-                high=max(rb_high, bar.high),
-                low=min(low_cands) if low_cands else bar.low,
-                close=bar.close,
-                volume=max(rb_vol, bar.volume),
-                turnover=max(rb_to, bar.turnover),
-                vwap=bar.vwap,
-                cum_turnover=bar.cum_turnover,
-                is_premarket=bar.is_premarket,
-                source=bar.source,
-            )
-    return bar
+        src_o, src_h, src_l, src_v, src_to = fb.open, fb.high, fb.low, fb.volume, fb.turnover
+    else:
+        rb = pos.metadata.get("ref_bar")
+        rb_dt = rb.get("dt") if isinstance(rb, dict) else None
+        if isinstance(rb_dt, datetime) and rb_dt.replace(second=0, microsecond=0) == bar_min:
+            src_o, src_h, src_l = float(rb.get("open") or 0.0), float(rb.get("high") or 0.0), float(rb.get("low") or 0.0)
+            src_v, src_to = int(rb.get("volume") or 0), float(rb.get("turnover") or 0.0)
+    if src_o <= 0.0:
+        return bar
+    lows = [x for x in (src_l, bar.low) if x > 0.0]
+    return MinuteBar(
+        symbol=bar.symbol, dt=bar.dt, open=src_o, high=max(src_h, bar.high),
+        low=min(lows) if lows else bar.low, close=bar.close, volume=max(src_v, bar.volume),
+        turnover=max(src_to, bar.turnover), vwap=bar.vwap,
+        cum_turnover=max(fb.cum_turnover, bar.cum_turnover) if (fb and fb.dt == bar_min) else bar.cum_turnover,
+        is_premarket=bar.is_premarket, source=bar.source,
+    )
 
 
 async def handle_bar_close(runner: UnifiedTradingRunner, ev: BarCloseEvent) -> None:
     """Processes a completed 1-minute bar: Phase 2 elevation, exits, and backtest entries."""
     bar = ev.bar
-    if getattr(bar, "is_premarket", False) or bar.time < runner._market_open_time:
-        return
     runner.clock.sync_time(ev.dt)
     runner.broker.on_bar(bar)
+    is_premarket_bar = getattr(bar, "is_premarket", False) or bar.time < runner._market_open_time
+    if is_premarket_bar and not runner.strategy.enable_premarket:
+        return
     await runner.executor.drain_order_events()
 
     sym = bar.symbol
@@ -204,65 +238,54 @@ async def handle_bar_close(runner: UnifiedTradingRunner, ev: BarCloseEvent) -> N
     pos = runner.broker.get_position(sym)
     if pos and pos.quantity > 0:
         entry_min = pos.entry_dt.replace(second=0, microsecond=0) if pos.entry_dt else None
-        if entry_min is not None and bar_min == entry_min:
-            if fb is not None and fb.dt <= bar_min:
-                runner.strategy._forming_bars.pop(sym, None)
-            ref_bar = _merge_bar0_ref_bar(bar, fb, pos, bar_min)
-            runner.strategy.exit_policy.elevate_to_phase2(pos, ref_bar=ref_bar)
-            return
-        if entry_min is not None and bar_min < entry_min:
+        if entry_min is not None and bar_min <= entry_min:
+            if bar_min == entry_min:
+                if fb is not None and fb.dt <= bar_min:
+                    runner.strategy._forming_bars.pop(sym, None)
+                runner.strategy.exit_policy.elevate_to_phase2(pos, ref_bar=_merge_bar0_ref_bar(bar, fb, pos, bar_min))
             return
         if sym not in runner.strategy._pending_sell_symbols:
             sig = runner.strategy.exit_policy.evaluate_exit(pos, bar=bar)
             if sig:
-                cur = await prepare_exit_position(runner, sym, pos)
-                if cur and cur.quantity > 0:
-                    is_sl = "SL" in sig.reason or "STOP" in sig.reason
-                    exec_p = (
-                        min(bar.open, sig.target_price)
-                        if (not runner.is_live_tick_driven and is_sl and sig.target_price and sig.target_price > 0.0)
-                        else (sig.target_price if sig.target_price and sig.target_price > 0.0 else bar.close)
-                    )
-                    await runner.executor.submit_exit_order(sym, cur.quantity, exec_p, sig.reason, bar.dt)
+                is_sl = "SL" in sig.reason or "STOP" in sig.reason
+                use_sl_open = not runner.is_live_tick_driven and is_sl and sig.target_price and sig.target_price > 0.0
+                fallback = min(bar.open, sig.target_price) if use_sl_open else bar.close
+                eff_sig = replace(sig, target_price=fallback) if use_sl_open else sig
+                await _submit_exit_signal(runner, sym, pos, eff_sig, fallback, bar.dt)
         return
 
+    if is_premarket_bar or runner.screener is not None:
+        return
     if runner.is_live_tick_driven:
         runner.strategy.scanner.on_bar(bar.date, bar)
         if runner.strategy.scanner.is_disqualified(sym):
             runner.strategy._active_candidates.discard(sym)
             await unsubscribe_if_idle(runner, sym)
         return
-
     if bar.time > runner.strategy.cutoff_time or entry_blocked(runner, sym):
         return
 
-    was_active = sym in runner.strategy._active_candidates
-    was_disqualified = runner.strategy.scanner.is_disqualified(sym)
+    was_active, was_disq = sym in runner.strategy._active_candidates, runner.strategy.scanner.is_disqualified(sym)
     qualified_now = was_active and (runner.strategy._candidate_bar_min.get(sym) == bar_min)
     cands = runner.strategy.scanner.on_bar(bar.date, bar)
     if cands and sym in cands:
         runner.strategy._active_candidates.add(sym)
         qualified_now = True
 
-    use_opt = runner.execution_mode == "optimistic" and getattr(runner.strategy.scanner, "optimistic_prior_mae", True)
-    allow_opt = use_opt and was_active and not was_disqualified
+    allow_opt = runner.execution_mode == "optimistic" and getattr(runner.strategy.scanner, "optimistic_prior_mae", True) and was_active and not was_disq
     if not qualified_now and not allow_opt and runner.strategy.scanner.is_disqualified(sym):
         runner.strategy._active_candidates.discard(sym)
         await unsubscribe_if_idle(runner, sym)
         return
 
     if sym in runner.strategy._active_candidates:
-        ctx = runner.strategy.build_entry_context(sym)
-        entry_sig = runner.strategy.entry.evaluate_entry(sym, bar=bar, context_state=ctx)
+        entry_sig = runner.strategy.entry.evaluate_entry(sym, bar=bar, context_state=runner.strategy.build_entry_context(sym))
         if entry_sig:
             filled_pos = await runner.executor.submit_entry_order(sym, bar, entry_sig)
             if filled_pos is not None and filled_pos.quantity > 0:
                 p1_sig = runner.strategy.exit_policy.evaluate_exit(filled_pos, bar=bar)
                 if p1_sig:
-                    cur = await prepare_exit_position(runner, sym, filled_pos)
-                    if cur and cur.quantity > 0:
-                        exec_p = p1_sig.target_price if (p1_sig.target_price and p1_sig.target_price > 0.0) else bar.close
-                        await runner.executor.submit_exit_order(sym, cur.quantity, exec_p, p1_sig.reason, bar.dt)
+                    await _submit_exit_signal(runner, sym, filled_pos, p1_sig, bar.close, bar.dt)
                 rem = runner.broker.get_position(sym)
                 if rem is not None and rem.quantity > 0:
                     runner.strategy.exit_policy.elevate_to_phase2(rem, ref_bar=bar)

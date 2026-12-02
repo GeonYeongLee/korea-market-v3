@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import random
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 import requests
 from requests.adapters import HTTPAdapter
@@ -21,6 +21,7 @@ from core.krx_symbols import get_nxt_symbols
 from core.telemetry import telemetry
 
 logger = logging.getLogger("kis.rest")
+_KST = timezone(timedelta(hours=9))
 
 
 class KISRestClient:
@@ -390,6 +391,31 @@ class KISRestClient:
         data = resp.json()
         return data.get("output") or {}
 
+    def get_daily_bars(
+        self, symbol: str, days: int = 90, market_div: str = "J"
+    ) -> List[Dict[str, Any]]:
+        """주식 기간별 일봉 조회 (TR: FHKST03010100) — 60일 신고가 폴백 계산용."""
+        from datetime import timedelta
+
+        self.limiter.acquire_sync()
+        end_dt = datetime.now(_KST)
+        start_dt = end_dt - timedelta(days=max(30, int(days * 1.6)))
+        url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
+        tr_id = "FHKST03010100"
+        headers = self._get_headers(tr_id)
+        params = {
+            "FID_COND_MRKT_DIV_CODE": market_div,
+            "FID_INPUT_ISCD": symbol,
+            "FID_INPUT_DATE_1": start_dt.strftime("%Y%m%d"),
+            "FID_INPUT_DATE_2": end_dt.strftime("%Y%m%d"),
+            "FID_PERIOD_DIV_CODE": "D",
+            "FID_ORG_ADJ_PRC": "0",
+        }
+        resp = self._send_request("GET", url, headers=headers, params=params, timeout=5)
+        resp.raise_for_status()
+        data = resp.json()
+        return data.get("output2") or []
+
     def get_today_minute_bars(
         self,
         symbol: str,
@@ -406,7 +432,7 @@ class KISRestClient:
         """
         url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice"
         tr_id = "FHKST03010200"
-        raw_hour = to_hour or datetime.now().strftime("%H%M%S")
+        raw_hour = to_hour or datetime.now(_KST).strftime("%H%M%S")
         hour_str = min(raw_hour, "153000") if raw_hour > "153000" else raw_hour
 
         def _fetch_valid_bars(m_div: str) -> List[Dict[str, Any]]:
@@ -741,7 +767,7 @@ class KISRestClient:
         url = f"{self.base_url}/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
         tr_id = self.cfg.endpoints.tr_ccld
         headers = self._get_headers(tr_id)
-        today_str = datetime.now().strftime("%Y%m%d")
+        today_str = datetime.now(_KST).strftime("%Y%m%d")
         params = {
             "CANO": self.cfg.account_no,
             "ACNT_PRDT_CD": self.cfg.account_prdt_cd,
@@ -757,6 +783,7 @@ class KISRestClient:
             "INQR_DVSN_1": "",
             "CTX_AREA_FK100": "",
             "CTX_AREA_NK100": "",
+            "EXCG_ID_DVSN_CD": "ALL" if getattr(self.cfg, "env", "real") == "real" else "KRX",
         }
         resp = self._send_request("GET", url, headers=headers, params=params, timeout=10)
         resp.raise_for_status()

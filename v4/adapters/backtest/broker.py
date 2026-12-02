@@ -1,15 +1,14 @@
 """
 Deterministic Backtest Broker Adapter for Korea Market v4.
-Implements `IBrokerPort` with exact v3 `BacktestBroker` cost, slippage,
-KRX tick rounding, shared mutable `Position`, and `OrderEvent.net_pnl` parity.
+Implements `IBrokerPort` with `IMarketRules` tick/fee dispatch, slippage,
+15:30 closing-auction delayed fill simulation, and `OrderEvent.net_pnl` parity.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-from typing import Dict, List, Optional
+from datetime import datetime, time
+from typing import Dict, List, Optional, Tuple
 
-from core.krx_ticks import round_to_krx_tick
 from v4.adapters._broker_common import (
     apply_buy_position,
     build_sell_trade_record,
@@ -18,6 +17,7 @@ from v4.adapters._broker_common import (
     update_position_mtm,
 )
 from v4.interfaces import ExecutionCallback, IBrokerPort
+from v4.market_rules import IMarketRules, KrxEquityMarketRules
 from v4.models import (
     AccountBalance,
     ExecutionMode,
@@ -26,6 +26,7 @@ from v4.models import (
     OrderRequest,
     OrderSide,
     OrderStatus,
+    OrderType,
     Position,
     TickEvent,
     TradeRecord,
@@ -35,7 +36,7 @@ logger = logging.getLogger("korea_market.v4.adapters.backtest.broker")
 
 
 class BacktestBrokerAdapter(IBrokerPort):
-    """Deterministic backtest execution broker matching v3 `BacktestBroker` math."""
+    """Deterministic backtest execution broker matching v3/v4 KRX microstructure."""
 
     def __init__(
         self,
@@ -43,17 +44,25 @@ class BacktestBrokerAdapter(IBrokerPort):
         commission_rate: float = 0.00014,
         tax_rate: float = 0.0018,
         slippage_rate: float = 0.00035,
+        auction_slippage_rate: float = 0.0,
         execution_mode: ExecutionMode = "pessimistic",
+        market_rules: Optional[IMarketRules] = None,
     ) -> None:
         self.initial_capital = float(initial_capital)
         self.cash = float(initial_capital)
         self.commission_rate = float(commission_rate)
         self.tax_rate = float(tax_rate)
         self.slippage_rate = float(slippage_rate)
+        self.auction_slippage_rate = float(auction_slippage_rate)
         self.execution_mode: ExecutionMode = execution_mode
+        self.market_rules: IMarketRules = market_rules or KrxEquityMarketRules(
+            commission_rate=self.commission_rate, tax_rate=self.tax_rate
+        )
 
         self.positions: Dict[str, Position] = {}
         self.pending_orders: Dict[str, OrderEvent] = {}
+        self._pending_reqs: Dict[str, Tuple[OrderRequest, float]] = {}
+        self._reserved_cash: float = 0.0
         self.latest_prices: Dict[str, float] = {}
         self.current_dt: Optional[datetime] = None
         self.completed_trades: List[TradeRecord] = []
@@ -61,35 +70,25 @@ class BacktestBrokerAdapter(IBrokerPort):
         self._order_seq: int = 1
         self._callbacks: List[ExecutionCallback] = []
 
-    def on_execution_event(self, cb: ExecutionCallback) -> None:
-        self._callbacks.append(cb)
+    def on_execution_event(self, cb: ExecutionCallback) -> None: self._callbacks.append(cb)
+    def set_execution_mode(self, mode: ExecutionMode) -> None: self.execution_mode = mode
+    def get_positions(self) -> Dict[str, Position]: return dict(self.positions)
+    def get_position(self, symbol: str) -> Optional[Position]: return self.positions.get(symbol)
+    def get_pending_orders(self) -> List[OrderEvent]: return list(self.pending_orders.values())
+    def get_completed_trades(self) -> List[TradeRecord]: return list(self.completed_trades)
+    async def sync_open_orders(self) -> List[OrderEvent]: return []
+
+    def get_balance(self) -> AccountBalance:
+        equity = self.cash + sum(p.current_price * p.quantity * p.contract_multiplier for p in self.positions.values())
+        return AccountBalance(total_equity=equity, cash=self.cash, positions=dict(self.positions), initial_capital=self.initial_capital)
 
     def _emit_event(self, event: OrderEvent) -> None:
         emit_order_event(self._callbacks, event, logger)
 
-    def set_execution_mode(self, mode: ExecutionMode) -> None:
-        self.execution_mode = mode
-
-    def get_balance(self) -> AccountBalance:
-        equity = self.cash + sum(p.current_price * p.quantity for p in self.positions.values())
-        return AccountBalance(
-            total_equity=equity,
-            cash=self.cash,
-            positions=dict(self.positions),
-            initial_capital=self.initial_capital,
-        )
-
-    def get_positions(self) -> Dict[str, Position]:
-        return dict(self.positions)
-
-    def get_position(self, symbol: str) -> Optional[Position]:
-        return self.positions.get(symbol)
-
-    def get_pending_orders(self) -> List[OrderEvent]:
-        return list(self.pending_orders.values())
-
-    def get_completed_trades(self) -> List[TradeRecord]:
-        return list(self.completed_trades)
+    def _reject(self, order_id: str, req: OrderRequest, dt: datetime, reason: str) -> OrderEvent:
+        ev = make_reject_event(req, dt, reason, order_id=order_id)
+        self._emit_event(ev)
+        return ev
 
     def on_tick(self, tick: TickEvent) -> None:
         self.latest_prices[tick.symbol] = tick.price
@@ -100,105 +99,141 @@ class BacktestBrokerAdapter(IBrokerPort):
         self.latest_prices[bar.symbol] = bar.close
         self.current_dt = bar.dt
         update_position_mtm(self.positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
+        if self._pending_reqs and bar.time >= time(15, 30) and bar.volume > 0 and bar.close > 0.0:
+            self._try_fill_pending_auction_orders(bar)
 
-    def _reject(self, order_id: str, req: OrderRequest, dt: datetime, reason: str) -> OrderEvent:
-        ev = make_reject_event(req, dt, reason, order_id=order_id)
+    def _fill_buy(
+        self,
+        oid: str,
+        req: OrderRequest,
+        exec_price: float,
+        ev_dt: datetime,
+        submitted_at: datetime,
+        message: str,
+    ) -> OrderEvent:
+        trade_amount = self.market_rules.notional_value(exec_price, req.quantity)
+        commission, _ = self.market_rules.compute_fees(OrderSide.BUY, exec_price, req.quantity, venue=req.exchange or "")
+        total_cost = trade_amount + commission
+        if (self.cash - self._reserved_cash) < total_cost:
+            return self._reject(oid, req, ev_dt, "REJECTED_INSUFFICIENT_FUNDS")
+        self.cash -= total_cost
+        apply_buy_position(
+            self.positions, req.symbol, req.quantity, exec_price, ev_dt,
+            strategy_id=req.strategy_id, asset_class=req.asset_class, venue=req.exchange or "KRX",
+            contract_multiplier=self.market_rules.contract_multiplier,
+        )
+        ev = OrderEvent(
+            order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.FILLED,
+            filled_price=exec_price, filled_quantity=req.quantity, unfilled_quantity=0,
+            cum_filled_quantity=req.quantity, requested_price=float(req.price or 0.0),
+            requested_quantity=req.quantity, dt=ev_dt, submitted_at=submitted_at,
+            commission=commission, tax=0.0, net_pnl=0.0,
+            client_order_id=req.client_order_id, message=message, tag=req.tag, strategy_id=req.strategy_id,
+        )
         self._emit_event(ev)
         return ev
+
+    def _try_fill_pending_auction_orders(self, bar: MinuteBar) -> None:
+        matched_ids = [
+            oid for oid, (req, _) in self._pending_reqs.items()
+            if req.symbol == bar.symbol and req.is_auction and req.side == OrderSide.BUY
+        ]
+        for oid in matched_ids:
+            req, res_cost = self._pending_reqs.pop(oid)
+            pend_ev = self.pending_orders.pop(oid, None)
+            self._reserved_cash = 0.0 if not self._pending_reqs else max(0.0, self._reserved_cash - res_cost)
+            collar_cap = float(req.price or 0.0)
+            submitted_at = pend_ev.submitted_at if pend_ev else bar.dt
+            if collar_cap > 0.0 and bar.close > collar_cap:
+                self._emit_event(OrderEvent(
+                    order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.CANCELLED,
+                    requested_price=collar_cap, requested_quantity=req.quantity, dt=bar.dt,
+                    submitted_at=submitted_at, client_order_id=req.client_order_id,
+                    message="COLLAR_CAP_EXCEEDED", tag=req.tag, strategy_id=req.strategy_id,
+                ))
+                continue
+            exec_price = self.market_rules.round_price(bar.close * (1.0 + self.auction_slippage_rate), side="BUY", round_mode="ceil")
+            self._fill_buy(oid, req, exec_price, bar.dt, submitted_at, "FILLED_CLOSE_AUCTION")
 
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
         oid = req.client_order_id or f"ord_{self._order_seq}"
         self._order_seq += 1
         ev_dt = req.created_at or self.current_dt or datetime.now()
 
+        if req.is_auction and req.side == OrderSide.BUY:
+            limit_px = float(req.price or 0.0)
+            if limit_px <= 0.0 or req.quantity <= 0:
+                return self._reject(oid, req, ev_dt, "REJECTED_ZERO_PRICE")
+            comm, _ = self.market_rules.compute_fees(OrderSide.BUY, limit_px, req.quantity, venue=req.exchange or "")
+            res_cost = self.market_rules.notional_value(limit_px, req.quantity) + comm
+            if (self.cash - self._reserved_cash) < res_cost:
+                return self._reject(oid, req, ev_dt, "REJECTED_INSUFFICIENT_FUNDS")
+            self._reserved_cash += res_cost
+            ev = OrderEvent(
+                order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.PENDING,
+                unfilled_quantity=req.quantity, requested_price=limit_px, requested_quantity=req.quantity,
+                dt=ev_dt, submitted_at=ev_dt, client_order_id=req.client_order_id,
+                message="PENDING_CLOSE_AUCTION", tag=req.tag, strategy_id=req.strategy_id,
+            )
+            self.pending_orders[oid] = ev
+            self._pending_reqs[oid] = (req, res_cost)
+            self._emit_event(ev)
+            return ev
+
         base_price = float(req.price) if (req.price is not None and req.price > 0.0) else self.latest_prices.get(req.symbol, 0.0)
         if base_price <= 0.0 or req.quantity <= 0:
             return self._reject(oid, req, ev_dt, "REJECTED_ZERO_PRICE")
 
         if req.side == OrderSide.BUY:
-            raw_exec = base_price * (1.0 + self.slippage_rate)
-            exec_price = float(round_to_krx_tick(raw_exec, side="BUY", round_mode="ceil"))
-            fill_qty = req.quantity
+            exec_price = self.market_rules.round_price(base_price * (1.0 + self.slippage_rate), side="BUY", round_mode="ceil")
+            return self._fill_buy(oid, req, exec_price, ev_dt, ev_dt, "FILLED")
+
+        pos = self.positions.get(req.symbol)
+        if pos is None or pos.quantity <= 0:
+            return self._reject(oid, req, ev_dt, "REJECTED_NO_POSITION")
+        zero_slip = req.is_auction or (req.exchange == "NXT" and req.order_type == OrderType.LIMIT)
+        eff_slip = self.auction_slippage_rate if zero_slip else self.slippage_rate
+        exec_price = self.market_rules.round_price(base_price * (1.0 - eff_slip), side="SELL", round_mode="floor")
+        fill_qty = min(req.quantity, pos.quantity)
+        sell_comm, sell_tax = self.market_rules.compute_fees(OrderSide.SELL, exec_price, fill_qty, venue=req.exchange or "")
+        buy_comm, _ = self.market_rules.compute_fees(OrderSide.BUY, pos.avg_price, fill_qty, venue=pos.venue or "")
+        record, commission, tax, net_pnl = build_sell_trade_record(
+            self._trade_id_counter, pos, exec_price, fill_qty, ev_dt,
+            self.commission_rate, self.tax_rate, side="BUY", exit_reason=req.tag or "SELL",
+            strategy_id=req.strategy_id, contract_multiplier=pos.contract_multiplier,
+            commission_override=sell_comm, tax_override=sell_tax, buy_commission_override=buy_comm,
+        )
+        self.cash += self.market_rules.notional_value(exec_price, fill_qty) - commission - tax
+        self.completed_trades.append(record)
+        self._trade_id_counter += 1
+        if fill_qty >= pos.quantity:
+            self.positions.pop(req.symbol, None)
         else:
-            pos = self.positions.get(req.symbol)
-            if pos is None or pos.quantity <= 0:
-                return self._reject(oid, req, ev_dt, "REJECTED_NO_POSITION")
-            raw_exec = base_price * (1.0 - self.slippage_rate)
-            exec_price = float(round_to_krx_tick(raw_exec, side="SELL", round_mode="floor"))
-            fill_qty = min(req.quantity, pos.quantity)
-
-        trade_amount = exec_price * fill_qty
-        commission = trade_amount * self.commission_rate
-        tax = trade_amount * self.tax_rate if req.side == OrderSide.SELL else 0.0
-        total_cost = trade_amount + commission + tax
-
-        if req.side == OrderSide.BUY and self.cash < total_cost:
-            return self._reject(oid, req, ev_dt, "REJECTED_INSUFFICIENT_FUNDS")
-
-        net_pnl = 0.0
-        if req.side == OrderSide.BUY:
-            self.cash -= total_cost
-            apply_buy_position(self.positions, req.symbol, fill_qty, exec_price, ev_dt)
-        else:
-            pos = self.positions[req.symbol]
-            record, commission, tax, net_pnl = build_sell_trade_record(
-                self._trade_id_counter,
-                pos,
-                exec_price,
-                fill_qty,
-                ev_dt,
-                self.commission_rate,
-                self.tax_rate,
-                side="BUY",
-                exit_reason=req.tag or "SELL",
-            )
-            self.cash += trade_amount - commission - tax
-            self.completed_trades.append(record)
-            self._trade_id_counter += 1
-            if fill_qty >= pos.quantity:
-                self.positions.pop(req.symbol, None)
-            else:
-                pos.quantity -= fill_qty
-
+            pos.quantity -= fill_qty
         ev = OrderEvent(
-            order_id=oid,
-            symbol=req.symbol,
-            side=req.side,
-            status=OrderStatus.FILLED,
-            filled_price=exec_price,
-            filled_quantity=fill_qty,
-            unfilled_quantity=0,
-            cum_filled_quantity=fill_qty,
-            requested_price=float(req.price or 0.0),
-            requested_quantity=req.quantity,
-            dt=ev_dt,
-            submitted_at=ev_dt,
-            commission=commission,
-            tax=tax,
-            net_pnl=net_pnl,
-            client_order_id=req.client_order_id,
-            message="FILLED",
-            tag=req.tag,
+            order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.FILLED,
+            filled_price=exec_price, filled_quantity=fill_qty, unfilled_quantity=0,
+            cum_filled_quantity=fill_qty, requested_price=float(req.price or 0.0),
+            requested_quantity=req.quantity, dt=ev_dt, submitted_at=ev_dt,
+            commission=commission, tax=tax, net_pnl=net_pnl,
+            client_order_id=req.client_order_id, message="FILLED", tag=req.tag, strategy_id=req.strategy_id,
         )
         self._emit_event(ev)
         return ev
 
     async def cancel_order(self, order_id: str, symbol: str = "") -> bool:
         pend = self.pending_orders.pop(order_id, None)
+        req_entry = self._pending_reqs.pop(order_id, None)
+        if req_entry is not None:
+            self._reserved_cash = 0.0 if not self._pending_reqs else max(0.0, self._reserved_cash - req_entry[1])
         if pend is None:
             return False
-        ev = OrderEvent(
-            order_id=pend.order_id,
-            symbol=pend.symbol,
-            side=pend.side,
-            status=OrderStatus.CANCELLED,
-            cum_filled_quantity=pend.cum_filled_quantity,
-            dt=self.current_dt or datetime.now(),
-            submitted_at=pend.submitted_at,
-            client_order_id=pend.client_order_id,
-            message="CANCELLED",
-        )
-        self._emit_event(ev)
+        self._emit_event(OrderEvent(
+            order_id=pend.order_id, symbol=pend.symbol, side=pend.side, status=OrderStatus.CANCELLED,
+            cum_filled_quantity=pend.cum_filled_quantity, dt=self.current_dt or datetime.now(),
+            submitted_at=pend.submitted_at, client_order_id=pend.client_order_id,
+            message="CANCELLED", tag=pend.tag, strategy_id=pend.strategy_id,
+        ))
         return True
 
     async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
@@ -206,6 +241,3 @@ class BacktestBrokerAdapter(IBrokerPort):
         for oid in ids:
             await self.cancel_order(oid, symbol or "")
         return ids
-
-    async def sync_open_orders(self) -> List[OrderEvent]:
-        return []

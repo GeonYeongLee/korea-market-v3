@@ -18,104 +18,8 @@ from v4.strategy.composite import CompositeStrategyV4
 from audit.scanner_verifier import ScannerContractVerifier, ContractCheckResult
 from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
-
-
-class _AuditContext:
-    """Self-contained synchronous broker/context stub for Stage-4 CompositeStrategyV4 audit."""
-
-    def __init__(self, initial_capital: float = 10_000_000.0) -> None:
-        self.initial_capital = float(initial_capital)
-        self.cash = float(initial_capital)
-        self._positions: Dict[str, Position] = {}
-        self._listeners: List[Callable[[OrderEvent], None]] = []
-        self._current_dt: Optional[datetime] = None
-        self._order_seq: int = 0
-
-    def register_event_listener(self, cb: Callable[[OrderEvent], None]) -> None:
-        self._listeners.append(cb)
-
-    def on_bar(self, bar: MinuteBar) -> None:
-        self._current_dt = bar.dt
-        pos = self._positions.get(bar.symbol)
-        if pos is not None and pos.quantity > 0:
-            pos.current_price = bar.close
-            pos.high_water_mark = max(pos.high_water_mark, bar.high)
-            pos.low_water_mark = min(pos.low_water_mark, bar.low) if pos.low_water_mark > 0.0 else bar.low
-
-    def get_balance(self) -> AccountBalance:
-        equity = self.cash + sum(p.quantity * p.current_price for p in self._positions.values())
-        return AccountBalance(
-            total_equity=equity,
-            cash=self.cash,
-            positions=dict(self._positions),
-            initial_capital=self.initial_capital,
-        )
-
-    def get_position(self, symbol: str) -> Optional[Position]:
-        return self._positions.get(symbol)
-
-    def buy(self, symbol: str, quantity: int, price: float, tag: str = "") -> Optional[str]:
-        if quantity <= 0 or price <= 0.0 or (price * quantity) > self.cash:
-            return None
-        self._order_seq += 1
-        oid = f"audit_buy_{self._order_seq}"
-        self.cash -= price * quantity
-        pos = Position(
-            symbol=symbol,
-            quantity=quantity,
-            avg_price=price,
-            current_price=price,
-            high_water_mark=price,
-            low_water_mark=price,
-            entry_dt=self._current_dt,
-            phase=1,
-        )
-        self._positions[symbol] = pos
-        ev = OrderEvent(
-            order_id=oid,
-            symbol=symbol,
-            side=OrderSide.BUY,
-            status=OrderStatus.FILLED,
-            filled_price=price,
-            filled_quantity=quantity,
-            cum_filled_quantity=quantity,
-            requested_price=price,
-            requested_quantity=quantity,
-            dt=self._current_dt,
-            tag=tag,
-        )
-        for cb in self._listeners:
-            cb(ev)
-        return oid
-
-    def liquidate(self, symbol: str, price: float, tag: str = "") -> Optional[str]:
-        pos = self._positions.get(symbol)
-        if pos is None or pos.quantity <= 0:
-            return None
-        self._order_seq += 1
-        oid = f"audit_sell_{self._order_seq}"
-        qty = pos.quantity
-        fill_price = price if price > 0.0 else pos.current_price
-        net_pnl = (fill_price - pos.avg_price) * qty
-        self.cash += fill_price * qty
-        self._positions.pop(symbol, None)
-        ev = OrderEvent(
-            order_id=oid,
-            symbol=symbol,
-            side=OrderSide.SELL,
-            status=OrderStatus.FILLED,
-            filled_price=fill_price,
-            filled_quantity=qty,
-            cum_filled_quantity=qty,
-            requested_price=fill_price,
-            requested_quantity=qty,
-            net_pnl=net_pnl,
-            dt=self._current_dt,
-            tag=tag,
-        )
-        for cb in self._listeners:
-            cb(ev)
-        return oid
+from audit.overnight_verifier import OvernightStrategyVerifier
+from audit._audit_context import _AuditContext
 
 
 @dataclass
@@ -304,6 +208,10 @@ class UniversalStrategyAuditor:
             entry_name=strategy.entry.name,
             exit_name=strategy.exit_policy.name,
         )
+
+        if getattr(strategy, "allow_overnight", False):
+            report.results.extend(OvernightStrategyVerifier().run_all_checks(strategy))
+            return report
 
         # Stage 1: Scanner Contracts
         report.results.extend(self.scanner_verifier.run_all_checks(strategy.scanner))

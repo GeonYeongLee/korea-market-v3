@@ -123,6 +123,7 @@ def _extract_ccld_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
         "filled_qty": safe_int(rec.get("tot_ccld_qty") or rec.get("ccld_qty") or rec.get("CCLD_QTY")),
         "filled_price": safe_float(rec.get("avg_prvs") or rec.get("ccld_unpr") or rec.get("CCLD_UNPR")),
         "rmn_qty": rmn_qty,
+        "exchange": str(rec.get("excg_id_dvsn_cd") or rec.get("EXCG_ID_DVSN_CD") or rec.get("ord_excg_id_dvsn_cd") or "").strip().upper(),
     }
 
 
@@ -161,8 +162,10 @@ async def submit_rest_order(
     - On network timeout / 502-504, performs 1.0s Phase-2 `inquire_daily_ccld` verification.
     """
     ord_dvsn = to_kis_ord_dvsn(req.order_type)
-    fn = client.order_cash_buy if req.side == OrderSide.BUY else client.order_cash_sell
     eff_exchange = exchange if exchange is not None else req.exchange
+    if eff_exchange == "NXT" and req.order_type != OrderType.LIMIT:
+        return {"rt_cd": "1", "msg1": "NXT_REQUIRES_LIMIT_ORDER"}
+    fn = client.order_cash_buy if req.side == OrderSide.BUY else client.order_cash_sell
     if req.order_type == OrderType.MARKET and req.exchange is None:
         eff_exchange = "KRX"
 
@@ -253,6 +256,11 @@ def extract_ccld_org_nos(records: List[Dict[str, Any]]) -> Dict[str, str]:
     return org_nos
 
 
+def extract_ccld_exchanges(records: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Extracts `{odno: exchange}` mapping from `inquire_daily_ccld` rows."""
+    return {f["odno"]: f["exchange"] for f in (_extract_ccld_fields(r) for r in records or []) if f["odno"] and f["exchange"]}
+
+
 def inspect_ccld_order(records: List[Dict[str, Any]], order_id: str) -> Optional[Dict[str, Any]]:
     """Extracts `{filled_qty, filled_price, rmn_qty, org_no}` for `order_id` from `inquire_daily_ccld`."""
     for rec in records or []:
@@ -269,11 +277,12 @@ def inspect_ccld_order(records: List[Dict[str, Any]], order_id: str) -> Optional
 
 
 async def cancel_rest_order(
-    client: KISRestClient, order_id: str, org_no: str, symbol: str
+    client: KISRestClient, order_id: str, org_no: str, symbol: str, exchange: Optional[str] = None,
 ) -> Tuple[bool, Dict[str, Any], bool, Optional[Dict[str, Any]]]:
     """Submits REST cancel and, on rejection, verifies state via `inquire_daily_ccld`."""
     try:
-        resp = await asyncio.to_thread(client.order_cancel, order_id, org_no, 0, True, symbol=symbol)
+        kw = {"symbol": symbol, **({"exchange": exchange} if exchange else {})}
+        resp = await asyncio.to_thread(client.order_cancel, order_id, org_no, 0, True, **kw)
     except Exception as exc:
         logger.warning("order_cancel failed for %s (%s): %s", order_id, symbol, exc)
         resp = {}

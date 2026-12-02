@@ -1,103 +1,110 @@
 """
-Unified CLI Backtest Orchestrator for Korea Market v4.
-Wires `BacktestMarketDataAdapter`, `BacktestConditionSearchAdapter`,
-`BacktestRealtimeFeed`, `BacktestBrokerAdapter`, `DailyRiskGuard`,
-and `UnifiedTradingRunner` with `EngineMetrics` / `TradeReporter` output.
+Unified CLI Backtest Orchestrator & Coordinator Builder for Korea Market v4.
+Handles N >= 1 strategies (`all_weather`, `anchor_overnight`, `combined`) via one PortfolioCoordinator loop.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, time
+from datetime import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from rich.console import Console
 
 from config.settings import settings
 from engine.metrics import PerformanceSummary, calculate_performance
 from v4.adapters.backtest import (
-    BacktestBrokerAdapter, BacktestClock, BacktestConditionSearchAdapter, BacktestMarketDataAdapter,
-    BacktestRealtimeFeed, CurrentDayStore, list_trading_dates, parse_date_arg, resolve_data_dir,
+    BacktestBrokerAdapter,
+    BacktestClock,
+    BacktestConditionSearchAdapter,
+    BacktestMarketDataAdapter,
+    BacktestRealtimeFeed,
+    BacktestScreenerAdapter,
+    CurrentDayStore,
+    list_trading_dates,
+    parse_date_arg,
+    resolve_data_dir,
 )
 from v4.audit_sink import JsonlAuditSink, NullAuditSink
-from v4.cli_report import render_dual_report, render_init_banner, render_single_report
-from v4.interfaces import IAuditSink
+from v4.interfaces import IAuditSink, IBrokerPort
 from v4.models import ExecutionMode
+from v4.portfolio_coordinator import PortfolioCoordinator, ScopedBrokerAdapter
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
-from v4.strategy.factory import build_v4_strategy
+from v4.strategy.factory import build_v4_strategies
 
 
-def build_v4_runner(
+def build_v4_coordinator(
     args: argparse.Namespace,
     execution_mode: ExecutionMode,
     data_dir: str,
     day_store: CurrentDayStore,
     market_data: BacktestMarketDataAdapter,
     audit_sink: Optional[IAuditSink] = None,
-) -> UnifiedTradingRunner:
-    """Wires an isolated `UnifiedTradingRunner` sharing `day_store` and `market_data`."""
+    shared_screener: Optional[BacktestScreenerAdapter] = None,
+) -> Tuple[PortfolioCoordinator, BacktestRealtimeFeed, IBrokerPort]:
+    """Wires N >= 1 strategies onto a shared feed, broker, and `PortfolioCoordinator`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
-    strategy = build_v4_strategy(args, execution_mode)
+    strategies = build_v4_strategies(args, execution_mode)
     clock = BacktestClock()
     broker = BacktestBrokerAdapter(initial_capital=capital, execution_mode=execution_mode)
-    risk_guard = DailyRiskGuard()
 
+    aw = next((s for s in strategies if not s.allow_overnight), strategies[0])
     cond = BacktestConditionSearchAdapter(
         market_data=market_data,
         execution_mode=execution_mode,
-        min_gap_pct=strategy.scanner.min_gap_pct,
-        max_gap_pct=strategy.scanner.max_gap_pct,
-        max_mae_pct=strategy.scanner.max_mae_pct,
-        min_surge_pct=strategy.scanner.min_body_pct,
+        min_gap_pct=getattr(aw.scanner, "min_gap_pct", 0.0),
+        max_gap_pct=getattr(aw.scanner, "max_gap_pct", 0.06),
+        max_mae_pct=getattr(aw.scanner, "max_mae_pct", -0.012),
+        min_surge_pct=getattr(aw.scanner, "min_body_pct", 0.035),
         data_dir=data_dir,
         day_store=day_store,
         optimistic_prior_mae=not strict_parity,
     )
+    has_overnight = any(s.allow_overnight for s in strategies)
+    has_intraday = any(not s.allow_overnight for s in strategies)
+    screener = (
+        shared_screener or BacktestScreenerAdapter(day_store, market_data, data_dir=data_dir)
+        if has_overnight
+        else None
+    )
 
-    runner_ref: list[UnifiedTradingRunner] = []
-
-    def _protected_symbols() -> set[str]:
-        syms = set(broker.positions.keys())
-        syms.update(o.symbol for o in broker.pending_orders.values())
-        return syms
-
-    def _should_continue_day(m_dt: datetime) -> bool:
-        if not runner_ref or runner_ref[0]._current_date != m_dt.date():
-            return True
-        if broker.positions or broker.pending_orders:
-            return True
-        if strategy.is_daily_trading_completed or m_dt.time() > strategy.cutoff_time:
-            return False
-        return True
-
+    coord_ref: List[PortfolioCoordinator] = []
     feed = BacktestRealtimeFeed(
         data_dir=data_dir,
         start_date=getattr(args, "start", None),
         end_date=getattr(args, "end", None),
-        condition_emulator=cond,
+        condition_emulator=cond if has_intraday else None,
         day_store=day_store,
-        protected_symbols_fn=_protected_symbols,
-        should_continue_day_fn=_should_continue_day,
+        protected_symbols_fn=lambda: coord_ref[0].protected_symbols() if coord_ref else set(),
+        should_continue_day_fn=lambda dt: coord_ref[0].should_continue_day(dt) if coord_ref else True,
         scan_cutoff_time=time(9, 20),
         shift_scan_cutoff=not strict_parity,
+        enable_premarket=any(s.enable_premarket for s in strategies),
+        preserve_protected_across_days=has_overnight,
+        close_price_fallback_fn=market_data.get_daily_close if has_overnight else None,
     )
 
-    runner = UnifiedTradingRunner(
-        strategy=strategy,
-        clock=clock,
-        market_data=market_data,
-        condition_search=cond,
-        feed=feed,
-        broker=broker,
-        risk_guard=risk_guard,
-        execution_mode=execution_mode,
-        audit_sink=audit_sink,
-    )
-    runner_ref.append(runner)
-    return runner
+    runners = [
+        UnifiedTradingRunner(
+            strategy=strat,
+            clock=clock,
+            market_data=market_data,
+            condition_search=cond,
+            feed=feed,
+            broker=broker if len(strategies) == 1 else ScopedBrokerAdapter(broker, strategy_id=strat.strategy_id, drive_mtm=(idx == 0)),
+            risk_guard=DailyRiskGuard.for_strategy(strat),
+            execution_mode=execution_mode,
+            audit_sink=audit_sink,
+            screener=screener if strat.allow_overnight else None,
+        )
+        for idx, strat in enumerate(strategies)
+    ]
+    coord = PortfolioCoordinator(feed=feed, broker=broker, runners=runners)
+    coord_ref.append(coord)
+    return coord, feed, broker
 
 
 async def run_v4_backtest_async(
@@ -108,7 +115,7 @@ async def run_v4_backtest_async(
     market_data: Optional[BacktestMarketDataAdapter] = None,
     audit_sink: Optional[IAuditSink] = None,
 ) -> PerformanceSummary:
-    """Executes one deterministic async `UnifiedTradingRunner` backtest pass."""
+    """Executes one deterministic async backtest pass."""
     capital = float(getattr(args, "capital", 10_000_000.0))
     store = day_store or CurrentDayStore()
     mdata = market_data or BacktestMarketDataAdapter(
@@ -118,10 +125,8 @@ async def run_v4_backtest_async(
         day_store=store,
         use_krx_regular_close=bool(getattr(args, "use_krx_regular_close", True)),
     )
-    runner = build_v4_runner(args, execution_mode, data_dir, store, mdata, audit_sink=audit_sink)
-    s_dt = parse_date_arg(getattr(args, "start", None))
-    e_dt = parse_date_arg(getattr(args, "end", None))
-    trades = await runner.run(start_date=s_dt, end_date=e_dt)
+    coord, _, _ = build_v4_coordinator(args, execution_mode, data_dir, store, mdata, audit_sink=audit_sink)
+    trades = await coord.run(start_date=parse_date_arg(getattr(args, "start", None)), end_date=parse_date_arg(getattr(args, "end", None)))
     return calculate_performance(trades, initial_capital=capital)
 
 
@@ -135,16 +140,34 @@ async def run_v4_dual_backtest_async(
 ) -> tuple[PerformanceSummary, PerformanceSummary]:
     """Executes 1-pass day-by-day dual-bounds backtest sharing each day's `DayBarIndex`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
-    pess_runner = build_v4_runner(args, "pessimistic", data_dir, day_store, market_data, audit_sink=pess_audit_sink)
-    opti_runner = build_v4_runner(args, "optimistic", data_dir, day_store, market_data, audit_sink=opti_audit_sink)
-    s_dt = parse_date_arg(getattr(args, "start", None))
-    e_dt = parse_date_arg(getattr(args, "end", None))
-    for d in list_trading_dates(data_dir, s_dt, e_dt):
-        await pess_runner.run(start_date=d, end_date=d)
-        await opti_runner.run(start_date=d, end_date=d)
-    pess = calculate_performance(pess_runner.broker.get_completed_trades(), initial_capital=capital)
-    opti = calculate_performance(opti_runner.broker.get_completed_trades(), initial_capital=capital)
-    return pess, opti
+    dates = list_trading_dates(data_dir, parse_date_arg(getattr(args, "start", None)), parse_date_arg(getattr(args, "end", None)))
+    shared_screener = BacktestScreenerAdapter(day_store, market_data, data_dir=data_dir)
+
+    p_coord, p_feed, p_broker = build_v4_coordinator(
+        args, "pessimistic", data_dir, day_store, market_data, audit_sink=pess_audit_sink, shared_screener=shared_screener
+    )
+    o_coord, o_feed, o_broker = build_v4_coordinator(
+        args, "optimistic", data_dir, day_store, market_data, audit_sink=opti_audit_sink, shared_screener=shared_screener
+    )
+
+    await p_feed.start()
+    await o_feed.start()
+    try:
+        for d in dates:
+            async for ev in p_feed.stream_events(start_date=d, end_date=d):
+                await p_coord.dispatch_event(ev)
+            async for ev in o_feed.stream_events(start_date=d, end_date=d):
+                await o_coord.dispatch_event(ev)
+        await p_coord.finish_all()
+        await o_coord.finish_all()
+    finally:
+        await p_feed.stop()
+        await o_feed.stop()
+
+    return (
+        calculate_performance(p_broker.get_completed_trades(), initial_capital=capital),
+        calculate_performance(o_broker.get_completed_trades(), initial_capital=capital),
+    )
 
 
 def run_v4_backtest(
@@ -155,16 +178,8 @@ def run_v4_backtest(
     market_data: Optional[BacktestMarketDataAdapter] = None,
     audit_sink: Optional[IAuditSink] = None,
 ) -> PerformanceSummary:
-    """Executes one deterministic `UnifiedTradingRunner` backtest pass."""
     return asyncio.run(
-        run_v4_backtest_async(
-            args,
-            execution_mode=execution_mode,
-            data_dir=data_dir,
-            day_store=day_store,
-            market_data=market_data,
-            audit_sink=audit_sink,
-        )
+        run_v4_backtest_async(args, execution_mode=execution_mode, data_dir=data_dir, day_store=day_store, market_data=market_data, audit_sink=audit_sink)
     )
 
 
@@ -173,8 +188,9 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None)
     out = console or Console()
     data_dir = resolve_data_dir(getattr(args, "data_dir", None))
     capital = float(getattr(args, "capital", 10_000_000.0))
-    render_init_banner(out, args, data_dir, capital)
+    from v4.cli_report import render_dual_report, render_init_banner, render_single_report
 
+    render_init_banner(out, args, data_dir, capital)
     shared_store = CurrentDayStore()
     shared_market_data = BacktestMarketDataAdapter(
         data_dir=data_dir,
@@ -192,26 +208,20 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None)
         return JsonlAuditSink(Path(settings.logs_dir) / f"v4_audit_backtest_{tag}_{suffix}.jsonl")
 
     if args.mode in ("pessimistic", "optimistic"):
-        audit_sink = _make_sink(args.mode)
+        sink = _make_sink(args.mode)
         try:
-            summary = run_v4_backtest(
-                args, execution_mode=args.mode, data_dir=data_dir,
-                day_store=shared_store, market_data=shared_market_data, audit_sink=audit_sink,
-            )
-            render_single_report(out, args, summary)
+            summary = run_v4_backtest(args, args.mode, data_dir, shared_store, shared_market_data, audit_sink=sink)
+            render_single_report(out, args, summary, capital=capital)
         finally:
-            audit_sink.close()
+            sink.close()
         return
 
-    pess_sink, opti_sink = _make_sink("pessimistic"), _make_sink("optimistic")
+    p_sink, o_sink = _make_sink("pessimistic"), _make_sink("optimistic")
     try:
         pess, opti = asyncio.run(
-            run_v4_dual_backtest_async(
-                args, data_dir, shared_store, shared_market_data,
-                pess_audit_sink=pess_sink, opti_audit_sink=opti_sink,
-            )
+            run_v4_dual_backtest_async(args, data_dir, shared_store, shared_market_data, pess_audit_sink=p_sink, opti_audit_sink=o_sink)
         )
         render_dual_report(out, args, pess, opti, capital)
     finally:
-        pess_sink.close()
-        opti_sink.close()
+        p_sink.close()
+        o_sink.close()

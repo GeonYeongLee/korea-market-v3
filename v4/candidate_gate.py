@@ -5,15 +5,21 @@ NXT WS TR routing resolution, and immediate disqualification unsubscription.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional
 
 from v4.forming_bar import _seed_forming_or_mid_promoted, update_forming_bar
 from v4.interfaces import IAuditSink, IConditionSearchPort, IRealtimeFeedPort
-from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar, SymbolFeatures
+from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar, MinutePulseEvent, SymbolFeatures
 from v4.strategy.composite import CompositeStrategyV4
 
-__all__ = ["process_condition_candidates", "resolve_is_nxt", "update_forming_bar"]
+if TYPE_CHECKING:
+    from v4.runner import UnifiedTradingRunner
+
+logger = logging.getLogger("korea_market.v4.candidate_gate")
+
+__all__ = ["process_condition_candidates", "resolve_is_nxt", "run_screener_window", "update_forming_bar"]
 
 
 def resolve_is_nxt(
@@ -210,3 +216,42 @@ async def process_condition_candidates(
                 and sym not in strategy._pending_buy_symbols
             ):
                 await feed.unsubscribe(sym)
+
+
+async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> None:
+    """Runs cross-sectional screener scan and submits auction EntrySignals (retries up to 3x)."""
+    assert runner.screener is not None
+    runner._screener_attempts += 1
+    try:
+        raw_candidates = await runner.screener.scan_universe(as_of=ev.dt, max_candidates=30)
+    except Exception as exc:
+        logger.warning("scan_universe attempt %d failed at %s: %s", runner._screener_attempts, ev.dt, exc)
+        if runner._screener_attempts >= 3:
+            runner._screener_ran_today = True
+        return
+    if not raw_candidates:
+        if runner._screener_attempts >= 3:
+            runner._screener_ran_today = True
+            runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=0)
+        return
+    runner._screener_ran_today = True
+    bal = runner.broker.get_balance()
+    runner.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
+    planned = runner.strategy.plan_screener_entries(raw_candidates, ev.dt)
+    if not planned:
+        runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=len(raw_candidates))
+        return
+    for cand, sig in planned:
+        if runner.strategy.is_daily_trading_completed or runner.risk_guard.is_circuit_broken:
+            break
+        existing = runner.broker.get_position(cand.symbol)
+        if cand.symbol in runner.strategy._pending_buy_symbols or (existing and existing.quantity > 0):
+            continue
+        feat = runner._day_features.get(cand.symbol)
+        is_nxt = cand.is_nxt_eligible if cand.is_nxt_eligible is not None else (feat.is_nxt_eligible if feat else None)
+        await runner.feed.subscribe(cand.symbol, is_nxt=is_nxt)
+        ref_bar = MinuteBar(
+            symbol=cand.symbol, dt=ev.dt, open=cand.day_open, high=cand.day_high, low=cand.day_low,
+            close=cand.current_price, volume=1, turnover=cand.turnover, cum_turnover=cand.turnover,
+        )
+        await runner.executor.submit_entry_order(cand.symbol, ref_bar, sig)

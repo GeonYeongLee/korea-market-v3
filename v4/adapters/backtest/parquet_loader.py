@@ -222,20 +222,17 @@ def load_day_bar_index(
 
     n = table.num_rows
     dts, times = _extract_minute_dts(table["timestamp"])
+    syms = [str(s) for s in table["symbol"].to_pylist()]
+    from v4.adapters.backtest._krx_daily import dedup_sorted_day_table
+    table, deduped = dedup_sorted_day_table(table, dts, syms)
+    if deduped:
+        n = table.num_rows
+        dts, times = _extract_minute_dts(table["timestamp"])
+        syms = [str(s) for s in table["symbol"].to_pylist()]
     raw_pms = table["is_premarket"].to_pylist() if "is_premarket" in avail else None
     m_open, m_close = _resolve_session_bounds(times, raw_pms)
-
-    syms = table["symbol"].to_pylist()
-    if syms and not isinstance(syms[0], str):
-        syms = [str(s) for s in syms]
-    opens, highs, lows, closes, tos, vwaps = (
-        _col_floats(table, c, avail, n) for c in ("open", "high", "low", "close", "turnover", "vwap")
-    )
-    if "volume" in avail:
-        v_arr = np.nan_to_num(table["volume"].combine_chunks().to_numpy(zero_copy_only=False), nan=0.0)
-        vols = v_arr.astype(np.int64, copy=False).tolist()
-    else:
-        vols = [0] * n
+    opens, highs, lows, closes, tos, vwaps = (_col_floats(table, c, avail, n) for c in ("open", "high", "low", "close", "turnover", "vwap"))
+    vols = (np.nan_to_num(table["volume"].combine_chunks().to_numpy(zero_copy_only=False), nan=0.0).astype(np.int64, copy=False).tolist() if "volume" in avail else [0] * n)
 
     cum_tos, is_pms = [0.0] * n, [False] * n
     cum_tracker: Dict[str, float] = {}

@@ -47,6 +47,7 @@ class KisRealtimeFeed(IRealtimeFeedPort):
         nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
+        session_end_time: Optional[time] = None,
         poll_interval_sec: float = 0.0,
         housekeeping_interval_sec: float = 1.0,
         venue: Optional[KisVenueResolver] = None,
@@ -58,12 +59,13 @@ class KisRealtimeFeed(IRealtimeFeedPort):
         self.venue = KisVenueResolver.from_config(venue, nxt_symbols, nxt_file)
         self.market_open_time = market_open_time
         self.market_close_time = market_close_time
+        self.session_end_time = session_end_time
         self.poll_interval_sec = float(poll_interval_sec)
         self.housekeeping_interval_sec = float(housekeeping_interval_sec)
 
         self._subscriptions: OrderedDict[str, str] = OrderedDict()  # symbol -> H0UNCNT0 | H0STCNT0
         self._sub_lock = asyncio.Lock()
-        self._accumulator = BarAccumulator()
+        self._accumulator = BarAccumulator(market_open_time=market_open_time)
         self._queue: asyncio.Queue[Optional[MarketEvent]] = asyncio.Queue()
         self._ws: Any = None
         self._running = False
@@ -153,6 +155,7 @@ class KisRealtimeFeed(IRealtimeFeedPort):
     async def start(self) -> None:
         if self._running:
             return
+        self._accumulator.market_open_time = self.market_open_time
         self._running = True
         self._tasks = [
             asyncio.create_task(self._ws_loop(), name="KisWsLoop"),
