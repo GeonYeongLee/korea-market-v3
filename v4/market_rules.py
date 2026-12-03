@@ -93,7 +93,8 @@ class FixedTickFuturesMarketRules(IMarketRules):
     """Fixed-tick USD futures rules supporting midnight-crossing CME Globex sessions."""
     tick_size_val: float = 0.25
     contract_multiplier: float = 20.0
-    commission_per_contract: float = 2.10
+    commission_per_contract: float = 2.05
+    initial_margin: float = 20_000.0
     session_start: time = time(18, 0)
     session_end: time = time(17, 0)
     asset_class: AssetClass = AssetClass.US_FUTURE
@@ -117,9 +118,9 @@ class FixedTickFuturesMarketRules(IMarketRules):
         return (SessionWindow("CME_GLOBEX", "CME", self.session_start, self.session_end, crosses_midnight=True),)
 
 
-def cme_nq_rules(commission_per_contract: float = 2.10) -> FixedTickFuturesMarketRules:
-    return FixedTickFuturesMarketRules(0.25, 20.0, commission_per_contract)
+def cme_nq_rules(commission_per_contract: float = 2.05, initial_margin: float = 20_000.0) -> FixedTickFuturesMarketRules:
+    return FixedTickFuturesMarketRules(0.25, 20.0, commission_per_contract, initial_margin=initial_margin)
 
 
-def cme_mnq_rules(commission_per_contract: float = 0.62) -> FixedTickFuturesMarketRules:
-    return FixedTickFuturesMarketRules(0.25, 2.0, commission_per_contract)
+def cme_mnq_rules(commission_per_contract: float = 0.62, initial_margin: float = 2_000.0) -> FixedTickFuturesMarketRules:
+    return FixedTickFuturesMarketRules(0.25, 2.0, commission_per_contract, initial_margin=initial_margin)

@@ -19,6 +19,8 @@ class OrderType(str, Enum):
     MARKET = "MARKET"
     LIMIT = "LIMIT"
     BEST_LIMIT = "BEST_LIMIT"
+    STOP = "STOP"
+    STOP_LIMIT = "STOP_LIMIT"
 
 
 class OrderStatus(str, Enum):
@@ -43,6 +45,7 @@ class EntrySignal:
     exchange: Optional[str] = None
     is_auction: bool = False
     strategy_id: str = ""
+    side: OrderSide = OrderSide.BUY
 
 
 @dataclass(slots=True)
@@ -81,6 +84,9 @@ class OrderRequest:
     is_auction: bool = False
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
+    is_entry: bool = True
+    reduce_only: bool = False
+    stop_price: Optional[float] = None
 
 
 @dataclass(slots=True)
@@ -133,6 +139,7 @@ class Position:
     asset_class: str = "KR_EQUITY"
     venue: str = "KRX"
     contract_multiplier: float = 1.0
+    direction: int = 1
 
     def __post_init__(self) -> None:
         base = self.avg_price if self.avg_price > 0.0 else self.current_price
@@ -143,7 +150,9 @@ class Position:
 
     @property
     def return_pct(self) -> float:
-        return ((self.current_price - self.avg_price) / self.avg_price) if self.avg_price > 0.0 else 0.0
+        if self.avg_price <= 0.0:
+            return 0.0
+        return self.direction * ((self.current_price - self.avg_price) / self.avg_price)
 
 
 @dataclass(slots=True)

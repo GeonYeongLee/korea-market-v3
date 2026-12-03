@@ -109,6 +109,26 @@ def cmd_check_live(args: argparse.Namespace) -> None:
     sys.exit(0 if all_passed else 1)
 
 
+def cmd_nq_backtest(args: argparse.Namespace) -> None:
+    from v4.nq.cli import cmd_nq_backtest as _run
+    _run(args, console=console)
+
+
+def cmd_nq_audit() -> None:
+    from v4.nq.cli import cmd_nq_audit as _run
+    _run(console=console)
+
+
+def cmd_nq_check_live(args: argparse.Namespace) -> None:
+    from v4.nq.cli import cmd_nq_check_live as _run
+    _run(args)
+
+
+def cmd_nq_live(args: argparse.Namespace) -> None:
+    from v4.nq.cli import cmd_nq_live as _run
+    _run(args, console=console)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Korea Market v4 Systematic Trading CLI")
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
@@ -176,6 +196,40 @@ def main() -> None:
     pack_parser.add_argument("--data-dir", default=None, help="Dataset directory path")
     pack_parser.add_argument("--overwrite", action="store_true", help="Overwrite existing packed files")
 
+    # nq-backtest
+    nq_bt = subparsers.add_parser("nq-backtest", help="Run NQ Dual-Core / Quad-Alpha V1 causal 1-minute backtest")
+    nq_bt.add_argument("--profile", choices=["dual_core", "quad_alpha"], default="dual_core", help="Engine profile (default: dual_core)")
+    nq_bt.add_argument("--risk-scale", type=float, default=1.0, help="Risk scaling multiplier e.g. 0.5 for conservative live ramp-up")
+    nq_bt.add_argument("--start-year", type=int, default=2018, help="Start year (default: 2018)")
+    nq_bt.add_argument("--end-year", type=int, default=2023, help="End year (default: 2023)")
+    nq_bt.add_argument("--capital", type=float, default=50_000.0, help="Initial capital USD (default: 50000)")
+    nq_bt.add_argument("--mode", choices=["pessimistic", "optimistic", "dual"], default="dual", help="Ambiguity mode")
+    nq_bt.add_argument("--slip-mult", type=float, default=1.0, help="Slippage multiplier for stress testing (default: 1.0)")
+    nq_bt.add_argument("--mnq-only", action="store_true", help="Force MNQ-only sizing (no NQ hybrid)")
+    nq_bt.add_argument("--moc-mode", choices=["open_and_1430", "open_1500"], default="open_and_1430", help="E3 MOC filter")
+    nq_bt.add_argument("--data-dir", default=None, help="Processed NQ parquet directory")
+    nq_bt.add_argument("--export-csv", default=None, help="Export NQ trades to CSV")
+
+    # nq-audit
+    subparsers.add_parser("nq-audit", help="Run 10-invariant NQ Quad-Alpha V1 contract audit")
+
+    # nq-check-live
+    nq_chk = subparsers.add_parser("nq-check-live", help="Run NQ live pre-flight readiness checks")
+    nq_chk.add_argument("--skip-tws", action="store_true", help="Skip IBKR TWS socket check")
+    nq_chk.add_argument("--skip-kis", action="store_true", help="Skip KIS OTFM1412R check")
+
+    # nq-live
+    nq_lv = subparsers.add_parser("nq-live", help="Run NQ Dual-Core / Quad-Alpha V1 live runner (IBKR Feed + KIS Futures)")
+    nq_lv.add_argument("--profile", choices=["dual_core", "quad_alpha"], default="dual_core", help="Engine profile (default: dual_core)")
+    nq_lv.add_argument("--risk-scale", type=float, default=1.0, help="Risk scaling multiplier e.g. 0.5")
+    nq_lv.add_argument("--yes", action="store_true", help="Confirm real KIS overseas futures execution")
+    nq_lv.add_argument("--dry-run", action="store_true", help="Simulate orders locally without sending to KIS")
+    nq_lv.add_argument("--mnq-only", action="store_true", help="Force MNQ-only orders")
+    nq_lv.add_argument("--moc-mode", choices=["open_and_1430", "open_1500"], default="open_and_1430", help="E3 MOC filter")
+    nq_lv.add_argument("--capital", type=float, default=50_000.0, help="Initial capital USD")
+    nq_lv.add_argument("--host", default="127.0.0.1", help="IBKR TWS host")
+    nq_lv.add_argument("--port", type=int, default=7496, help="IBKR TWS port")
+
     args = parser.parse_args()
 
     if args.command == "backtest":
@@ -192,6 +246,14 @@ def main() -> None:
         from v4.adapters.backtest.packer import pack_trading_days
         packed, skipped = pack_trading_days(args.data_dir, args.start, args.end, overwrite=args.overwrite)
         console.print(f"[green]Packed {packed} day(s), skipped {skipped} day(s).[/green]")
+    elif args.command == "nq-backtest":
+        cmd_nq_backtest(args)
+    elif args.command == "nq-audit":
+        cmd_nq_audit()
+    elif args.command == "nq-check-live":
+        cmd_nq_check_live(args)
+    elif args.command == "nq-live":
+        cmd_nq_live(args)
     else:
         parser.print_help()
 

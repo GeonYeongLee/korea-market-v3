@@ -1,0 +1,260 @@
+"""
+IBKR TWS Real-Time CME Futures 1-Minute Feed (`IRealtimeFeedPort`).
+Features:
+- Automatic CME quarterly front-month resolver (H/M/U/Z, rolls 8 calendar days before 3rd Friday).
+- Historical warm-up loader for causal SMA20/ATR5/ATR14/VWAP initialization.
+- Completed-bar emission via `reqHistoricalDataAsync(keepUpToDate=True)` aligned to bar-start ET.
+- Exponential backoff auto-reconnect and RTH Heartbeat Watchdog (> 90s gap alert).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, AsyncIterator, Callable, List, Optional, Tuple
+
+import pandas as pd
+
+from v4.interfaces import IRealtimeFeedPort
+from v4.models import BarCloseEvent, MarketEvent, MinuteBar
+
+logger = logging.getLogger("korea_market.v4.adapters.ibkr.feed")
+
+_QUARTERLY_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
+
+
+def third_friday_of_month(year: int, month: int) -> date:
+    first_day = date(year, month, 1)
+    # weekday(): Monday=0 .. Friday=4
+    offset = (4 - first_day.weekday()) % 7
+    first_friday = first_day + timedelta(days=offset)
+    return first_friday + timedelta(days=14)
+
+
+def resolve_cme_front_month(symbol_root: str = "MNQ", as_of: Optional[date] = None) -> Tuple[str, str]:
+    """
+    Resolves active CME front-month contract `(local_symbol, YYYYMM)` for `NQ` or `MNQ`.
+    Rolls 8 calendar days before the 3rd Friday of March/June/September/December.
+    """
+    ref = as_of or datetime.now(timezone.utc).date()
+    year = ref.year
+    for y in (year, year + 1):
+        for m in (3, 6, 9, 12):
+            expiry = third_friday_of_month(y, m)
+            roll_date = expiry - timedelta(days=8)
+            if ref < roll_date:
+                code = _QUARTERLY_CODES[m]
+                return f"{symbol_root}{code}{str(y)[-1]}", f"{y}{m:02d}"
+    return f"{symbol_root}H{str(year + 1)[-1]}", f"{year + 1}03"
+
+
+def compute_reconnect_delay(attempt: int, base_sec: float = 2.0, cap_sec: float = 60.0) -> float:
+    """Exponential backoff capped at `cap_sec`."""
+    return float(min(cap_sec, base_sec * (2 ** max(0, attempt))))
+
+
+def _bar_to_minute_bar(symbol: str, bar: Any) -> MinuteBar:
+    raw_date = bar.date
+    if isinstance(raw_date, str):
+        parts = raw_date.strip().rsplit(" ", 1)
+        if len(parts) == 2 and ("/" in parts[1] or parts[1] in ("UTC", "EST", "EDT")):
+            dt_naive = pd.Timestamp(parts[0].strip())
+            tz_name = "US/Eastern" if parts[1] in ("EST", "EDT") else parts[1]
+            dt_utc = dt_naive.tz_localize(tz_name).tz_convert("UTC")
+        else:
+            dt_raw = pd.Timestamp(raw_date)
+            dt_utc = dt_raw.tz_localize("US/Eastern").tz_convert("UTC") if dt_raw.tzinfo is None else dt_raw.tz_convert("UTC")
+    else:
+        dt_raw = pd.Timestamp(raw_date)
+        dt_utc = dt_raw.tz_localize("US/Eastern").tz_convert("UTC") if dt_raw.tzinfo is None else dt_raw.tz_convert("UTC")
+    dt_et = dt_utc.tz_convert("US/Eastern")
+    return MinuteBar(
+        symbol=symbol,
+        dt=dt_et.to_pydatetime(),
+        open=float(bar.open),
+        high=float(bar.high),
+        low=float(bar.low),
+        close=float(bar.close),
+        volume=int(max(0, float(getattr(bar, "volume", 0) or 0))),
+        source="IBKR_TWS",
+    )
+
+
+class IbkrFuturesFeed(IRealtimeFeedPort):
+    """Async IBKR TWS 1-minute completed-bar streamer with warm-up & heartbeat watchdog."""
+
+    def __init__(
+        self,
+        symbol_root: str = "NQ",
+        host: str = "127.0.0.1",
+        port: int = 7496,
+        client_id: int = 11,
+        contract_month: Optional[str] = None,
+        heartbeat_timeout_sec: float = 90.0,
+        on_watchdog_alert: Optional[Callable[[str], None]] = None,
+        ib_factory: Optional[Callable[[], Any]] = None,
+    ) -> None:
+        self.symbol_root = symbol_root
+        self.host = host
+        self.port = int(port)
+        self.client_id = int(client_id)
+        self.contract_month = contract_month
+        self.heartbeat_timeout_sec = float(heartbeat_timeout_sec)
+        self.on_watchdog_alert = on_watchdog_alert
+        self._ib_factory = ib_factory
+
+        self._ib: Any = None
+        self._contract: Any = None
+        self._running: bool = False
+        self._subscribed: List[str] = [symbol_root]
+        self._queue: asyncio.Queue[MarketEvent] = asyncio.Queue()
+        self._last_emitted_bar_dt: Optional[pd.Timestamp] = None
+        self._last_bar_wall_ts: float = 0.0
+        self._warmup_bars: List[MinuteBar] = []
+
+    def _create_ib(self) -> Any:
+        if self._ib_factory is not None:
+            return self._ib_factory()
+        from ib_async import IB  # lazy import so unit tests run without TWS/ib_async installed
+        return IB()
+
+    def _build_contract(self, month_yyyymm: str) -> Any:
+        from ib_async import Future
+        return Future(symbol=self.symbol_root, lastTradeDateOrContractMonth=month_yyyymm, exchange="CME", currency="USD")
+
+    async def start(self) -> None:
+        self._ib = self._create_ib()
+        _, month_yyyymm = resolve_cme_front_month(self.symbol_root)
+        target_month = self.contract_month or month_yyyymm
+        await self._ib.connectAsync(self.host, self.port, clientId=self.client_id, timeout=10.0)
+        self._ib.reqMarketDataType(1)
+        self._contract = self._build_contract(target_month)
+        await self._ib.qualifyContractsAsync(self._contract)
+        self._running = True
+        self._last_bar_wall_ts = asyncio.get_running_loop().time()
+        logger.info("Connected to IBKR TWS %s:%s | Contract=%s", self.host, self.port, getattr(self._contract, "localSymbol", target_month))
+
+    async def fetch_warmup_bars(self, duration_str: str = "25 D") -> List[MinuteBar]:
+        """Fetches historical 1m bars to warm up SMA20_d, ATR5/14, VWAP, and 5m RSI2/EMA50."""
+        if self._ib is None or self._contract is None:
+            raise RuntimeError("IbkrFuturesFeed must be started before fetch_warmup_bars()")
+        raw_bars = await self._ib.reqHistoricalDataAsync(
+            self._contract,
+            endDateTime="",
+            durationStr=duration_str,
+            barSizeSetting="1 min",
+            whatToShow="TRADES",
+            useRTH=False,
+            formatDate=1,
+            keepUpToDate=False,
+        )
+        bars = [_bar_to_minute_bar(self.symbol_root, b) for b in (raw_bars or [])]
+        if bars:
+            self._last_emitted_bar_dt = pd.Timestamp(bars[-1].dt)
+        self._warmup_bars = bars
+        return bars
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._ib is not None:
+            try:
+                self._ib.disconnect()
+            except Exception as exc:
+                logger.warning("IBKR disconnect warning: %s", exc)
+
+    async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
+        if symbol not in self._subscribed:
+            self._subscribed.append(symbol)
+        return True
+
+    async def unsubscribe(self, symbol: str) -> None:
+        if symbol in self._subscribed:
+            self._subscribed.remove(symbol)
+
+    def active_symbols(self) -> List[str]:
+        return list(self._subscribed)
+
+    def check_heartbeat(self, now_wall_ts: float, now_et: datetime) -> bool:
+        """
+        Returns True if feed is healthy. Alerts if > `heartbeat_timeout_sec` elapsed during active RTH.
+        """
+        et_t = now_et.time()
+        in_rth = now_et.weekday() < 5 and time(9, 30) <= et_t <= time(16, 0)
+        if not in_rth or self._last_bar_wall_ts <= 0.0:
+            return True
+        gap = now_wall_ts - self._last_bar_wall_ts
+        if gap > self.heartbeat_timeout_sec:
+            msg = f"IBKR Heartbeat Watchdog: No bar received for {gap:.1f}s during active RTH!"
+            logger.error(msg)
+            if self.on_watchdog_alert is not None:
+                self.on_watchdog_alert(msg)
+            return False
+        return True
+
+    def _on_ib_bar_update(self, bars: Any, has_new_bar: bool) -> None:
+        """Emits the newly CLOSED 1m bar (`bars[-2]`) when `has_new_bar=True`."""
+        if not bars:
+            return
+        self._last_bar_wall_ts = asyncio.get_running_loop().time()
+        if not has_new_bar or len(bars) < 2:
+            return
+        closed_raw = bars[-2]
+        mbar = _bar_to_minute_bar(self.symbol_root, closed_raw)
+        ts = pd.Timestamp(mbar.dt)
+        if self._last_emitted_bar_dt is not None and ts <= self._last_emitted_bar_dt:
+            return
+        self._last_emitted_bar_dt = ts
+        self._queue.put_nowait(BarCloseEvent(symbol=mbar.symbol, dt=mbar.dt, bar=mbar))
+
+    async def stream_events(
+        self, start_date: Optional[date] = None, end_date: Optional[date] = None
+    ) -> AsyncIterator[MarketEvent]:
+        if self._ib is None or self._contract is None:
+            await self.start()
+
+        attempt = 0
+        while self._running:
+            stream_bars = None
+            try:
+                stream_bars = await self._ib.reqHistoricalDataAsync(
+                    self._contract,
+                    endDateTime="",
+                    durationStr="1800 S",
+                    barSizeSetting="1 min",
+                    whatToShow="TRADES",
+                    useRTH=False,
+                    formatDate=1,
+                    keepUpToDate=True,
+                )
+                stream_bars.updateEvent += self._on_ib_bar_update
+                attempt = 0
+                while self._running:
+                    try:
+                        ev = await asyncio.wait_for(self._queue.get(), timeout=15.0)
+                        yield ev
+                    except asyncio.TimeoutError:
+                        loop = asyncio.get_running_loop()
+                        self.check_heartbeat(loop.time(), datetime.now().astimezone())
+                        if not self._ib.isConnected():
+                            raise ConnectionError("IBKR TWS socket disconnected")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if not self._running:
+                    break
+                delay = compute_reconnect_delay(attempt)
+                attempt += 1
+                logger.warning("IBKR stream error (%s); reconnecting in %.1fs...", exc, delay)
+                await asyncio.sleep(delay)
+                try:
+                    if not self._ib.isConnected():
+                        await self._ib.connectAsync(self.host, self.port, clientId=self.client_id, timeout=10.0)
+                        await self._ib.qualifyContractsAsync(self._contract)
+                except Exception as rec_exc:
+                    logger.error("IBKR reconnect attempt failed: %s", rec_exc)
+            finally:
+                if stream_bars is not None and self._ib is not None:
+                    try:
+                        self._ib.cancelHistoricalData(stream_bars)
+                    except Exception:
+                        pass

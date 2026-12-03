@@ -50,9 +50,11 @@ class DailyRiskGuard(IRiskGuard):
             self._circuit_broken = True
 
     def validate_order(self, req: OrderRequest, balance: AccountBalance) -> bool:
-        if self._circuit_broken and req.side == OrderSide.BUY:
-            return False
-        return True
+        if not self._circuit_broken:
+            return True
+        if req.asset_class == "KR_EQUITY":
+            return req.side != OrderSide.BUY
+        return bool(req.reduce_only or not req.is_entry)
 
     @property
     def is_circuit_broken(self) -> bool:
