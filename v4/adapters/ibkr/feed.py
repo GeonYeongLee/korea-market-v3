@@ -12,6 +12,7 @@ import asyncio
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, AsyncIterator, Callable, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -21,6 +22,7 @@ from v4.models import BarCloseEvent, MarketEvent, MinuteBar
 logger = logging.getLogger("korea_market.v4.adapters.ibkr.feed")
 
 _QUARTERLY_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
+_ET = ZoneInfo("US/Eastern")
 
 
 def third_friday_of_month(year: int, month: int) -> date:
@@ -53,21 +55,41 @@ def compute_reconnect_delay(attempt: int, base_sec: float = 2.0, cap_sec: float 
     return float(min(cap_sec, base_sec * (2 ** max(0, attempt))))
 
 
+def _is_epoch_string(val: str) -> bool:
+    s = val.strip()
+    if not s:
+        return False
+    try:
+        float(s)
+        return s.replace(".", "", 1).lstrip("-").isdigit()
+    except ValueError:
+        return False
+
+
 def _bar_to_minute_bar(symbol: str, bar: Any) -> MinuteBar:
+    """Normalizes an IBKR bar (`formatDate=2` UTC/epoch or legacy strings) into ET `MinuteBar`."""
     raw_date = bar.date
-    if isinstance(raw_date, str):
-        parts = raw_date.strip().rsplit(" ", 1)
-        if len(parts) == 2 and ("/" in parts[1] or parts[1] in ("UTC", "EST", "EDT")):
-            dt_naive = pd.Timestamp(parts[0].strip())
-            tz_name = "US/Eastern" if parts[1] in ("EST", "EDT") else parts[1]
-            dt_utc = dt_naive.tz_localize(tz_name).tz_convert("UTC")
+    if isinstance(raw_date, (int, float)):
+        dt_utc = pd.Timestamp(float(raw_date), unit="s", tz="UTC")
+    elif isinstance(raw_date, str):
+        stripped = raw_date.strip()
+        if _is_epoch_string(stripped):
+            dt_utc = pd.Timestamp(float(stripped), unit="s", tz="UTC")
         else:
-            dt_raw = pd.Timestamp(raw_date)
-            dt_utc = dt_raw.tz_localize("US/Eastern").tz_convert("UTC") if dt_raw.tzinfo is None else dt_raw.tz_convert("UTC")
+            parts = stripped.rsplit(" ", 1)
+            if len(parts) == 2 and ("/" in parts[1] or parts[1] in ("UTC", "EST", "EDT", "KST", "GMT")):
+                dt_naive = pd.Timestamp(parts[0].strip())
+                tz_map = {"EST": "US/Eastern", "EDT": "US/Eastern", "KST": "Asia/Seoul"}
+                tz_name = tz_map.get(parts[1], parts[1])
+                dt_utc = dt_naive.tz_localize(tz_name).tz_convert("UTC")
+            else:
+                dt_raw = pd.Timestamp(stripped)
+                # Under formatDate=2 IBKR emits UTC; treat naive timestamps as UTC.
+                dt_utc = dt_raw.tz_localize("UTC") if dt_raw.tzinfo is None else dt_raw.tz_convert("UTC")
     else:
         dt_raw = pd.Timestamp(raw_date)
-        dt_utc = dt_raw.tz_localize("US/Eastern").tz_convert("UTC") if dt_raw.tzinfo is None else dt_raw.tz_convert("UTC")
-    dt_et = dt_utc.tz_convert("US/Eastern")
+        dt_utc = dt_raw.tz_localize("UTC") if dt_raw.tzinfo is None else dt_raw.tz_convert("UTC")
+    dt_et = dt_utc.tz_convert(_ET)
     return MinuteBar(
         symbol=symbol,
         dt=dt_et.to_pydatetime(),
@@ -145,7 +167,7 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
             barSizeSetting="1 min",
             whatToShow="TRADES",
             useRTH=False,
-            formatDate=1,
+            formatDate=2,
             keepUpToDate=False,
         )
         bars = [_bar_to_minute_bar(self.symbol_root, b) for b in (raw_bars or [])]
@@ -177,9 +199,11 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
     def check_heartbeat(self, now_wall_ts: float, now_et: datetime) -> bool:
         """
         Returns True if feed is healthy. Alerts if > `heartbeat_timeout_sec` elapsed during active RTH.
+        Normalizes tz-aware inputs (e.g. KST or UTC) to US/Eastern automatically.
         """
-        et_t = now_et.time()
-        in_rth = now_et.weekday() < 5 and time(9, 30) <= et_t <= time(16, 0)
+        et_dt = now_et.astimezone(_ET) if now_et.tzinfo is not None else now_et.replace(tzinfo=_ET)
+        et_t = et_dt.time()
+        in_rth = et_dt.weekday() < 5 and time(9, 30) <= et_t <= time(16, 0)
         if not in_rth or self._last_bar_wall_ts <= 0.0:
             return True
         gap = now_wall_ts - self._last_bar_wall_ts
@@ -223,7 +247,7 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                     barSizeSetting="1 min",
                     whatToShow="TRADES",
                     useRTH=False,
-                    formatDate=1,
+                    formatDate=2,
                     keepUpToDate=True,
                 )
                 stream_bars.updateEvent += self._on_ib_bar_update
@@ -234,7 +258,7 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                         yield ev
                     except asyncio.TimeoutError:
                         loop = asyncio.get_running_loop()
-                        self.check_heartbeat(loop.time(), datetime.now().astimezone())
+                        self.check_heartbeat(loop.time(), datetime.now(_ET))
                         if not self._ib.isConnected():
                             raise ConnectionError("IBKR TWS socket disconnected")
             except asyncio.CancelledError:

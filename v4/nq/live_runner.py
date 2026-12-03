@@ -11,9 +11,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from core import telemetry
 from v4.adapters.ibkr import IbkrFuturesFeed, resolve_cme_front_month
 from v4.adapters.kis_futures import KisFuturesLiveBrokerAdapter
 from v4.audit_sink import JsonlAuditSink, NullAuditSink
@@ -27,6 +29,44 @@ from v4.position_store import JsonPositionStore
 from v4.risk import DailyRiskGuard
 
 logger = logging.getLogger("korea_market.v4.nq.live_runner")
+
+_ET = ZoneInfo("US/Eastern")
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def _to_et_kst(dt: datetime) -> tuple[datetime, datetime]:
+    et_dt = dt.astimezone(_ET) if dt.tzinfo is not None else dt.replace(tzinfo=_ET)
+    return et_dt, et_dt.astimezone(_KST)
+
+
+def configure_nq_live_logging(log_dir: Path = Path("logs"), level: int = logging.INFO) -> Path:
+    """Configures UTF-8 rotating/daily file logging + console logging for NQ live execution."""
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"nq_live_{datetime.now(_KST).strftime('%Y%m%d')}.log"
+
+    root_logger = logging.getLogger()
+    if root_logger.level == logging.NOTSET or root_logger.level > level:
+        root_logger.setLevel(level)
+
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    existing = [h for h in root_logger.handlers if getattr(h, "_nq_live_log_path", None) == str(log_path)]
+    if not existing:
+        fh = logging.FileHandler(log_path, encoding="utf-8")
+        fh.setLevel(level)
+        fh.setFormatter(fmt)
+        setattr(fh, "_nq_live_handler", True)
+        setattr(fh, "_nq_live_log_path", str(log_path))
+        root_logger.addHandler(fh)
+
+    if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler) for h in root_logger.handlers):
+        sh = logging.StreamHandler()
+        sh.setLevel(level)
+        sh.setFormatter(fmt)
+        setattr(sh, "_nq_live_stream_handler", True)
+        root_logger.addHandler(sh)
+
+    return log_path
 
 
 @dataclass(slots=True)
@@ -77,14 +117,55 @@ class NqLiveTradingRunner:
             last_snap = self.tracker.update(b.dt, b.open, b.high, b.low, b.close, float(b.volume))
         if last_snap is not None:
             self._cur_cme_date = last_snap.cme_date
+            last_et, last_kst = _to_et_kst(bars[-1].dt)
+            logger.info(
+                "NQ Warmup complete | bars=%d | cme_date=%s | last_ET=%s | last_KST=%s | atr_5d=%.2f | atr_14d=%.2f | sma20_d=%.2f",
+                len(bars),
+                last_snap.cme_date,
+                last_et.strftime("%Y-%m-%d %H:%M %Z"),
+                last_kst.strftime("%Y-%m-%d %H:%M KST"),
+                last_snap.atr_5d,
+                last_snap.atr_14d,
+                last_snap.sma20_d,
+            )
+            self.audit_sink.emit(
+                "NQ_WARMUP",
+                last_et,
+                bars=len(bars),
+                cme_date=last_snap.cme_date,
+                last_et=last_et.isoformat(),
+                last_kst=last_kst.isoformat(),
+                atr_5d=round(last_snap.atr_5d, 4),
+                atr_14d=round(last_snap.atr_14d, 4),
+                sma20_d=round(last_snap.sma20_d, 4),
+            )
+        else:
+            logger.warning("NQ Warmup returned 0 bars; indicators not yet initialized.")
         return last_snap
 
-    def _reset_session_if_needed(self, cme_date: str) -> None:
+    def _reset_session_if_needed(self, cme_date: str, event_dt: Optional[datetime] = None) -> None:
         if self._cur_cme_date != cme_date:
+            prev_date = self._cur_cme_date
             self._cur_cme_date = cme_date
             self._daily_counts.clear()
             self._daily_pnl = 0.0
             self.risk_guard.on_day_open(datetime.strptime(cme_date, "%Y-%m-%d").date())
+            ts = event_dt or datetime.now(_ET)
+            et_dt, kst_dt = _to_et_kst(ts)
+            logger.info(
+                "NQ Session rollover: %s -> %s | daily_pnl reset to $0.00 | ET=%s | KST=%s",
+                prev_date or "INIT",
+                cme_date,
+                et_dt.strftime("%Y-%m-%d %H:%M %Z"),
+                kst_dt.strftime("%Y-%m-%d %H:%M KST"),
+            )
+            self.audit_sink.emit(
+                "NQ_SESSION_OPEN",
+                et_dt,
+                prev_cme_date=prev_date,
+                cme_date=cme_date,
+                kst_time=kst_dt.isoformat(),
+            )
 
     async def _submit_leg_orders(
         self, side: OrderSide, nq_qty: int, mnq_qty: int, price: float, tag: str, dt: datetime, is_entry: bool, reduce_only: bool
@@ -136,6 +217,31 @@ class NqLiveTradingRunner:
         )
         self._daily_pnl += realized
         self.risk_guard.on_trade_completed(realized)
+        et_dt, kst_dt = _to_et_kst(dt)
+        logger.info(
+            "NQ EXIT [%s] engine=%s | dir=%s | px=%.2f | bars_held=%d | realized=$%+.2f | daily_pnl=$%+.2f | ET=%s | KST=%s",
+            reason,
+            tr.signal.engine,
+            "LONG" if tr.signal.direction > 0 else "SHORT",
+            price,
+            tr.bars_held,
+            realized,
+            self._daily_pnl,
+            et_dt.strftime("%H:%M %Z"),
+            kst_dt.strftime("%H:%M KST"),
+        )
+        self.audit_sink.emit(
+            "NQ_EXIT_SIGNAL",
+            et_dt,
+            reason=reason,
+            engine=tr.signal.engine,
+            direction="LONG" if tr.signal.direction > 0 else "SHORT",
+            exit_price=price,
+            bars_held=tr.bars_held,
+            realized_pnl=round(realized, 2),
+            daily_pnl=round(self._daily_pnl, 2),
+            kst_time=kst_dt.isoformat(),
+        )
         self._active_trade = None
         self._bars_since_exit = 0
         if self.position_store is not None:
@@ -144,7 +250,34 @@ class NqLiveTradingRunner:
     async def process_bar(self, bar: MinuteBar) -> None:
         self.broker.on_bar(bar)
         snap = self.tracker.update(bar.dt, bar.open, bar.high, bar.low, bar.close, float(bar.volume))
-        self._reset_session_if_needed(snap.cme_date)
+        self._reset_session_if_needed(snap.cme_date, bar.dt)
+        et_dt, kst_dt = _to_et_kst(bar.dt)
+
+        self.audit_sink.emit(
+            "NQ_BAR",
+            et_dt,
+            symbol=bar.symbol,
+            cme_date=snap.cme_date,
+            et_time=et_dt.strftime("%Y-%m-%d %H:%M %Z"),
+            kst_time=kst_dt.strftime("%Y-%m-%d %H:%M KST"),
+            open=bar.open,
+            high=bar.high,
+            low=bar.low,
+            close=bar.close,
+            volume=bar.volume,
+            has_position=self._active_trade is not None,
+            daily_pnl=round(self._daily_pnl, 2),
+        )
+        if self._active_trade is not None or et_dt.minute % 15 == 0 or snap.time_str in ("09:30", "09:44", "16:00", "18:00"):
+            logger.info(
+                "NQ Bar %s | ET=%s | KST=%s | C=%.2f | pos=%s | daily_pnl=$%+.2f",
+                snap.cme_date,
+                et_dt.strftime("%H:%M %Z"),
+                kst_dt.strftime("%H:%M KST"),
+                bar.close,
+                self._active_trade.signal.engine if self._active_trade else "FLAT",
+                self._daily_pnl,
+            )
 
         # 1. Manage Active Position Exit
         if self._active_trade is not None:
@@ -205,6 +338,34 @@ class NqLiveTradingRunner:
         side = OrderSide.BUY if sig.direction > 0 else OrderSide.SELL
         ep = round_cme_tick(bar.close + (0.25 if sig.direction > 0 else -0.25), side.value)
         tp_lvl = round_cme_tick(ep + sig.tp_dist, "SELL") if sig.direction > 0 else round_cme_tick(ep - sig.tp_dist, "BUY")
+        sl_lvl_init = round_cme_tick(ep - sig.sl_dist, "SELL") if sig.direction > 0 else round_cme_tick(ep + sig.sl_dist, "BUY")
+
+        logger.info(
+            "NQ ENTRY SIGNAL [%s] %s | NQ=%d MNQ=%d | est_px=%.2f | SL=%.2f | TP=%.2f | risk=$%.2f | ET=%s | KST=%s",
+            sig.engine,
+            "LONG" if sig.direction > 0 else "SHORT",
+            alloc.nq_contracts,
+            alloc.mnq_contracts,
+            ep,
+            sl_lvl_init,
+            tp_lvl,
+            sig.risk_usd,
+            et_dt.strftime("%H:%M %Z"),
+            kst_dt.strftime("%H:%M KST"),
+        )
+        self.audit_sink.emit(
+            "NQ_ENTRY_SIGNAL",
+            et_dt,
+            engine=sig.engine,
+            direction="LONG" if sig.direction > 0 else "SHORT",
+            nq_qty=alloc.nq_contracts,
+            mnq_qty=alloc.mnq_contracts,
+            est_entry=ep,
+            sl_price=sl_lvl_init,
+            tp_price=tp_lvl,
+            risk_usd=round(sig.risk_usd, 2),
+            kst_time=kst_dt.isoformat(),
+        )
 
         await self._submit_leg_orders(
             side, alloc.nq_contracts, alloc.mnq_contracts, ep, f"ENTRY_{sig.engine}", bar.dt, is_entry=True, reduce_only=False
@@ -225,6 +386,33 @@ class NqLiveTradingRunner:
 
     async def run(self, dry_run: bool = True) -> None:
         self._running = True
+        now_et, now_kst = _to_et_kst(datetime.now(_ET))
+        logger.info(
+            "NQ Live Runner START | profile=%s | risk_scale=%.2f | dry_run=%s | mnq_only=%s | NQ=%s | MNQ=%s | capital=$%.0f | daily_loss_limit=$%.0f | ET=%s | KST=%s",
+            self.cfg.profile,
+            self.cfg.risk_scale,
+            dry_run,
+            self.cfg.mnq_only,
+            self.nq_symbol,
+            self.mnq_symbol,
+            self.cfg.initial_capital,
+            self.cfg.daily_loss_limit_usd,
+            now_et.strftime("%Y-%m-%d %H:%M %Z"),
+            now_kst.strftime("%Y-%m-%d %H:%M KST"),
+        )
+        self.audit_sink.emit(
+            "NQ_STARTUP",
+            now_et,
+            profile=self.cfg.profile,
+            risk_scale=self.cfg.risk_scale,
+            dry_run=dry_run,
+            mnq_only=self.cfg.mnq_only,
+            nq_symbol=self.nq_symbol,
+            mnq_symbol=self.mnq_symbol,
+            initial_capital=self.cfg.initial_capital,
+            daily_loss_limit_usd=self.cfg.daily_loss_limit_usd,
+            kst_time=now_kst.isoformat(),
+        )
         await self.feed.start()
         warm_bars = await self.feed.fetch_warmup_bars(duration_str="25 D")
         self.warmup_from_bars(warm_bars)
@@ -236,8 +424,25 @@ class NqLiveTradingRunner:
                     break
                 if isinstance(ev, BarCloseEvent):
                     await self.process_bar(ev.bar)
+        except Exception as exc:
+            logger.exception("NQ Live Runner fatal error: %s", exc)
+            self.audit_sink.emit("NQ_ERROR", datetime.now(_ET), error=repr(exc))
+            raise
         finally:
             self._running = False
+            stop_et, stop_kst = _to_et_kst(datetime.now(_ET))
+            logger.info(
+                "NQ Live Runner SHUTDOWN | daily_pnl=$%+.2f | ET=%s | KST=%s",
+                self._daily_pnl,
+                stop_et.strftime("%Y-%m-%d %H:%M %Z"),
+                stop_kst.strftime("%Y-%m-%d %H:%M KST"),
+            )
+            self.audit_sink.emit(
+                "NQ_SHUTDOWN",
+                stop_et,
+                daily_pnl=round(self._daily_pnl, 2),
+                kst_time=stop_kst.isoformat(),
+            )
             await self.feed.stop()
             self.audit_sink.close()
 
@@ -252,6 +457,13 @@ async def run_nq_live_async(
     profile: str = "dual_core",
     risk_scale: float = 1.0,
 ) -> None:
+    logs_dir = Path("logs")
+    log_path = configure_nq_live_logging(logs_dir)
+    telemetry.setup_file_logging(level=logging.INFO)
+    date_str = datetime.now(_KST).strftime("%Y%m%d")
+    audit_path = logs_dir / f"nq_live_audit_{date_str}.jsonl"
+    pos_path = logs_dir / "nq_positions_ledger.json"
+
     cfg = NqQuadConfig.from_profile(
         profile=profile,
         risk_scale=risk_scale,
@@ -259,11 +471,25 @@ async def run_nq_live_async(
         mnq_only=mnq_only,
         moc_variant=moc_variant,
     )
-    feed = IbkrFuturesFeed(symbol_root="NQ", host=host, port=port)
+    audit_sink = JsonlAuditSink(audit_path)
+    pos_store = JsonPositionStore(pos_path)
+
+    def _on_watchdog(msg: str) -> None:
+        now_et = datetime.now(_ET)
+        logger.error("WATCHDOG ALERT: %s", msg)
+        audit_sink.emit("NQ_WATCHDOG_ALERT", now_et, message=msg, kst_time=now_et.astimezone(_KST).isoformat())
+
+    feed = IbkrFuturesFeed(symbol_root="NQ", host=host, port=port, on_watchdog_alert=_on_watchdog)
     broker = KisFuturesLiveBrokerAdapter(initial_capital=capital, dry_run=dry_run)
-    audit_sink = JsonlAuditSink(Path("logs") / f"nq_live_audit_{datetime.now().strftime('%Y%m%d')}.jsonl")
-    pos_store = JsonPositionStore(Path("logs") / "nq_positions_ledger.json")
     runner = NqLiveTradingRunner(feed=feed, broker=broker, config=cfg, audit_sink=audit_sink, position_store=pos_store)
+
+    logger.info(
+        "NQ Live Persistence Files -> app_log=%s | audit_jsonl=%s | positions=%s | kis_api=%s",
+        log_path,
+        audit_path,
+        pos_path,
+        telemetry.live_api_file,
+    )
 
     def _handle_sig(*_: object) -> None:
         runner._running = False
@@ -274,4 +500,7 @@ async def run_nq_live_async(
         except Exception:
             pass
 
-    await runner.run(dry_run=dry_run)
+    try:
+        await runner.run(dry_run=dry_run)
+    finally:
+        telemetry.flush()

@@ -6,11 +6,14 @@ dry-run safety, REAL emergency_kill_switch(), and NqLiveTradingRunner bar flow.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from v4.adapters.ibkr import IbkrFuturesFeed, compute_reconnect_delay, resolve_cme_front_month
+from v4.adapters.ibkr.feed import _bar_to_minute_bar
 from v4.adapters.kis_futures import (
     TR_CANCEL,
     TR_MARGIN,
@@ -20,8 +23,9 @@ from v4.adapters.kis_futures import (
     build_order_payload,
     format_cme_price,
 )
+from v4.audit_sink import JsonlAuditSink
 from v4.models import MinuteBar, OrderRequest, OrderSide, OrderStatus, OrderType
-from v4.nq.live_runner import NqLiveTradingRunner
+from v4.nq.live_runner import NqLiveTradingRunner, configure_nq_live_logging
 from v4.nq.models import NqQuadConfig
 
 
@@ -171,3 +175,136 @@ def test_live_runner_warmup_and_bar_processing():
         assert broker.latest_prices_check if hasattr(broker, "latest_prices_check") else broker._latest_prices["NQ"] == 21017.0
 
     asyncio.run(_run())
+
+
+def test_ibkr_dst_summer_winter_and_epoch_conversion():
+    kst = ZoneInfo("Asia/Seoul")
+    et = ZoneInfo("US/Eastern")
+
+    # 1. Summer DST (EDT = UTC-4): 13:30 UTC == 09:30 EDT == 22:30 KST
+    summer_utc = datetime(2026, 7, 15, 13, 30, tzinfo=timezone.utc)
+    summer_bar = _bar_to_minute_bar("NQ", SimpleNamespace(date=summer_utc, open=1, high=2, low=0.5, close=1.5, volume=10))
+    assert summer_bar.dt.astimezone(et).hour == 9 and summer_bar.dt.astimezone(et).minute == 30
+    assert summer_bar.dt.astimezone(kst).hour == 22 and summer_bar.dt.astimezone(kst).minute == 30
+
+    # Summer KST input -> 09:30 EDT
+    summer_kst = datetime(2026, 7, 15, 22, 30, tzinfo=kst)
+    summer_from_kst = _bar_to_minute_bar("NQ", SimpleNamespace(date=summer_kst, open=1, high=2, low=0.5, close=1.5, volume=10))
+    assert summer_from_kst.dt.hour == 9 and summer_from_kst.dt.minute == 30
+
+    # Summer Unix epoch seconds (formatDate=2 integer & string)
+    summer_epoch = int(summer_utc.timestamp())
+    for raw in (summer_epoch, str(summer_epoch)):
+        b = _bar_to_minute_bar("NQ", SimpleNamespace(date=raw, open=1, high=2, low=0.5, close=1.5, volume=10))
+        assert b.dt.hour == 9 and b.dt.minute == 30
+
+    # 2. Winter Standard Time (EST = UTC-5): 14:30 UTC == 09:30 EST == 23:30 KST
+    winter_utc = datetime(2026, 12, 3, 14, 30, tzinfo=timezone.utc)
+    winter_bar = _bar_to_minute_bar("NQ", SimpleNamespace(date=winter_utc, open=1, high=2, low=0.5, close=1.5, volume=10))
+    assert winter_bar.dt.astimezone(et).hour == 9 and winter_bar.dt.astimezone(et).minute == 30
+    assert winter_bar.dt.astimezone(kst).hour == 23 and winter_bar.dt.astimezone(kst).minute == 30
+
+    # Winter KST input -> 09:30 EST
+    winter_kst = datetime(2026, 12, 3, 23, 30, tzinfo=kst)
+    winter_from_kst = _bar_to_minute_bar("NQ", SimpleNamespace(date=winter_kst, open=1, high=2, low=0.5, close=1.5, volume=10))
+    assert winter_from_kst.dt.hour == 9 and winter_from_kst.dt.minute == 30
+
+    # Winter Unix epoch seconds
+    winter_epoch = int(winter_utc.timestamp())
+    b_win_ep = _bar_to_minute_bar("NQ", SimpleNamespace(date=winter_epoch, open=1, high=2, low=0.5, close=1.5, volume=10))
+    assert b_win_ep.dt.hour == 9 and b_win_ep.dt.minute == 30
+
+    # 3. Verify fetch_warmup_bars requests formatDate=2 (UTC)
+    recorded_kwargs = {}
+
+    class _FakeIB:
+        async def connectAsync(self, *args, **kwargs):
+            return None
+
+        def reqMarketDataType(self, *args, **kwargs):
+            return None
+
+        async def qualifyContractsAsync(self, *args, **kwargs):
+            return []
+
+        async def reqHistoricalDataAsync(self, contract, **kwargs):
+            recorded_kwargs.update(kwargs)
+            return [SimpleNamespace(date=winter_utc, open=21000, high=21001, low=20999, close=21000, volume=100)]
+
+    async def _run_warmup():
+        feed = IbkrFuturesFeed(symbol_root="NQ", ib_factory=_FakeIB)
+        feed._build_contract = lambda ym: SimpleNamespace(localSymbol="NQZ6")
+        await feed.start()
+        bars = await feed.fetch_warmup_bars("1 D")
+        assert recorded_kwargs["formatDate"] == 2
+        assert len(bars) == 1
+        assert bars[0].dt.hour == 9 and bars[0].dt.minute == 30
+
+    asyncio.run(_run_warmup())
+
+
+def test_ibkr_heartbeat_watchdog_handles_kst_input():
+    alerts = []
+    feed = IbkrFuturesFeed(symbol_root="NQ", heartbeat_timeout_sec=90.0, on_watchdog_alert=alerts.append)
+    feed._last_bar_wall_ts = 1000.0
+    kst = ZoneInfo("Asia/Seoul")
+
+    # 2026-12-03 23:45 KST == 09:45 EST (active RTH) -> gap 120s MUST trigger alert
+    kst_rth = datetime(2026, 12, 3, 23, 45, tzinfo=kst)
+    assert feed.check_heartbeat(1120.0, kst_rth) is False
+    assert len(alerts) == 1
+
+    # 2026-12-03 10:30 KST == 2026-12-02 20:30 EST (outside RTH) -> gap 120s MUST NOT false-alert
+    kst_outside = datetime(2026, 12, 3, 10, 30, tzinfo=kst)
+    assert feed.check_heartbeat(1120.0, kst_outside) is True
+    assert len(alerts) == 1
+
+
+def test_live_runner_logging_and_audit_events(tmp_path):
+    root_logger = logging.getLogger()
+    before_handlers = list(root_logger.handlers)
+    audit_path = tmp_path / "nq_audit.jsonl"
+    log_path = configure_nq_live_logging(tmp_path)
+    try:
+        async def _run():
+            feed = IbkrFuturesFeed(symbol_root="NQ")
+            broker = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+            sink = JsonlAuditSink(audit_path)
+            runner = NqLiveTradingRunner(feed=feed, broker=broker, config=NqQuadConfig(), audit_sink=sink)
+
+            warm = [
+                MinuteBar(
+                    symbol="NQ",
+                    dt=datetime(2026, 12, 3, 9, 30 + i, tzinfo=ZoneInfo("US/Eastern")),
+                    open=21000.0 + i, high=21002.0 + i, low=20999.0 + i, close=21001.0 + i, volume=1000,
+                )
+                for i in range(15)
+            ]
+            runner.warmup_from_bars(warm)
+            await runner.process_bar(MinuteBar(
+                symbol="NQ",
+                dt=datetime(2026, 12, 3, 9, 45, tzinfo=ZoneInfo("US/Eastern")),
+                open=21015.0, high=21018.0, low=21014.0, close=21017.0, volume=1200,
+            ))
+            sink.close()
+
+        asyncio.run(_run())
+        assert log_path.exists()
+        log_text = log_path.read_text(encoding="utf-8")
+        assert "NQ Warmup complete" in log_text
+        assert "NQ Bar 2026-12-03" in log_text
+
+        records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        events = [r["event"] for r in records]
+        assert "NQ_WARMUP" in events
+        assert "NQ_BAR" in events
+        bar_rec = next(r for r in records if r["event"] == "NQ_BAR")
+        assert "et_time" in bar_rec and "kst_time" in bar_rec
+    finally:
+        for h in list(root_logger.handlers):
+            if h not in before_handlers:
+                root_logger.removeHandler(h)
+                try:
+                    h.close()
+                except Exception:
+                    pass
