@@ -604,3 +604,15 @@ def test_stale_parquet_forces_live_60d_feature_loader_isolation_and_futures_sell
     tr = b_nq.get_completed_trades()[-1]
     assert tr.gross_pnl == pytest.approx(400.0)  # 10 pts * $20 * 2 contracts
     assert tr.net_pnl == pytest.approx(400.0 - 8.40)  # $2.10 * 2 buy + $2.10 * 2 sell
+
+    # 4. KisConditionSearchAdapter drops preferred stock (e.g. 006345 대원전선우) while keeping common stock
+    from v4.adapters.kis.condition_search import KisConditionSearchAdapter
+    class _CondClient:
+        def get_condition_search_result(self, seq="0"):
+            return [
+                {"code": "006345", "name": "대원전선우", "open": "9770", "low": "9770", "price": "9900", "trade_amt": "1167828"},
+                {"code": "005930", "name": "삼성전자", "open": "50000", "low": "49800", "price": "51000", "trade_amt": "1500000"},
+            ]
+    cond_adp = KisConditionSearchAdapter(client=_CondClient(), nxt_file=None)
+    polled = _run(cond_adp.poll_candidates(datetime(2026, 12, 3, 9, 1, 0)))
+    assert [c.symbol for c in polled] == ["005930"]

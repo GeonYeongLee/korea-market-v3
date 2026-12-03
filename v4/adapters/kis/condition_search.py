@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from core.rate_limiter import RateLimiter, compute_condition_poll_min_cycle_sec, get_rate_limiter
 from core.rest_client import KISRestClient
+from v4.adapters._symbol_filter import is_valid_krx_common_stock
 from v4.adapters.kis._parsers import safe_float as _f
 from v4.adapters.kis._parsers import safe_int as _i
 from v4.adapters.kis.venue import KisVenueResolver
@@ -76,13 +77,14 @@ class KisConditionSearchAdapter(IConditionSearchPort):
         raw_rows = rows or []
         for row in raw_rows:
             sym = str(row.get("code") or row.get("stck_shrn_iscd") or "").strip()
-            if len(sym) != 6 or not sym.isdigit():
+            name = str(row.get("name") or row.get("hts_kor_isnm") or "").strip()
+            if not is_valid_krx_common_stock(sym, name):
                 dropped_codes.append(sym or "<empty>")
                 continue
             candidates.append(
                 ConditionCandidate(
                     symbol=sym,
-                    name=str(row.get("name") or row.get("hts_kor_isnm") or "").strip(),
+                    name=name,
                     day_open=_f(row.get("open")),
                     krx_day_low=_f(row.get("low")),
                     krx_cum_turnover=_f(row.get("trade_amt")) * 1000.0,
