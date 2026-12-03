@@ -157,20 +157,30 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         if hasattr(self.client, "limiter"):
             self.client.limiter.acquire_sync()
         url = f"{self.client.base_url}{path}"
-        headers = self.client._get_headers(tr_id=tr_id)
-        resp = self.client._send_request("GET", url, headers=headers, params=params)
-        return resp.json() if hasattr(resp, "json") else {}
+        try:
+            headers = self.client._get_headers(tr_id=tr_id)
+            resp = self.client._send_request("GET", url, headers=headers, params=params)
+            data = resp.json() if hasattr(resp, "json") else {}
+            return data if isinstance(data, dict) else {"rt_cd": "ERR", "msg1": "NON_DICT_RESPONSE"}
+        except Exception as exc:
+            logger.error("KIS Futures GET %s (%s) failed: %s", tr_id, path, exc)
+            return {"rt_cd": "ERR", "msg_cd": "NET_ERR", "msg1": str(exc)}
 
     def _rest_post(self, path: str, tr_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         if hasattr(self.client, "limiter"):
             self.client.limiter.acquire_sync()
         url = f"{self.client.base_url}{path}"
-        headers = self.client._get_headers(tr_id=tr_id)
-        if isinstance(self.client, KISRestClient):
-            resp = self.client._send_request("POST", url, headers=headers, json=payload, allow_retry=False)
-        else:
-            resp = self.client._send_request("POST", url, headers=headers, json=payload)
-        return resp.json() if hasattr(resp, "json") else {}
+        try:
+            headers = self.client._get_headers(tr_id=tr_id)
+            if isinstance(self.client, KISRestClient):
+                resp = self.client._send_request("POST", url, headers=headers, json=payload, allow_retry=False)
+            else:
+                resp = self.client._send_request("POST", url, headers=headers, json=payload)
+            data = resp.json() if hasattr(resp, "json") else {}
+            return data if isinstance(data, dict) else {"rt_cd": "ERR", "msg1": "NON_DICT_RESPONSE"}
+        except Exception as exc:
+            logger.error("KIS Futures POST %s (%s) failed: %s", tr_id, path, exc)
+            return {"rt_cd": "ERR", "msg_cd": "NET_ERR", "msg1": str(exc)}
 
     def inquire_margin_detail(self) -> Dict[str, Any]:
         """Inquires KIS Overseas Futures margin/deposit (`OTFM1412R`)."""
@@ -182,8 +192,8 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         }
         return self._rest_get(PATH_MARGIN, TR_MARGIN, params)
 
-    def inquire_unpaid_positions(self) -> List[Dict[str, Any]]:
-        """Inquires open CME futures positions (`OTFM3120R`)."""
+    def inquire_unpaid_positions_checked(self) -> Tuple[bool, List[Dict[str, Any]]]:
+        """Returns `(query_ok, open_positions)` from `OTFM3120R` so callers distinguish empty vs error."""
         params = {
             "CANO": self.cano,
             "ACNT_PRDT_CD": self.acnt_prdt_cd,
@@ -192,8 +202,17 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             "CTX_AREA_NK100": "",
         }
         data = self._rest_get(PATH_UNPD, TR_UNPAID, params)
+        if str(data.get("rt_cd", "")) != "0":
+            return False, []
         out = data.get("output") or data.get("output1") or []
-        return out if isinstance(out, list) else []
+        return True, (out if isinstance(out, list) else [])
+
+    def inquire_unpaid_positions(self) -> List[Dict[str, Any]]:
+        """Inquires open CME futures positions (`OTFM3120R`)."""
+        ok, out = self.inquire_unpaid_positions_checked()
+        if not ok:
+            logger.warning("OTFM3120R unpaid positions inquiry failed; returning empty list")
+        return out
 
     def inquire_daily_orders(self, open_only: bool = True) -> List[Dict[str, Any]]:
         """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3122R`) to bridge midnight rollovers."""
@@ -265,6 +284,26 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 qty = int(float(qty_raw or 0))
                 if px > 0.0 and qty > 0:
                     return px, qty
+        return None
+
+    async def _lookup_actual_fill_async(self, odno: str, attempts: int = 3, delay_sec: float = 0.15) -> Optional[Tuple[float, int]]:
+        """Polls OTFM3116R briefly for settled fill price/qty; returns `(0.0, 0)` if IOC was cancelled unfilled."""
+        for i in range(max(1, attempts)):
+            hit = self._lookup_actual_fill(odno)
+            if hit is not None:
+                return hit
+            if i + 1 < attempts and delay_sec > 0:
+                await self.clock.sleep(delay_sec)
+        try:
+            for r in self.inquire_daily_orders(open_only=False):
+                r_odno = str(r.get("odno") or r.get("ODNO") or "").strip()
+                if r_odno == odno:
+                    ccld_q = int(float(r.get("tot_ccld_qty") or r.get("fm_ccld_qty") or r.get("CCLD_QTY") or 0))
+                    rem_q = int(float(r.get("nccs_qty") or r.get("NCCS_QTY") or 0))
+                    if ccld_q == 0 and rem_q == 0:
+                        return 0.0, 0
+        except Exception as exc:
+            logger.warning("OTFM3122R IOC verification failed for ODNO=%s: %s", odno, exc)
         return None
 
     def reconcile_remote_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
@@ -424,14 +463,18 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         with self._lock:
             self._order_dates[odno] = ord_dt_kst
         if req.order_type == OrderType.MARKET:
-            fill_info = self._lookup_actual_fill(odno)
+            fill_info = await self._lookup_actual_fill_async(odno)
             if fill_info is not None:
                 fill_px, fill_qty = fill_info
+                if fill_qty <= 0 or fill_px <= 0.0:
+                    ev = make_reject_event(req, dt, f"IOC_UNFILLED:{odno}", order_id=odno)
+                    emit_order_event(self._callbacks, ev, logger)
+                    return ev
             else:
                 ref_px = float(req.price or self._latest_prices.get(req.symbol, 0.0))
                 fill_px = round_cme_tick(ref_px, side=req.side.value)
                 fill_qty = req.quantity
-                logger.warning("OTFM3116R fill unavailable for MARKET ODNO=%s; falling back to est px=%.2f", odno, fill_px)
+                logger.warning("OTFM3116R fill unavailable after polling for MARKET ODNO=%s; falling back to est px=%.2f", odno, fill_px)
             return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=fill_qty)
 
         ev = OrderEvent(
@@ -482,8 +525,12 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 sym = str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip()
                 if not odno or not sym:
                     continue
-                side = OrderSide.BUY if str(r.get("sll_buy_dvsn_cd") or "") == "02" else OrderSide.SELL
-                rem_qty = int(float(r.get("nccs_qty") or r.get("fm_ord_qty") or 0))
+                ord_dt = str(r.get("ord_dt") or r.get("ORD_DT") or "").strip()
+                if ord_dt:
+                    self._order_dates[odno] = ord_dt
+                sll_buy = str(r.get("sll_buy_dvsn_cd") or r.get("SLL_BUY_DVSN_CD") or "").strip()
+                side = OrderSide.BUY if sll_buy == "02" else OrderSide.SELL
+                rem_qty = int(float(r.get("nccs_qty") or r.get("NCCS_QTY") or r.get("fm_ord_qty") or r.get("FM_ORD_QTY") or 0))
                 ev = OrderEvent(
                     order_id=odno, symbol=sym, side=side, status=OrderStatus.PENDING,
                     unfilled_quantity=rem_qty, requested_quantity=rem_qty, dt=self.clock.now(),
@@ -497,7 +544,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         REAL emergency kill switch:
         1. Locks broker against any new non-reduce-only entries.
         2. Cancels ALL open orders (local + remote OTFM3122R -> OTFM3003U).
-        3. Flattens ALL open positions (local + remote OTFM3120R -> OTFM3001U MARKET reduce_only).
+        3. Flattens ALL open positions (local + untracked remote OTFM3120R without double-closing).
         """
         logger.critical("🚨 EMERGENCY KILL SWITCH ACTIVATED: %s", reason)
         self._killed = True
@@ -512,12 +559,13 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             for row in self.inquire_daily_orders(open_only=True):
                 odno = str(row.get("odno") or row.get("ODNO") or "").strip()
                 sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
-                qty = int(float(row.get("nccs_qty") or row.get("fm_ord_qty") or 1))
-                ord_dt = str(row.get("ord_dt") or datetime.now().strftime("%Y%m%d")).strip()
+                qty = int(float(row.get("nccs_qty") or row.get("NCCS_QTY") or row.get("fm_ord_qty") or row.get("FM_ORD_QTY") or 1))
+                ord_dt = str(row.get("ord_dt") or row.get("ORD_DT") or self._order_dates.get(odno) or datetime.now(_KST).strftime("%Y%m%d")).strip()
                 if odno and await self.cancel_order(odno, symbol=sym, qty=qty, orgn_ord_dt=ord_dt):
                     cancelled_ids.append(odno)
 
         # 3. Flatten all local positions
+        locally_flattened: set[str] = set()
         for sym, pos in list(self._positions.items()):
             if pos.quantity <= 0:
                 continue
@@ -530,19 +578,26 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 is_entry=False, reduce_only=True,
             )
             await self.submit_order(req)
+            locally_flattened.add(sym)
             flattened.append(f"{sym}:{close_side.value}:{pos.quantity}")
 
-        # 4. Flatten any untracked remote positions (in real mode)
+        # 4. Flatten any untracked remote positions (excluding symbols just flattened in Step 3)
         if not self.dry_run:
-            for row in self.inquire_unpaid_positions():
+            _, unpaid_rows = self.inquire_unpaid_positions_checked()
+            for row in unpaid_rows:
                 sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
                 qty = int(float(row.get("ustl_qty") or row.get("USTL_QTY") or 0))
-                if not sym or qty <= 0:
+                if not sym or qty <= 0 or sym in locally_flattened:
                     continue
-                sll_buy = str(row.get("sll_buy_dvsn_cd") or "").strip()
-                # If holding BUY ('02'), flatten with SELL; if holding SELL ('01'), flatten with BUY
-                close_side = OrderSide.SELL if sll_buy == "02" else OrderSide.BUY
-                ref_px = float(row.get("now_pric") or self._latest_prices.get(sym, 0.0) or 0.0)
+                sll_buy = str(row.get("sll_buy_dvsn_cd") or row.get("SLL_BUY_DVSN_CD") or "").strip()
+                if sll_buy == "02":
+                    close_side = OrderSide.SELL
+                elif sll_buy == "01":
+                    close_side = OrderSide.BUY
+                else:
+                    logger.critical("Kill switch skipped remote %s with unknown sll_buy_dvsn_cd=%r", sym, sll_buy)
+                    continue
+                ref_px = float(row.get("now_pric") or row.get("NOW_PRIC") or self._latest_prices.get(sym, 0.0) or 0.0)
                 req = OrderRequest(
                     symbol=sym, side=close_side, order_type=OrderType.MARKET,
                     quantity=qty, price=ref_px, tag=reason, created_at=self.clock.now(),

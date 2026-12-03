@@ -37,8 +37,13 @@ def resolve_cme_front_month(symbol_root: str = "MNQ", as_of: Optional[date] = No
     """
     Resolves active CME front-month contract `(local_symbol, YYYYMM)` for `NQ` or `MNQ`.
     Rolls 8 calendar days before the 3rd Friday of March/June/September/December.
+    Uses active CME trade date (rolls at 18:00 ET) when `as_of` is omitted.
     """
-    ref = as_of or datetime.now(timezone.utc).date()
+    if as_of is not None:
+        ref = as_of
+    else:
+        now_et = datetime.now(_ET)
+        ref = (now_et + timedelta(days=1)).date() if now_et.hour >= 18 else now_et.date()
     year = ref.year
     for y in (year, year + 1):
         for m in (3, 6, 9, 12):
@@ -132,6 +137,7 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         self._queue: asyncio.Queue[MarketEvent] = asyncio.Queue()
         self._last_emitted_bar_dt: Optional[pd.Timestamp] = None
         self._last_bar_wall_ts: float = 0.0
+        self._rollover_requested: bool = False
         self._warmup_bars: List[MinuteBar] = []
 
     def _create_ib(self) -> Any:
@@ -181,19 +187,23 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         self._warmup_bars = bars
         return bars
 
-    async def refresh_contract_if_rolled(self) -> bool:
-        """Rotates IBKR front-month CME contract if the quarterly roll date has crossed."""
+    async def refresh_contract_if_rolled(self, as_of: Optional[date] = None) -> bool:
+        """Rotates IBKR front-month CME contract if the quarterly roll date has crossed and triggers stream restart."""
         if self.contract_month is not None or self._ib is None:
             return False
-        _, month_yyyymm = resolve_cme_front_month(self.symbol_root)
+        _, month_yyyymm = resolve_cme_front_month(self.symbol_root, as_of=as_of)
         cur_ym = getattr(self._contract, "lastTradeDateOrContractMonth", "") if self._contract is not None else ""
         if cur_ym == month_yyyymm:
             return False
         new_contract = self._build_contract(month_yyyymm)
         await self._ib.qualifyContractsAsync(new_contract)
         self._contract = new_contract
-        logger.info("IBKR CME contract rolled to %s (%s)", getattr(new_contract, "localSymbol", month_yyyymm), month_yyyymm)
+        self._rollover_requested = True
+        logger.info("IBKR CME contract rolled to %s (%s); stream restart requested", getattr(new_contract, "localSymbol", month_yyyymm), month_yyyymm)
         return True
+
+    def request_stop(self) -> None:
+        self._running = False
 
     async def stop(self) -> None:
         self._running = False
@@ -287,15 +297,28 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                     logger.info("IBKR reconnect backfilled %d missed 1m closed bar(s)", backfilled)
                 stream_bars.updateEvent += self._on_ib_bar_update
                 attempt = 0
+                last_hb_ts = asyncio.get_running_loop().time()
                 while self._running:
+                    if self._rollover_requested:
+                        self._rollover_requested = False
+                        logger.info("Restarting IBKR 1m stream for newly rolled contract...")
+                        break
                     try:
-                        ev = await asyncio.wait_for(self._queue.get(), timeout=15.0)
+                        ev = await asyncio.wait_for(self._queue.get(), timeout=2.0)
                         yield ev
                     except asyncio.TimeoutError:
+                        if not self._running:
+                            break
+                        if self._rollover_requested:
+                            self._rollover_requested = False
+                            break
                         loop = asyncio.get_running_loop()
-                        self.check_heartbeat(loop.time(), datetime.now(_ET))
-                        if not self._ib.isConnected():
-                            raise ConnectionError("IBKR TWS socket disconnected")
+                        now_wall = loop.time()
+                        if (now_wall - last_hb_ts) >= 15.0:
+                            last_hb_ts = now_wall
+                            self.check_heartbeat(now_wall, datetime.now(_ET))
+                            if not self._ib.isConnected():
+                                raise ConnectionError("IBKR TWS socket disconnected")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

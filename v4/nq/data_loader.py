@@ -129,33 +129,34 @@ def compute_causal_features(df: pd.DataFrame) -> pd.DataFrame:
     cum_v = tmp.groupby("date_et")["v"].cumsum().values
     out["vwap_mid"] = np.where(cum_v > 0, cum_tp_v / np.where(cum_v > 0, cum_v, 1.0), np.nan)
 
-    # 3. RTH Open & RTH VWAP (strictly masked to NaN before 09:30 ET)
+    # 3. RTH Open & RTH VWAP (strictly masked to NaN before 09:30 ET AND after 18:00 ET rollover)
+    is_daytime = time_str_s < "18:00"
     rth_mask = (time_str_s >= "09:30") & (time_str_s < "16:00")
     rth_open_map = tmp[rth_mask].groupby("cme_date")["o"].first().to_dict()
     rth_open_raw = np.array([rth_open_map.get(d, np.nan) for d in cme_date_s], dtype=np.float64)
-    out["rth_open"] = np.where(time_str_s >= "09:30", rth_open_raw, np.nan)
+    out["rth_open"] = np.where((time_str_s >= "09:30") & is_daytime, rth_open_raw, np.nan)
 
     tmp["rth_tp_v"] = np.where(rth_mask, tp * vols, 0.0)
     tmp["rth_v"] = np.where(rth_mask, vols, 0.0)
     rth_ctpv = tmp.groupby("cme_date")["rth_tp_v"].cumsum().values
     rth_cv = tmp.groupby("cme_date")["rth_v"].cumsum().values
     vwap_rth_raw = np.where(rth_cv > 0, rth_ctpv / np.where(rth_cv > 0, rth_cv, 1.0), np.nan)
-    out["vwap_rth"] = np.where(time_str_s >= "09:30", vwap_rth_raw, np.nan)
+    out["vwap_rth"] = np.where((time_str_s >= "09:30") & is_daytime, vwap_rth_raw, np.nan)
 
-    # 4. 15-Minute Opening Range (09:30 - 09:44 ET) -> STRICTLY NaN before 09:45 ET!
+    # 4. 15-Minute Opening Range (09:30 - 09:44 ET) -> STRICTLY NaN before 09:45 ET or after 18:00 ET rollover
     o15_mask = (time_str_s >= "09:30") & (time_str_s < "09:45")
     o15_g = tmp[o15_mask].groupby("cme_date").agg(h=("h", "max"), l=("l", "min"))
     o15_h_map = o15_g["h"].to_dict()
     o15_l_map = o15_g["l"].to_dict()
     o15_h_raw = np.array([o15_h_map.get(d, np.nan) for d in cme_date_s], dtype=np.float64)
     o15_l_raw = np.array([o15_l_map.get(d, np.nan) for d in cme_date_s], dtype=np.float64)
-    out["open15_high"] = np.where(time_str_s >= "09:45", o15_h_raw, np.nan)
-    out["open15_low"] = np.where(time_str_s >= "09:45", o15_l_raw, np.nan)
+    out["open15_high"] = np.where((time_str_s >= "09:45") & is_daytime, o15_h_raw, np.nan)
+    out["open15_low"] = np.where((time_str_s >= "09:45") & is_daytime, o15_l_raw, np.nan)
 
-    # 5. 14:29 ET Anchor Close -> STRICTLY NaN before 14:30 ET!
+    # 5. 14:29 ET Anchor Close -> STRICTLY NaN before 14:30 ET or after 18:00 ET rollover
     p1429_map = tmp[time_str_s == "14:29"].groupby("cme_date")["c"].last().to_dict()
     p1429_raw = np.array([p1429_map.get(d, np.nan) for d in cme_date_s], dtype=np.float64)
-    out["p_1429"] = np.where(time_str_s >= "14:30", p1429_raw, np.nan)
+    out["p_1429"] = np.where((time_str_s >= "14:30") & is_daytime, p1429_raw, np.nan)
 
     # 6. Causal 1m Volume Ratio & Bar Strength
     vol_sma20 = pd.Series(vols).rolling(20, min_periods=5).mean().values

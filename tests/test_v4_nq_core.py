@@ -63,6 +63,9 @@ def test_causal_features_masking_and_streaming_parity():
     assert feat.loc[feat["time_str"] < "09:45", ["open15_high", "open15_low"]].isna().all().all()
     assert feat.loc[feat["time_str"] < "09:30", ["rth_open", "vwap_rth"]].isna().all().all()
     assert feat.loc[feat["time_str"] < "14:30", "p_1429"].isna().all()
+    night_mask = feat["time_str"] >= "18:00"
+    if night_mask.any():
+        assert feat.loc[night_mask, ["open15_high", "open15_low", "rth_open", "vwap_rth", "p_1429"]].isna().all().all()
 
     # Sunday 18:00 ET must roll into Monday's cme_date (dow_cme == 0)
     sun_bars = feat[feat["time_et"].dt.weekday == 6]
