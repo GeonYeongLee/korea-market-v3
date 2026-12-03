@@ -8,8 +8,9 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from config.settings import Settings, settings
 from core.rest_client import KISRestClient
@@ -30,7 +31,7 @@ from v4.adapters.kis_futures.orders import (
     build_cancel_payload,
     build_order_payload,
 )
-from v4.interfaces import ExecutionCallback, IBrokerPort, IClock
+from v4.interfaces import ExecutionCallback, IBrokerPort, IClock, IPositionStore
 from v4.models import (
     AccountBalance,
     ExecutionMode,
@@ -47,6 +48,7 @@ from v4.models import (
 from v4.nq.models import MNQ_COMM_SIDE, MNQ_POINT_VALUE, NQ_COMM_SIDE, NQ_POINT_VALUE, round_cme_tick
 
 logger = logging.getLogger("korea_market.v4.adapters.kis_futures.broker")
+_KST = ZoneInfo("Asia/Seoul")
 
 
 class _WallClock(IClock):
@@ -85,6 +87,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         self._callbacks: List[ExecutionCallback] = []
         self._positions: Dict[str, Position] = {}
         self._pending_orders: Dict[str, OrderEvent] = {}
+        self._order_dates: Dict[str, str] = {}
         self._completed_trades: List[TradeRecord] = []
         self._latest_prices: Dict[str, float] = {}
         self._cash: float = float(initial_capital)
@@ -127,15 +130,22 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 initial_capital=self.initial_capital,
             )
 
+    def _update_cme_mtm(self, symbol: str, price: float, high: Optional[float] = None, low: Optional[float] = None) -> None:
+        self._latest_prices[symbol] = price
+        update_position_mtm(self._positions, symbol, price, high=high, low=low)
+        if symbol.upper() in ("NQ", "MNQ"):
+            for pos_sym in list(self._positions.keys()):
+                if pos_sym != symbol and pos_sym.upper().startswith(("NQ", "MNQ")):
+                    self._latest_prices[pos_sym] = price
+                    update_position_mtm(self._positions, pos_sym, price, high=high, low=low)
+
     def on_bar(self, bar: MinuteBar) -> None:
         with self._lock:
-            self._latest_prices[bar.symbol] = bar.close
-            update_position_mtm(self._positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
+            self._update_cme_mtm(bar.symbol, bar.close, high=bar.high, low=bar.low)
 
     def on_tick(self, tick: TickEvent) -> None:
         with self._lock:
-            self._latest_prices[tick.symbol] = tick.price
-            update_position_mtm(self._positions, tick.symbol, tick.price)
+            self._update_cme_mtm(tick.symbol, tick.price)
 
     @staticmethod
     def _spec_for_symbol(symbol: str) -> tuple[float, float]:
@@ -144,15 +154,22 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return NQ_POINT_VALUE, NQ_COMM_SIDE
 
     def _rest_get(self, path: str, tr_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        if hasattr(self.client, "limiter"):
+            self.client.limiter.acquire_sync()
         url = f"{self.client.base_url}{path}"
         headers = self.client._get_headers(tr_id=tr_id)
         resp = self.client._send_request("GET", url, headers=headers, params=params)
         return resp.json() if hasattr(resp, "json") else {}
 
     def _rest_post(self, path: str, tr_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if hasattr(self.client, "limiter"):
+            self.client.limiter.acquire_sync()
         url = f"{self.client.base_url}{path}"
         headers = self.client._get_headers(tr_id=tr_id)
-        resp = self.client._send_request("POST", url, headers=headers, json=payload)
+        if isinstance(self.client, KISRestClient):
+            resp = self.client._send_request("POST", url, headers=headers, json=payload, allow_retry=False)
+        else:
+            resp = self.client._send_request("POST", url, headers=headers, json=payload)
         return resp.json() if hasattr(resp, "json") else {}
 
     def inquire_margin_detail(self) -> Dict[str, Any]:
@@ -161,7 +178,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             "CANO": self.cano,
             "ACNT_PRDT_CD": self.acnt_prdt_cd,
             "CRC_CD": "USD",
-            "INQR_DT": datetime.now().strftime("%Y%m%d"),
+            "INQR_DT": datetime.now(_KST).strftime("%Y%m%d"),
         }
         return self._rest_get(PATH_MARGIN, TR_MARGIN, params)
 
@@ -179,13 +196,15 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return out if isinstance(out, list) else []
 
     def inquire_daily_orders(self, open_only: bool = True) -> List[Dict[str, Any]]:
-        """Inquires today's KIS Overseas Futures orders (`OTFM3122R`)."""
-        today_s = datetime.now().strftime("%Y%m%d")
+        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3122R`) to bridge midnight rollovers."""
+        now_kst = datetime.now(_KST)
+        start_s = (now_kst - timedelta(days=1)).strftime("%Y%m%d")
+        end_s = now_kst.strftime("%Y%m%d")
         params = {
             "CANO": self.cano,
             "ACNT_PRDT_CD": self.acnt_prdt_cd,
-            "STRT_DT": today_s,
-            "END_DT": today_s,
+            "STRT_DT": start_s,
+            "END_DT": end_s,
             "FM_PDGR_CD": "",
             "CCLD_NCCS_DVSN": "02" if open_only else "00",
             "SLL_BUY_DVSN_CD": "%%",
@@ -198,12 +217,14 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return out if isinstance(out, list) else []
 
     def inquire_daily_fills(self) -> List[Dict[str, Any]]:
-        today_s = datetime.now().strftime("%Y%m%d")
+        now_kst = datetime.now(_KST)
+        start_s = (now_kst - timedelta(days=1)).strftime("%Y%m%d")
+        end_s = now_kst.strftime("%Y%m%d")
         params = {
             "CANO": self.cano,
             "ACNT_PRDT_CD": self.acnt_prdt_cd,
-            "STRT_DT": today_s,
-            "END_DT": today_s,
+            "STRT_DT": start_s,
+            "END_DT": end_s,
             "FUOP_DVSN": "00",
             "FM_PDGR_CD": "",
             "SLL_BUY_DVSN_CD": "%%",
@@ -214,13 +235,101 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         out = data.get("output") or data.get("output1") or []
         return out if isinstance(out, list) else []
 
-    def _apply_local_fill(self, oid: str, req: OrderRequest, fill_px: float, dt: datetime) -> OrderEvent:
+    def _lookup_actual_fill(self, odno: str) -> Optional[Tuple[float, int]]:
+        try:
+            rows = self.inquire_daily_fills()
+        except Exception as exc:
+            logger.warning("OTFM3116R fill lookup failed for ODNO=%s: %s", odno, exc)
+            return None
+        for r in rows:
+            r_odno = str(r.get("odno") or r.get("ODNO") or r.get("ord_no") or "").strip()
+            if r_odno == odno:
+                px_raw = (
+                    r.get("fm_ccld_pric")
+                    or r.get("ccld_pric")
+                    or r.get("avg_pric")
+                    or r.get("FM_CCLD_PRIC")
+                    or r.get("CCLD_PRIC")
+                    or r.get("AVG_PRIC")
+                    or 0
+                )
+                qty_raw = (
+                    r.get("fm_ccld_qty")
+                    or r.get("ccld_qty")
+                    or r.get("tot_ccld_qty")
+                    or r.get("FM_CCLD_QTY")
+                    or r.get("CCLD_QTY")
+                    or 0
+                )
+                px = float(px_raw or 0.0)
+                qty = int(float(qty_raw or 0))
+                if px > 0.0 and qty > 0:
+                    return px, qty
+        return None
+
+    def reconcile_remote_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
+        """Synchronizes in-memory positions with remote KIS OTFM3120R (real) or ledger store (dry-run)."""
+        if self.dry_run:
+            if position_store is None:
+                return dict(self._positions)
+            loaded = position_store.load()
+            by_sym = {p.symbol: p for p in loaded.values() if p.quantity > 0}
+            with self._lock:
+                self._positions = by_sym
+                return dict(self._positions)
+
+        rows = self.inquire_unpaid_positions()
+        remote: Dict[str, Position] = {}
+        for row in rows:
+            sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
+            qty = int(float(row.get("ustl_qty") or row.get("USTL_QTY") or 0))
+            if not sym or qty <= 0:
+                continue
+            sll_buy = str(row.get("sll_buy_dvsn_cd") or row.get("SLL_BUY_DVSN_CD") or "").strip()
+            direction = 1 if sll_buy == "02" else -1
+            avg_px = float(
+                row.get("pchs_avg_pric")
+                or row.get("avg_pric")
+                or row.get("now_pric")
+                or self._latest_prices.get(sym, 0.0)
+                or 0.0
+            )
+            cur_px = float(row.get("now_pric") or self._latest_prices.get(sym, avg_px) or avg_px)
+            pv, _ = self._spec_for_symbol(sym)
+            remote[sym] = Position(
+                symbol=sym,
+                quantity=qty,
+                avg_price=avg_px,
+                current_price=cur_px,
+                high_water_mark=cur_px,
+                low_water_mark=cur_px,
+                asset_class="US_FUTURE",
+                venue="CME",
+                contract_multiplier=pv,
+                direction=direction,
+            )
+
+        if position_store is not None:
+            remote = position_store.reconcile_with_broker_positions(remote)
+            for sym, bpos in remote.items():
+                for saved in position_store.load().values():
+                    if saved.symbol == sym:
+                        bpos.direction = saved.direction or bpos.direction
+                        break
+        with self._lock:
+            self._positions = remote
+            return dict(self._positions)
+
+    def _apply_local_fill(
+        self, oid: str, req: OrderRequest, fill_px: float, dt: datetime, fill_qty: Optional[int] = None
+    ) -> OrderEvent:
         pv, comm_side = self._spec_for_symbol(req.symbol)
+        exec_qty = int(fill_qty if fill_qty is not None and fill_qty > 0 else req.quantity)
         req_dir = 1 if req.side == OrderSide.BUY else -1
         with self._lock:
             pos = self._positions.get(req.symbol)
             if pos is not None and pos.direction != req_dir:
-                close_qty = min(req.quantity, pos.quantity)
+                close_qty = min(exec_qty, pos.quantity)
                 exit_comm = comm_side * close_qty
                 entry_comm = comm_side * close_qty
                 gross_pnl = pos.direction * (fill_px - pos.avg_price) * close_qty * pos.contract_multiplier
@@ -255,18 +364,18 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                     commission=exit_comm, net_pnl=net_pnl, tag=req.tag, strategy_id=req.strategy_id,
                 )
             else:
-                entry_comm = comm_side * req.quantity
+                entry_comm = comm_side * exec_qty
                 self._cash -= entry_comm
                 self._positions[req.symbol] = Position(
-                    symbol=req.symbol, quantity=req.quantity, avg_price=fill_px,
+                    symbol=req.symbol, quantity=exec_qty, avg_price=fill_px,
                     current_price=fill_px, high_water_mark=fill_px, low_water_mark=fill_px,
                     entry_dt=dt, strategy_id=req.strategy_id, asset_class="US_FUTURE",
                     venue="CME", contract_multiplier=pv, direction=req_dir,
                 )
                 ev = OrderEvent(
                     order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.FILLED,
-                    filled_price=fill_px, filled_quantity=req.quantity, unfilled_quantity=0,
-                    cum_filled_quantity=req.quantity, requested_price=float(req.price or fill_px),
+                    filled_price=fill_px, filled_quantity=exec_qty, unfilled_quantity=0,
+                    cum_filled_quantity=exec_qty, requested_price=float(req.price or fill_px),
                     requested_quantity=req.quantity, dt=dt, submitted_at=dt,
                     commission=entry_comm, net_pnl=0.0, tag=req.tag, strategy_id=req.strategy_id,
                 )
@@ -285,12 +394,22 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         payload = build_order_payload(self.cano, self.acnt_prdt_cd, req)
         if self.dry_run:
             logger.info("[DRY-RUN] OTFM3001U payload=%s", payload)
+            if req.order_type in (OrderType.LIMIT, OrderType.STOP, OrderType.STOP_LIMIT):
+                ev = OrderEvent(
+                    order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.PENDING,
+                    unfilled_quantity=req.quantity,
+                    requested_price=float(req.stop_price or req.price or 0.0),
+                    requested_quantity=req.quantity, dt=dt, submitted_at=dt,
+                    tag=req.tag, strategy_id=req.strategy_id,
+                )
+                with self._lock:
+                    self._pending_orders[oid] = ev
+                    self._order_dates[oid] = datetime.now(_KST).strftime("%Y%m%d")
+                emit_order_event(self._callbacks, ev, logger)
+                return ev
             ref_px = float(req.price or self._latest_prices.get(req.symbol, 0.0))
-            if req.order_type == OrderType.LIMIT:
-                fill_px = round_cme_tick(ref_px, side=req.side.value)
-            else:
-                slip = 0.25 if req.side == OrderSide.BUY else -0.25
-                fill_px = round_cme_tick(ref_px + slip, side=req.side.value)
+            slip = 0.25 if req.side == OrderSide.BUY else -0.25
+            fill_px = round_cme_tick(ref_px + slip, side=req.side.value)
             return self._apply_local_fill(oid, req, fill_px, dt)
 
         data = self._rest_post(PATH_ORDER, TR_ORDER, payload)
@@ -301,13 +420,23 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
 
         out = data.get("output") or {}
         odno = str(out.get("ODNO") or oid).strip()
+        ord_dt_kst = datetime.now(_KST).strftime("%Y%m%d")
+        with self._lock:
+            self._order_dates[odno] = ord_dt_kst
         if req.order_type == OrderType.MARKET:
-            ref_px = float(req.price or self._latest_prices.get(req.symbol, 0.0))
-            return self._apply_local_fill(odno, req, round_cme_tick(ref_px, side=req.side.value), dt)
+            fill_info = self._lookup_actual_fill(odno)
+            if fill_info is not None:
+                fill_px, fill_qty = fill_info
+            else:
+                ref_px = float(req.price or self._latest_prices.get(req.symbol, 0.0))
+                fill_px = round_cme_tick(ref_px, side=req.side.value)
+                fill_qty = req.quantity
+                logger.warning("OTFM3116R fill unavailable for MARKET ODNO=%s; falling back to est px=%.2f", odno, fill_px)
+            return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=fill_qty)
 
         ev = OrderEvent(
             order_id=odno, symbol=req.symbol, side=req.side, status=OrderStatus.PENDING,
-            unfilled_quantity=req.quantity, requested_price=float(req.price or 0.0),
+            unfilled_quantity=req.quantity, requested_price=float(req.stop_price or req.price or 0.0),
             requested_quantity=req.quantity, dt=dt, submitted_at=dt,
             tag=req.tag, strategy_id=req.strategy_id,
         )
@@ -323,7 +452,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             logger.info("[DRY-RUN] OTFM3003U cancel order_id=%s symbol=%s", order_id, symbol)
             return True
 
-        ord_dt = orgn_ord_dt or datetime.now().strftime("%Y%m%d")
+        ord_dt = orgn_ord_dt or self._order_dates.get(order_id) or datetime.now(_KST).strftime("%Y%m%d")
         payload = build_cancel_payload(self.cano, self.acnt_prdt_cd, ord_dt, order_id, symbol, qty, mode="CANCEL")
         data = self._rest_post(PATH_RVSECNCL, TR_CANCEL, payload)
         ok = str(data.get("rt_cd", "")) == "0"

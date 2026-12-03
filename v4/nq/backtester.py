@@ -49,7 +49,6 @@ def run_nq_backtest(
     time_strs = feat["time_str"].values
     atr_5d_arr = feat["atr_5d"].values
     atr_14d_arr = feat["atr_14d"].values
-    orb_ratio_arr = (feat["open15_high"].values - feat["open15_low"].values) / np.where(atr_5d_arr > 0, atr_5d_arr, np.nan)
     vol_ratio_arr = feat["vol_ratio"].values
     ts_et = feat["time_et"].values
     n = len(feat)

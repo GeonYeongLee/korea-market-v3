@@ -308,3 +308,207 @@ def test_live_runner_logging_and_audit_events(tmp_path):
                     h.close()
                 except Exception:
                     pass
+
+
+def test_live_runner_entry_rejection_and_partial_fill(tmp_path):
+    from v4.nq.strategies.base import EngineSignal
+    from v4.position_store import JsonPositionStore
+
+    class _RejectAllBroker(KisFuturesLiveBrokerAdapter):
+        async def submit_order(self, req: OrderRequest):
+            from v4.adapters._broker_common import make_reject_event
+            return make_reject_event(req, req.created_at or datetime.now(timezone.utc), "MARGIN_SHORT")
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+        bar_dt = datetime(2026, 12, 3, 15, 55, tzinfo=et)
+        feed = IbkrFuturesFeed(symbol_root="NQ")
+        brk_rej = _RejectAllBroker(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        runner_rej = NqLiveTradingRunner(feed=feed, broker=brk_rej, config=NqQuadConfig.from_profile("dual_core"))
+        # Force E4_ON signal by stubbing strategy.evaluate_bar
+        sig = EngineSignal("E4_ON", 1, 20.0, 40.0, 1100, "08:25", True, None, 1.0, 1250.0, 12)
+        runner_rej.strategy.evaluate_bar = lambda *a, **kw: sig
+        await runner_rej.process_bar(MinuteBar("NQ", bar_dt, 21000.0, 21002.0, 20999.0, 21001.0, 500))
+        assert runner_rej._active_trade is None
+        assert runner_rej._daily_counts.get("E4_ON", 0) == 0
+
+        # Partial fill: reject NQZ6 MARKET, fill MNQZ6 MARKET + STOP pending
+        brk_part = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        orig_submit = brk_part.submit_order
+
+        async def _partial_submit(req: OrderRequest):
+            if req.symbol.startswith("NQ") and not req.symbol.startswith("MNQ") and req.is_entry:
+                from v4.adapters._broker_common import make_reject_event
+                return make_reject_event(req, req.created_at or datetime.now(timezone.utc), "NQ_MARGIN_FAIL")
+            return await orig_submit(req)
+
+        brk_part.submit_order = _partial_submit
+        pos_store = JsonPositionStore(tmp_path / "partial_ledger.json")
+        runner_part = NqLiveTradingRunner(
+            feed=feed, broker=brk_part, config=NqQuadConfig.from_profile("dual_core"), position_store=pos_store
+        )
+        # Force risk=1250, sl=5pt -> 1 NQ + 5 MNQ (or capped 12 MNQ -> 1 NQ + 2 MNQ)
+        sig_split = EngineSignal("E4_ON", 1, 5.0, 10.0, 1100, "08:25", True, None, 1.0, 1250.0, 12)
+        runner_part.strategy.evaluate_bar = lambda *a, **kw: sig_split
+        await runner_part.process_bar(MinuteBar("NQ", bar_dt, 21000.0, 21002.0, 20999.0, 21000.0, 500))
+        tr = runner_part._active_trade
+        assert tr is not None
+        assert tr.nq_qty == 0 and tr.mnq_qty > 0
+        # Dry-run single slippage on entry: 21000.0 + 0.25 = 21000.25
+        assert tr.entry_price == 21000.25
+        assert tr.mnq_symbol in tr.stop_order_ids
+        assert tr.nq_symbol not in tr.stop_order_ids
+
+    asyncio.run(_run())
+
+
+def test_live_runner_exit_failure_retains_position_and_escalates_kill_switch():
+    from v4.nq.strategies.base import EngineSignal
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+        feed = IbkrFuturesFeed(symbol_root="NQ")
+        broker = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        killed_reasons = []
+        orig_ks = broker.emergency_kill_switch
+
+        async def _spy_ks(reason: str = ""):
+            killed_reasons.append(reason)
+            return await orig_ks(reason)
+
+        broker.emergency_kill_switch = _spy_ks
+        runner = NqLiveTradingRunner(feed=feed, broker=broker, config=NqQuadConfig.from_profile("dual_core"))
+
+        sig = EngineSignal("E1_ORB", 1, 10.0, 20.0, 120, "14:50", False, 50, 0.55, 1100.0, 15)
+        runner.strategy.evaluate_bar = lambda *a, **kw: sig
+        await runner.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 9, 45, tzinfo=et), 21000.0, 21005.0, 20999.0, 21004.0, 800))
+        assert runner._active_trade is not None
+
+        # Monkeypatch submit_order to reject EXIT_CLOSE reduce_only MARKET orders
+        orig_sub = broker.submit_order
+
+        async def _reject_exits(req: OrderRequest):
+            if req.reduce_only and req.order_type == OrderType.MARKET and "CONSECUTIVE_EXIT_FAILURE" not in req.tag:
+                from v4.adapters._broker_common import make_reject_event
+                return make_reject_event(req, datetime.now(et), "EXIT_ERR")
+            return await orig_sub(req)
+
+        broker.submit_order = _reject_exits
+
+        # 1st failed exit: trade MUST remain active, exit_fail_count == 1
+        await runner.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 14, 51, tzinfo=et), 21005.0, 21006.0, 21004.0, 21005.0, 400))
+        assert runner._active_trade is not None
+        assert runner._active_trade.exit_fail_count == 1
+        assert len(killed_reasons) == 0
+
+        # 2nd failed exit: MUST escalate to emergency_kill_switch
+        await runner.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 14, 52, tzinfo=et), 21005.0, 21006.0, 21004.0, 21005.0, 400))
+        assert len(killed_reasons) == 1
+        assert "CONSECUTIVE_EXIT_FAILURE" in killed_reasons[0]
+
+    asyncio.run(_run())
+
+
+def test_live_runner_startup_crash_recovery_and_external_block(tmp_path):
+    from v4.nq.strategies.base import EngineSignal
+    from v4.position_store import JsonPositionStore
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+        pos_path = tmp_path / "nq_ledger.json"
+        store = JsonPositionStore(pos_path)
+        feed = IbkrFuturesFeed(symbol_root="NQ")
+
+        # 1. Enter E4_ON on first runner instance
+        brk1 = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        r1 = NqLiveTradingRunner(feed=feed, broker=brk1, config=NqQuadConfig.from_profile("dual_core"), position_store=store)
+        sig = EngineSignal("E4_ON", 1, 20.0, 40.0, 1100, "08:25", True, None, 1.0, 1250.0, 12)
+        r1.strategy.evaluate_bar = lambda *a, **kw: sig
+        await r1.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 15, 55, tzinfo=et), 21000.0, 21002.0, 20999.0, 21000.0, 500))
+        assert r1._active_trade is not None
+        saved_ep = r1._active_trade.entry_price
+
+        # 2. Simulate restart on second runner instance -> reconcile_startup_state restores _active_trade
+        brk2 = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        r2 = NqLiveTradingRunner(feed=feed, broker=brk2, config=NqQuadConfig.from_profile("dual_core"), position_store=store)
+        r2.reconcile_startup_state()
+        assert r2._active_trade is not None
+        assert r2._active_trade.signal.engine == "E4_ON"
+        assert r2._active_trade.entry_price == saved_ep
+        assert r2._external_position_block is False
+
+        # 3. External unmanaged position (real mode OTFM3120R returns MNQZ6 without ledger metadata) -> blocks new entries
+        fake_real = _FakeRestClient()
+        brk3 = KisFuturesLiveBrokerAdapter(client=fake_real, dry_run=False, initial_capital=50_000.0)
+        r3 = NqLiveTradingRunner(
+            feed=feed, broker=brk3, config=NqQuadConfig.from_profile("dual_core"),
+            position_store=JsonPositionStore(tmp_path / "empty_ledger.json"),
+        )
+        r3.reconcile_startup_state()
+        assert r3._external_position_block is True
+
+    asyncio.run(_run())
+
+
+def test_broker_mtm_cme_root_no_post_retry_audit_flush_and_backfill(tmp_path):
+    from unittest.mock import MagicMock, patch
+    from config.settings import Settings
+    from core.rate_limiter import RateLimiter
+    from core.rest_client import KISRestClient
+
+    # 1. NQ bar MTM updates MNQZ6 position price
+    brk = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+        await brk.submit_order(OrderRequest(
+            symbol="MNQZ6", side=OrderSide.BUY, order_type=OrderType.MARKET,
+            quantity=2, price=21000.0, asset_class="US_FUTURE",
+        ))
+        brk.on_bar(MinuteBar("NQ", datetime(2026, 12, 3, 9, 46, tzinfo=et), 21000.0, 21055.0, 20998.0, 21050.0, 300))
+        assert brk.get_position("MNQZ6").current_price == 21050.0
+        assert brk.get_balance().total_equity > 50_000.0
+
+        # Check 2-day STRT_DT < END_DT window in inquire_daily_orders
+        fake_c = _FakeRestClient()
+        brk_c = KisFuturesLiveBrokerAdapter(client=fake_c, dry_run=False, initial_capital=50_000.0)
+        brk_c.inquire_daily_orders(open_only=True)
+        _, _, _, params, _ = fake_c.calls[-1]
+        assert params["STRT_DT"] < params["END_DT"]
+
+    asyncio.run(_run())
+
+    # 2. KISRestClient POST allow_retry=False only attempts once even on 504
+    client = KISRestClient(cfg=Settings(), limiter=RateLimiter(rate=100.0, capacity=10.0))
+    with patch.object(client.session, "post") as mock_post:
+        r504 = MagicMock()
+        r504.status_code = 504
+        r504.json.return_value = {}
+        mock_post.return_value = r504
+        client._send_request("POST", "https://example.test/order", json={"x": 1}, allow_retry=False)
+        assert mock_post.call_count == 1
+
+    # 3. JsonlAuditSink flushes NQ_* events immediately before close()
+    ap = tmp_path / "flush_nq.jsonl"
+    sink = JsonlAuditSink(ap)
+    sink.emit("NQ_ORDER", datetime.now(timezone.utc), symbol="MNQZ6", qty=2)
+    assert "NQ_ORDER" in ap.read_text(encoding="utf-8")
+    sink.close()
+
+    # 4. IBKR reconnect backfill emits missed closed bars without duplicating last bar
+    async def _run_backfill():
+        feed = IbkrFuturesFeed(symbol_root="NQ")
+        b1 = SimpleNamespace(date=datetime(2026, 12, 3, 14, 45, tzinfo=timezone.utc), open=1, high=2, low=1, close=1.5, volume=10)
+        b2 = SimpleNamespace(date=datetime(2026, 12, 3, 14, 46, tzinfo=timezone.utc), open=2, high=3, low=2, close=2.5, volume=10)
+        b3 = SimpleNamespace(date=datetime(2026, 12, 3, 14, 47, tzinfo=timezone.utc), open=3, high=4, low=3, close=3.5, volume=10)
+        b_cur = SimpleNamespace(date=datetime(2026, 12, 3, 14, 48, tzinfo=timezone.utc), open=4, high=5, low=4, close=4.5, volume=10)
+        feed._emit_closed_bar(b1)
+        count = feed._backfill_stream_bars([b1, b2, b3, b_cur])
+        assert count == 2
+        e1 = await feed._queue.get()
+        e2 = await feed._queue.get()
+        e3 = await feed._queue.get()
+        assert e1.bar.dt.minute == 45 and e2.bar.dt.minute == 46 and e3.bar.dt.minute == 47
+        assert feed._queue.empty()
+
+    asyncio.run(_run_backfill())

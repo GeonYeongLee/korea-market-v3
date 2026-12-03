@@ -72,6 +72,7 @@ class KISRestClient:
         params: Optional[Dict[str, Any]] = None,
         json: Optional[Dict[str, Any]] = None,
         timeout: int = 10,
+        allow_retry: bool = True,
     ) -> requests.Response:
         t0 = time.perf_counter()
         resp = None
@@ -80,7 +81,7 @@ class KISRestClient:
         msg_cd = ""
         msg1 = ""
         backoffs = [0.2, 0.5]
-        max_attempts = 3
+        max_attempts = 3 if allow_retry else 1
         try:
             for attempt in range(1, max_attempts + 1):
                 if attempt > 1:

@@ -157,7 +157,7 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         logger.info("Connected to IBKR TWS %s:%s | Contract=%s", self.host, self.port, getattr(self._contract, "localSymbol", target_month))
 
     async def fetch_warmup_bars(self, duration_str: str = "25 D") -> List[MinuteBar]:
-        """Fetches historical 1m bars to warm up SMA20_d, ATR5/14, VWAP, and 5m RSI2/EMA50."""
+        """Fetches closed historical 1m bars to warm up SMA20_d, ATR5/14, VWAP, and 5m RSI2/EMA50."""
         if self._ib is None or self._contract is None:
             raise RuntimeError("IbkrFuturesFeed must be started before fetch_warmup_bars()")
         raw_bars = await self._ib.reqHistoricalDataAsync(
@@ -172,9 +172,28 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         )
         bars = [_bar_to_minute_bar(self.symbol_root, b) for b in (raw_bars or [])]
         if bars:
+            last_utc = pd.Timestamp(bars[-1].dt).tz_convert("UTC").to_pydatetime()
+            age_sec = (datetime.now(timezone.utc) - last_utc).total_seconds()
+            if 0.0 <= age_sec < 60.0:
+                bars.pop()
+        if bars:
             self._last_emitted_bar_dt = pd.Timestamp(bars[-1].dt)
         self._warmup_bars = bars
         return bars
+
+    async def refresh_contract_if_rolled(self) -> bool:
+        """Rotates IBKR front-month CME contract if the quarterly roll date has crossed."""
+        if self.contract_month is not None or self._ib is None:
+            return False
+        _, month_yyyymm = resolve_cme_front_month(self.symbol_root)
+        cur_ym = getattr(self._contract, "lastTradeDateOrContractMonth", "") if self._contract is not None else ""
+        if cur_ym == month_yyyymm:
+            return False
+        new_contract = self._build_contract(month_yyyymm)
+        await self._ib.qualifyContractsAsync(new_contract)
+        self._contract = new_contract
+        logger.info("IBKR CME contract rolled to %s (%s)", getattr(new_contract, "localSymbol", month_yyyymm), month_yyyymm)
+        return True
 
     async def stop(self) -> None:
         self._running = False
@@ -215,6 +234,15 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
             return False
         return True
 
+    def _emit_closed_bar(self, raw_bar: Any) -> bool:
+        mbar = _bar_to_minute_bar(self.symbol_root, raw_bar)
+        ts = pd.Timestamp(mbar.dt)
+        if self._last_emitted_bar_dt is not None and ts <= self._last_emitted_bar_dt:
+            return False
+        self._last_emitted_bar_dt = ts
+        self._queue.put_nowait(BarCloseEvent(symbol=mbar.symbol, dt=mbar.dt, bar=mbar))
+        return True
+
     def _on_ib_bar_update(self, bars: Any, has_new_bar: bool) -> None:
         """Emits the newly CLOSED 1m bar (`bars[-2]`) when `has_new_bar=True`."""
         if not bars:
@@ -222,13 +250,17 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         self._last_bar_wall_ts = asyncio.get_running_loop().time()
         if not has_new_bar or len(bars) < 2:
             return
-        closed_raw = bars[-2]
-        mbar = _bar_to_minute_bar(self.symbol_root, closed_raw)
-        ts = pd.Timestamp(mbar.dt)
-        if self._last_emitted_bar_dt is not None and ts <= self._last_emitted_bar_dt:
-            return
-        self._last_emitted_bar_dt = ts
-        self._queue.put_nowait(BarCloseEvent(symbol=mbar.symbol, dt=mbar.dt, bar=mbar))
+        self._emit_closed_bar(bars[-2])
+
+    def _backfill_stream_bars(self, stream_bars: Any) -> int:
+        """Enqueues any closed 1m bars missed during reconnect gaps."""
+        if not stream_bars or len(stream_bars) < 2:
+            return 0
+        emitted = 0
+        for raw_bar in list(stream_bars)[:-1]:
+            if self._emit_closed_bar(raw_bar):
+                emitted += 1
+        return emitted
 
     async def stream_events(
         self, start_date: Optional[date] = None, end_date: Optional[date] = None
@@ -250,6 +282,9 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                     formatDate=2,
                     keepUpToDate=True,
                 )
+                backfilled = self._backfill_stream_bars(stream_bars)
+                if backfilled > 0:
+                    logger.info("IBKR reconnect backfilled %d missed 1m closed bar(s)", backfilled)
                 stream_bars.updateEvent += self._on_ib_bar_update
                 attempt = 0
                 while self._running:

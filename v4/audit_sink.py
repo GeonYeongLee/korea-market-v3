@@ -45,7 +45,7 @@ class JsonlAuditSink(IAuditSink):
         try:
             payload = {"event": event_type, "dt": dt.isoformat(), "symbol": symbol, **data}
             self._fp.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str) + "\n")
-            if event_type in ("ENTRY_SIGNAL", "ORDER_EVENT"):
+            if event_type in ("ENTRY_SIGNAL", "ORDER_EVENT") or event_type.startswith("NQ_"):
                 self._fp.flush()
         except Exception as exc:
             self._warn_once("write", exc)
