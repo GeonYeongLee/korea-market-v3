@@ -12,7 +12,7 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from v4.adapters.ibkr import IbkrFuturesFeed, compute_reconnect_delay, resolve_cme_front_month
+from v4.adapters.ibkr import IbkrFuturesFeed, compute_reconnect_delay, resolve_cme_front_month, resolve_kis_cme_symbol
 from v4.adapters.ibkr.feed import _bar_to_minute_bar
 from v4.adapters.kis_futures import (
     TR_CANCEL,
@@ -104,14 +104,21 @@ class _FakeRestClient:
 
 def test_kis_futures_payload_dry_run_and_real_kill_switch():
     assert format_cme_price(21000.12, "BUY") == "21000.25"
+    kis_nq, _ = resolve_kis_cme_symbol("NQ", date(2026, 12, 3))
+    kis_mnq, _ = resolve_kis_cme_symbol("MNQ", date(2026, 12, 3))
+    assert kis_nq == "NQZ26" and kis_mnq == "MNQZ26"
+
     req = OrderRequest(
-        symbol="MNQZ6", side=OrderSide.BUY, order_type=OrderType.LIMIT,
+        symbol="MNQZ26", side=OrderSide.BUY, order_type=OrderType.LIMIT,
         quantity=4, price=21000.12, asset_class="US_FUTURE",
     )
     payload = build_order_payload("12345678", "08", req)
-    assert payload["OVRS_FUTR_FX_PDNO"] == "MNQZ6"
+    assert payload["OVRS_FUTR_FX_PDNO"] == "MNQZ26"
     assert payload["SLL_BUY_DVSN_CD"] == "02"
-    assert payload["FM_LMT_PRIC"] == "21000.25"
+    assert payload["FM_LIMIT_ORD_PRIC"] == "21000.25"
+    assert payload["FM_HDGE_ORD_SCRN_YN"] == "N"
+    assert payload["CPLX_ORD_DVSN_CD"] == "0"
+    assert payload["CCLD_CNDT_CD"] == "6"
     assert payload["PRIC_DVSN_CD"] == "1"
 
     async def _run():
@@ -705,5 +712,149 @@ def test_round2_ibkr_rollover_requests_stream_restart_and_stop():
         assert feed._rollover_requested is True
         feed.request_stop()
         assert feed._running is False
+
+    asyncio.run(_run())
+
+
+def test_round3_error_preserving_reconcile_multifill_unverified_reject_deferred_rollover_and_intraday_stop_rearm(tmp_path):
+    from v4.nq.strategies.base import EngineSignal
+    from v4.position_store import JsonPositionStore
+
+    class _ErrClient(_FakeRestClient):
+        def __init__(self):
+            super().__init__()
+            self.fail_unpaid = False
+            self.fail_daily_orders = False
+            self.fail_cancel = False
+            self.fill_rows = []
+            self.daily_order_rows = []
+            self.order_seq = 91000
+
+        def _send_request(self, method: str, url: str, headers=None, params=None, json=None, timeout=10):
+            tr_id = (headers or {}).get("tr_id", "")
+            self.calls.append((method, tr_id, url, params, json))
+            if tr_id == TR_UNPAID and self.fail_unpaid:
+                return _FakeResponse({"rt_cd": "1", "msg1": "TRANSIENT_UNPAID_ERR"})
+            if tr_id == "OTFM3122R" and self.fail_daily_orders:
+                return _FakeResponse({"rt_cd": "1", "msg1": "TRANSIENT_ORD_ERR"})
+            if tr_id == TR_CANCEL and self.fail_cancel:
+                return _FakeResponse({"rt_cd": "1", "msg1": "CANCEL_FAIL"})
+            if tr_id == TR_ORDER:
+                self.order_seq += 1
+                return _FakeResponse({"rt_cd": "0", "output": {"ODNO": str(self.order_seq)}})
+            if tr_id == TR_CANCEL:
+                return _FakeResponse({"rt_cd": "0", "msg1": "OK"})
+            if tr_id == TR_UNPAID:
+                return _FakeResponse({"rt_cd": "0", "output": []})
+            if tr_id == "OTFM3122R":
+                return _FakeResponse({"rt_cd": "0", "output": self.daily_order_rows})
+            if tr_id == "OTFM3116R":
+                return _FakeResponse({"rt_cd": "0", "output": self.fill_rows})
+            return _FakeResponse({"rt_cd": "0", "output": []})
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+        # 1. Multi-tranche partial fill aggregation on OTFM3116R
+        c = _ErrClient()
+        c.fill_rows = [
+            {"ODNO": "91001", "FM_CCLD_PRIC": "21000.00", "FM_CCLD_QTY": "4"},
+            {"ODNO": "91001", "FM_CCLD_PRIC": "21001.00", "FM_CCLD_QTY": "8"},
+        ]
+        brk = KisFuturesLiveBrokerAdapter(client=c, dry_run=False, initial_capital=50_000.0)
+
+        class _FastClock(type(brk.clock)):
+            async def sleep(self, seconds: float) -> None:
+                return None
+
+        brk.clock = _FastClock()
+        ev_agg = await brk.submit_order(OrderRequest(
+            symbol="MNQZ26", side=OrderSide.BUY, order_type=OrderType.MARKET,
+            quantity=12, price=21000.0, asset_class="US_FUTURE",
+        ))
+        assert ev_agg.status == OrderStatus.FILLED
+        assert ev_agg.filled_quantity == 12
+        # VWAP = (4*21000 + 8*21001) / 12 = 21000.6666...
+        assert abs(ev_agg.filled_price - (21000.0 * 4 + 21001.0 * 8) / 12.0) < 1e-6
+
+        # 2. If BOTH OTFM3116R and OTFM3122R fail/empty on MARKET -> REJECTED FILL_UNVERIFIED (never phantom fill!)
+        c.fail_daily_orders = True
+        ev_unv = await brk.submit_order(OrderRequest(
+            symbol="MNQZ26", side=OrderSide.BUY, order_type=OrderType.MARKET,
+            quantity=2, price=21000.0, asset_class="US_FUTURE",
+        ))
+        assert ev_unv.status == OrderStatus.REJECTED
+        assert "FILL_UNVERIFIED" in ev_unv.message
+
+        # 3. OTFM3120R failure during reconcile_remote_positions MUST NOT wipe ledger, and fails closed if empty
+        store = JsonPositionStore(tmp_path / "preserve_ledger.json")
+        brk_dry_seed = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        seed_runner = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk_dry_seed, config=NqQuadConfig.from_profile("dual_core"), position_store=store)
+        sig_on = EngineSignal("E4_ON", 1, 20.0, 40.0, 1100, "08:25", True, None, 1.0, 1250.0, 4)
+        seed_runner.strategy.evaluate_bar = lambda *a, **kw: sig_on
+        await seed_runner.process_bar(MinuteBar("NQ", datetime(2026, 12, 9, 15, 55, tzinfo=et), 21000.0, 21001.0, 20999.0, 21000.0, 500))
+        assert store.load()
+
+        c.fail_unpaid = True
+        brk_rec = KisFuturesLiveBrokerAdapter(client=c, dry_run=False, initial_capital=50_000.0)
+        rec_runner = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk_rec, config=NqQuadConfig.from_profile("dual_core"), position_store=store)
+        rec_runner.reconcile_startup_state()
+        assert rec_runner._active_trade is not None
+        assert store.load()  # Ledger MUST remain intact!
+
+        # 4. OTFM3122R failure during _ensure_protective_stops_armed does NOT clear pending or duplicate STOPs;
+        #    OTFM3122R failure during stop-cancel guard keeps _active_trade intact (does not assume stop disappeared!)
+        c.fail_daily_orders = True
+        c.fail_cancel = True
+        brk_rec._pending_orders["existing_stop"] = OrderRequest("MNQZ26", OrderSide.SELL, OrderType.STOP, 4)  # dummy entry to confirm not cleared
+        await rec_runner._ensure_protective_stops_armed(datetime(2026, 12, 9, 18, 0, tzinfo=et))
+        assert "existing_stop" in brk_rec._pending_orders
+        await rec_runner._close_active_trade("ON_PREMACRO_EXIT", 21010.0, datetime(2026, 12, 10, 8, 25, tzinfo=et))
+        assert rec_runner._active_trade is not None  # Did NOT bypass cancel guard on OTFM3122R failure!
+
+        # 5. Deferred Thursday rollover after E4_ON closes at 08:25 ET on roll_date (Dec 10, 2026)
+        roll_feed = IbkrFuturesFeed(symbol_root="NQ")
+        roll_feed._ib = SimpleNamespace(qualifyContractsAsync=lambda con: asyncio.sleep(0))
+        roll_feed._build_contract = lambda ym: SimpleNamespace(lastTradeDateOrContractMonth=ym, localSymbol="NQH7")
+        roll_feed._contract = SimpleNamespace(lastTradeDateOrContractMonth="202612", localSymbol="NQZ6")
+        brk_roll = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        runner_roll = NqLiveTradingRunner(feed=roll_feed, broker=brk_roll, config=NqQuadConfig.from_profile("dual_core"))
+        runner_roll.nq_symbol, runner_roll.mnq_symbol = "NQZ26", "MNQZ26"
+        runner_roll._cur_cme_date = "2026-12-09"
+        runner_roll.strategy.evaluate_bar = lambda *a, **kw: sig_on
+        await runner_roll.process_bar(MinuteBar("NQ", datetime(2026, 12, 9, 15, 55, tzinfo=et), 21000.0, 21001.0, 20999.0, 21000.0, 500))
+        # Dec 9 18:00 ET rolls cme_date to 2026-12-10 (Thu roll_date) while E4_ON is still open -> skips rollover
+        await runner_roll.process_bar(MinuteBar("NQ", datetime(2026, 12, 9, 18, 0, tzinfo=et), 21005.0, 21006.0, 21004.0, 21005.0, 300))
+        assert runner_roll.nq_symbol == "NQZ26"
+        runner_roll.strategy.evaluate_bar = lambda *a, **kw: None
+        # Dec 10 08:25 ET E4_ON closes; next bar 08:26 ET MUST immediately execute deferred rollover to NQH27/MNQH27!
+        await runner_roll.process_bar(MinuteBar("NQ", datetime(2026, 12, 10, 8, 25, tzinfo=et), 21010.0, 21011.0, 21009.0, 21010.0, 400))
+        assert runner_roll._active_trade is None
+        await runner_roll.process_bar(MinuteBar("NQ", datetime(2026, 12, 10, 8, 26, tzinfo=et), 21010.0, 21011.0, 21009.0, 21010.0, 400))
+        assert runner_roll.nq_symbol == "NQH27" and runner_roll.mnq_symbol == "MNQH27"
+        assert roll_feed._rollover_requested is True
+
+        # 6. Intraday protective STOP failure re-arms on next bar
+        runner_roll._active_trade = None
+        brk_rearm = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        fail_first_stop = {"done": False}
+        orig_sub = brk_rearm.submit_order
+
+        async def _fail_once_stop(req: OrderRequest):
+            if req.order_type == OrderType.STOP and not fail_first_stop["done"]:
+                fail_first_stop["done"] = True
+                from v4.adapters._broker_common import make_reject_event
+                return make_reject_event(req, datetime.now(et), "TEMP_STOP_FAIL")
+            return await orig_sub(req)
+
+        brk_rearm.submit_order = _fail_once_stop
+        runner_rearm = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk_rearm, config=NqQuadConfig.from_profile("dual_core"))
+        sig_id = EngineSignal("E1_ORB", 1, 10.0, 20.0, 120, "14:50", False, 50, 0.55, 1100.0, 4)
+        runner_rearm.strategy.evaluate_bar = lambda *a, **kw: sig_id
+        await runner_rearm.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 9, 45, tzinfo=et), 21000.0, 21002.0, 20999.0, 21001.0, 800))
+        assert runner_rearm._active_trade is not None
+        assert not runner_rearm._active_trade.stop_order_ids  # Failed at entry
+        runner_rearm.strategy.evaluate_bar = lambda *a, **kw: None
+        await runner_rearm.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 9, 46, tzinfo=et), 21001.0, 21002.0, 21000.0, 21001.5, 500))
+        assert runner_rearm.mnq_symbol in runner_rearm._active_trade.stop_order_ids  # Re-armed intraday!
 
     asyncio.run(_run())

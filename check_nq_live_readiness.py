@@ -13,7 +13,7 @@ from rich.table import Table
 
 from audit.nq_verifier import NqContractAuditor
 from config.settings import settings
-from v4.adapters.ibkr import resolve_cme_front_month
+from v4.adapters.ibkr import resolve_cme_front_month, resolve_kis_cme_symbol
 from v4.adapters.kis_futures import KisFuturesLiveBrokerAdapter
 
 
@@ -37,7 +37,9 @@ def run_nq_preflight_checks(skip_tws: bool = False, skip_kis: bool = False) -> b
     # 2. Front-Month CME Resolution
     nq_sym, yyyymm = resolve_cme_front_month("NQ")
     mnq_sym, _ = resolve_cme_front_month("MNQ")
-    tbl.add_row("CME Front-Month Resolver", "[green]PASS[/green]", f"{nq_sym} / {mnq_sym} (contractMonth={yyyymm})")
+    kis_nq, _ = resolve_kis_cme_symbol("NQ")
+    kis_mnq, _ = resolve_kis_cme_symbol("MNQ")
+    tbl.add_row("CME Front-Month Resolver", "[green]PASS[/green]", f"IBKR={nq_sym}/{mnq_sym} | KIS={kis_nq}/{kis_mnq} ({yyyymm})")
 
     # 3. KIS Overseas Futures Credentials & Margin Inquiry
     cfg = settings.switch_env("real")

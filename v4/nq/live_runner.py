@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from core import telemetry
-from v4.adapters.ibkr import IbkrFuturesFeed, resolve_cme_front_month
+from v4.adapters.ibkr import IbkrFuturesFeed, resolve_cme_front_month, resolve_kis_cme_symbol
 from v4.adapters.kis_futures import KisFuturesLiveBrokerAdapter
 from v4.audit_sink import JsonlAuditSink, NullAuditSink
 from v4.interfaces import IAuditSink, IPositionStore
@@ -120,8 +120,8 @@ class NqLiveTradingRunner:
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
         self.position_store = position_store
 
-        self.nq_symbol, _ = resolve_cme_front_month("NQ")
-        self.mnq_symbol, _ = resolve_cme_front_month("MNQ")
+        self.nq_symbol, _ = resolve_kis_cme_symbol("NQ")
+        self.mnq_symbol, _ = resolve_kis_cme_symbol("MNQ")
         self._cur_cme_date: Optional[str] = None
         self._daily_counts: Dict[str, int] = {}
         self._daily_pnl: float = 0.0
@@ -163,6 +163,30 @@ class NqLiveTradingRunner:
             logger.warning("NQ Warmup returned 0 bars; indicators not yet initialized.")
         return last_snap
 
+    def _check_and_apply_rollover(self, cme_date: str, et_dt: datetime) -> bool:
+        if self._active_trade is not None:
+            return False
+        cme_d = datetime.strptime(cme_date, "%Y-%m-%d").date()
+        new_nq, _ = resolve_kis_cme_symbol("NQ", as_of=cme_d)
+        new_mnq, _ = resolve_kis_cme_symbol("MNQ", as_of=cme_d)
+        if new_nq != self.nq_symbol or new_mnq != self.mnq_symbol:
+            logger.info(
+                "CME Front-Month Rollover: %s/%s -> %s/%s",
+                self.nq_symbol, self.mnq_symbol, new_nq, new_mnq,
+            )
+            self.audit_sink.emit(
+                "NQ_CONTRACT_ROLLOVER",
+                et_dt,
+                prev_nq=self.nq_symbol,
+                prev_mnq=self.mnq_symbol,
+                new_nq=new_nq,
+                new_mnq=new_mnq,
+            )
+            self.nq_symbol = new_nq
+            self.mnq_symbol = new_mnq
+            return True
+        return False
+
     def _reset_session_if_needed(self, cme_date: str, event_dt: Optional[datetime] = None) -> tuple[bool, bool]:
         session_rolled = False
         contract_rolled = False
@@ -176,25 +200,7 @@ class NqLiveTradingRunner:
             self.risk_guard.on_day_open(cme_d)
             ts = event_dt or datetime.now(_ET)
             et_dt, kst_dt = _to_et_kst(ts)
-            if self._active_trade is None:
-                new_nq, _ = resolve_cme_front_month("NQ", as_of=cme_d)
-                new_mnq, _ = resolve_cme_front_month("MNQ", as_of=cme_d)
-                if new_nq != self.nq_symbol or new_mnq != self.mnq_symbol:
-                    logger.info(
-                        "CME Front-Month Rollover: %s/%s -> %s/%s",
-                        self.nq_symbol, self.mnq_symbol, new_nq, new_mnq,
-                    )
-                    self.audit_sink.emit(
-                        "NQ_CONTRACT_ROLLOVER",
-                        et_dt,
-                        prev_nq=self.nq_symbol,
-                        prev_mnq=self.mnq_symbol,
-                        new_nq=new_nq,
-                        new_mnq=new_mnq,
-                    )
-                    self.nq_symbol = new_nq
-                    self.mnq_symbol = new_mnq
-                    contract_rolled = True
+            contract_rolled = self._check_and_apply_rollover(cme_date, et_dt)
             logger.info(
                 "NQ Session rollover: %s -> %s | daily_pnl reset to $0.00 | ET=%s | KST=%s",
                 prev_date or "INIT",
@@ -318,8 +324,12 @@ class NqLiveTradingRunner:
         self._load_daily_state()
         positions = self.broker.reconcile_remote_positions(self.position_store)
         if not positions:
-            self._active_trade = None
-            self._external_position_block = False
+            if not self.broker.dry_run and not getattr(self.broker, "_last_reconcile_ok", True):
+                self._external_position_block = True
+                logger.critical("OTFM3120R failed and no cached ledger exists — blocking new entries fail-closed!")
+            else:
+                self._active_trade = None
+                self._external_position_block = False
             return
 
         nq_positions = {s: p for s, p in positions.items() if isinstance(p.metadata.get("nq_trade"), dict)}
@@ -537,11 +547,14 @@ class NqLiveTradingRunner:
             )
 
     async def _ensure_protective_stops_armed(self, dt: datetime) -> None:
-        """Re-arms expired DAY protective STOPs (e.g. after 17:00 ET settlement for overnight E4_ON)."""
+        """Re-arms missing/expired protective STOPs (startup, 18:00 ET reopen, or intraday retry)."""
         tr = self._active_trade
         if tr is None:
             return
         await self.broker.sync_open_orders()
+        if not self.broker.dry_run and not getattr(self.broker, "_last_sync_orders_ok", True):
+            logger.warning("Skipping protective STOP check because OTFM3122R failed (preventing duplicate STOPs)")
+            return
         pending_ids = {ev.order_id for ev in self.broker.get_pending_orders()}
         missing: set[str] = set()
         for sym, qty in ((tr.nq_symbol, tr.nq_qty), (tr.mnq_symbol, tr.mnq_qty)):
@@ -587,9 +600,12 @@ class NqLiveTradingRunner:
                     if self.broker.dry_run:
                         still_open = any(ev.order_id == oid for ev in self.broker.get_pending_orders())
                     else:
-                        open_rows = self.broker.inquire_daily_orders(open_only=True)
-                        open_ids = {str(r.get("odno") or r.get("ODNO") or "").strip() for r in open_rows}
-                        still_open = oid in open_ids
+                        ok_ord, open_rows = self.broker.inquire_daily_orders_checked(open_only=True)
+                        if ok_ord:
+                            open_ids = {str(r.get("odno") or r.get("ODNO") or "").strip() for r in open_rows}
+                            still_open = oid in open_ids
+                        else:
+                            still_open = True
                 except Exception:
                     still_open = True
                 if not still_open:
@@ -781,12 +797,14 @@ class NqLiveTradingRunner:
         self.broker.on_bar(bar)
         snap = self.tracker.update(bar.dt, bar.open, bar.high, bar.low, bar.close, float(bar.volume))
         session_rolled, contract_rolled = self._reset_session_if_needed(snap.cme_date, bar.dt)
+        et_dt, kst_dt = _to_et_kst(bar.dt)
+        if not contract_rolled:
+            contract_rolled = self._check_and_apply_rollover(snap.cme_date, et_dt)
         if contract_rolled:
             cme_d = datetime.strptime(snap.cme_date, "%Y-%m-%d").date()
             await self.feed.refresh_contract_if_rolled(as_of=cme_d)
         if session_rolled and self._active_trade is not None and self._active_trade.signal.allow_overnight:
             await self._ensure_protective_stops_armed(bar.dt)
-        et_dt, kst_dt = _to_et_kst(bar.dt)
 
         self.audit_sink.emit(
             "NQ_BAR",
@@ -849,6 +867,8 @@ class NqLiveTradingRunner:
             if tr.bars_held >= sig.max_hold:
                 await self._close_active_trade("TIME_CUT", bar.close, bar.dt)
                 return
+            if any(qty > 0 and not tr.stop_order_ids.get(sym) for sym, qty in ((tr.nq_symbol, tr.nq_qty), (tr.mnq_symbol, tr.mnq_qty))):
+                await self._ensure_protective_stops_armed(bar.dt)
             if tr.bars_held % 5 == 0:
                 self._sync_position_store()
             return

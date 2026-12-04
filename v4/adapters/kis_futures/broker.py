@@ -94,6 +94,8 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         self._order_seq: int = 1
         self._trade_seq: int = 1
         self._killed: bool = False
+        self._last_reconcile_ok: bool = True
+        self._last_sync_orders_ok: bool = True
 
     def on_execution_event(self, cb: ExecutionCallback) -> None:
         self._callbacks.append(cb)
@@ -214,8 +216,8 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             logger.warning("OTFM3120R unpaid positions inquiry failed; returning empty list")
         return out
 
-    def inquire_daily_orders(self, open_only: bool = True) -> List[Dict[str, Any]]:
-        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3122R`) to bridge midnight rollovers."""
+    def inquire_daily_orders_checked(self, open_only: bool = True) -> Tuple[bool, List[Dict[str, Any]]]:
+        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3122R`) with error flag."""
         now_kst = datetime.now(_KST)
         start_s = (now_kst - timedelta(days=1)).strftime("%Y%m%d")
         end_s = now_kst.strftime("%Y%m%d")
@@ -232,8 +234,17 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             "CTX_AREA_NK200": "",
         }
         data = self._rest_get(PATH_DAILY_ORDER, TR_DAILY_ORDERS, params)
+        if str(data.get("rt_cd", "")) != "0":
+            return False, []
         out = data.get("output") or data.get("output1") or []
-        return out if isinstance(out, list) else []
+        return True, (out if isinstance(out, list) else [])
+
+    def inquire_daily_orders(self, open_only: bool = True) -> List[Dict[str, Any]]:
+        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3122R`) to bridge midnight rollovers."""
+        ok, out = self.inquire_daily_orders_checked(open_only=open_only)
+        if not ok:
+            logger.warning("OTFM3122R daily orders inquiry failed; returning empty list")
+        return out
 
     def inquire_daily_fills(self) -> List[Dict[str, Any]]:
         now_kst = datetime.now(_KST)
@@ -255,11 +266,15 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return out if isinstance(out, list) else []
 
     def _lookup_actual_fill(self, odno: str) -> Optional[Tuple[float, int]]:
+        if not odno:
+            return None
         try:
             rows = self.inquire_daily_fills()
         except Exception as exc:
             logger.warning("OTFM3116R fill lookup failed for ODNO=%s: %s", odno, exc)
             return None
+        total_qty = 0
+        weighted_px = 0.0
         for r in rows:
             r_odno = str(r.get("odno") or r.get("ODNO") or r.get("ord_no") or "").strip()
             if r_odno == odno:
@@ -283,7 +298,10 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 px = float(px_raw or 0.0)
                 qty = int(float(qty_raw or 0))
                 if px > 0.0 and qty > 0:
-                    return px, qty
+                    total_qty += qty
+                    weighted_px += px * qty
+        if total_qty > 0:
+            return (weighted_px / total_qty), total_qty
         return None
 
     async def _lookup_actual_fill_async(self, odno: str, attempts: int = 3, delay_sec: float = 0.15) -> Optional[Tuple[float, int]]:
@@ -295,13 +313,15 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             if i + 1 < attempts and delay_sec > 0:
                 await self.clock.sleep(delay_sec)
         try:
-            for r in self.inquire_daily_orders(open_only=False):
-                r_odno = str(r.get("odno") or r.get("ODNO") or "").strip()
-                if r_odno == odno:
-                    ccld_q = int(float(r.get("tot_ccld_qty") or r.get("fm_ccld_qty") or r.get("CCLD_QTY") or 0))
-                    rem_q = int(float(r.get("nccs_qty") or r.get("NCCS_QTY") or 0))
-                    if ccld_q == 0 and rem_q == 0:
-                        return 0.0, 0
+            ok_ord, ord_rows = self.inquire_daily_orders_checked(open_only=False)
+            if ok_ord:
+                for r in ord_rows:
+                    r_odno = str(r.get("odno") or r.get("ODNO") or "").strip()
+                    if r_odno == odno:
+                        ccld_q = int(float(r.get("tot_ccld_qty") or r.get("fm_ccld_qty") or r.get("CCLD_QTY") or 0))
+                        rem_q = int(float(r.get("nccs_qty") or r.get("NCCS_QTY") or 0))
+                        if ccld_q == 0 and rem_q == 0:
+                            return 0.0, 0
         except Exception as exc:
             logger.warning("OTFM3122R IOC verification failed for ODNO=%s: %s", odno, exc)
         return None
@@ -309,6 +329,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
     def reconcile_remote_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
         """Synchronizes in-memory positions with remote KIS OTFM3120R (real) or ledger store (dry-run)."""
         if self.dry_run:
+            self._last_reconcile_ok = True
             if position_store is None:
                 return dict(self._positions)
             loaded = position_store.load()
@@ -317,7 +338,16 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 self._positions = by_sym
                 return dict(self._positions)
 
-        rows = self.inquire_unpaid_positions()
+        ok, rows = self.inquire_unpaid_positions_checked()
+        self._last_reconcile_ok = ok
+        if not ok:
+            logger.critical("OTFM3120R failed during startup/position reconciliation; preserving existing ledger untouched!")
+            if position_store is not None and not self._positions:
+                loaded = position_store.load()
+                by_sym = {p.symbol: p for p in loaded.values() if p.quantity > 0}
+                with self._lock:
+                    self._positions = by_sym
+            return dict(self._positions)
         remote: Dict[str, Position] = {}
         for row in rows:
             sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
@@ -470,12 +500,11 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                     ev = make_reject_event(req, dt, f"IOC_UNFILLED:{odno}", order_id=odno)
                     emit_order_event(self._callbacks, ev, logger)
                     return ev
-            else:
-                ref_px = float(req.price or self._latest_prices.get(req.symbol, 0.0))
-                fill_px = round_cme_tick(ref_px, side=req.side.value)
-                fill_qty = req.quantity
-                logger.warning("OTFM3116R fill unavailable after polling for MARKET ODNO=%s; falling back to est px=%.2f", odno, fill_px)
-            return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=fill_qty)
+                return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=fill_qty)
+            logger.critical("OTFM3116R/OTFM3122R could not verify fill for MARKET ODNO=%s; rejecting instead of fabricating fill!", odno)
+            ev = make_reject_event(req, dt, f"FILL_UNVERIFIED:{odno}", order_id=odno)
+            emit_order_event(self._callbacks, ev, logger)
+            return ev
 
         ev = OrderEvent(
             order_id=odno, symbol=req.symbol, side=req.side, status=OrderStatus.PENDING,
@@ -515,8 +544,13 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
 
     async def sync_open_orders(self) -> List[OrderEvent]:
         if self.dry_run:
+            self._last_sync_orders_ok = True
             return list(self._pending_orders.values())
-        rows = self.inquire_daily_orders(open_only=True)
+        ok, rows = self.inquire_daily_orders_checked(open_only=True)
+        self._last_sync_orders_ok = ok
+        if not ok:
+            logger.warning("OTFM3122R failed during sync_open_orders; preserving existing pending order cache")
+            return list(self._pending_orders.values())
         events: List[OrderEvent] = []
         with self._lock:
             self._pending_orders.clear()

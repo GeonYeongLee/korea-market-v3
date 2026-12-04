@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, AsyncIterator, Callable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -33,11 +34,12 @@ def third_friday_of_month(year: int, month: int) -> date:
     return first_friday + timedelta(days=14)
 
 
-def resolve_cme_front_month(symbol_root: str = "MNQ", as_of: Optional[date] = None) -> Tuple[str, str]:
+def resolve_cme_front_month(symbol_root: str = "MNQ", as_of: Optional[date] = None, year_digits: int = 1) -> Tuple[str, str]:
     """
     Resolves active CME front-month contract `(local_symbol, YYYYMM)` for `NQ` or `MNQ`.
     Rolls 8 calendar days before the 3rd Friday of March/June/September/December.
     Uses active CME trade date (rolls at 18:00 ET) when `as_of` is omitted.
+    `year_digits=1` -> `NQZ6` (CME/IBKR localSymbol), `year_digits=2` -> `NQZ26` (KIS format).
     """
     if as_of is not None:
         ref = as_of
@@ -51,8 +53,17 @@ def resolve_cme_front_month(symbol_root: str = "MNQ", as_of: Optional[date] = No
             roll_date = expiry - timedelta(days=8)
             if ref < roll_date:
                 code = _QUARTERLY_CODES[m]
-                return f"{symbol_root}{code}{str(y)[-1]}", f"{y}{m:02d}"
-    return f"{symbol_root}H{str(year + 1)[-1]}", f"{year + 1}03"
+                yr_s = f"{y % 100:02d}" if year_digits == 2 else str(y)[-1]
+                return f"{symbol_root}{code}{yr_s}", f"{y}{m:02d}"
+    yr_s = f"{(year + 1) % 100:02d}" if year_digits == 2 else str(year + 1)[-1]
+    return f"{symbol_root}H{yr_s}", f"{year + 1}03"
+
+
+def resolve_kis_cme_symbol(symbol_root: str = "MNQ", as_of: Optional[date] = None) -> Tuple[str, str]:
+    """Resolves KIS Overseas Futures `OVRS_FUTR_FX_PDNO` symbol (2-digit year e.g. `NQZ26`, env override supported)."""
+    sym, ym = resolve_cme_front_month(symbol_root, as_of=as_of, year_digits=2)
+    env_override = os.getenv(f"KIS_FUTURES_{symbol_root.upper()}_SYMBOL", "").strip()
+    return (env_override or sym), ym
 
 
 def compute_reconnect_delay(attempt: int, base_sec: float = 2.0, cap_sec: float = 60.0) -> float:
@@ -298,6 +309,7 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                 stream_bars.updateEvent += self._on_ib_bar_update
                 attempt = 0
                 last_hb_ts = asyncio.get_running_loop().time()
+                self._last_bar_wall_ts = last_hb_ts
                 while self._running:
                     if self._rollover_requested:
                         self._rollover_requested = False
@@ -316,7 +328,9 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                         now_wall = loop.time()
                         if (now_wall - last_hb_ts) >= 15.0:
                             last_hb_ts = now_wall
-                            self.check_heartbeat(now_wall, datetime.now(_ET))
+                            hb_ok = self.check_heartbeat(now_wall, datetime.now(_ET))
+                            if not hb_ok:
+                                raise ConnectionError("IBKR RTH bar stall detected by watchdog; restarting stream")
                             if not self._ib.isConnected():
                                 raise ConnectionError("IBKR TWS socket disconnected")
             except asyncio.CancelledError:

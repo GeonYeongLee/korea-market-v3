@@ -85,6 +85,25 @@ def test_causal_features_masking_and_streaming_parity():
         assert int((vl != sl).sum()) == 0, f"Long parity mismatch in {eng.name}"
         assert int((vs != ss).sum()) == 0, f"Short parity mismatch in {eng.name}"
 
+    # Verify exact parity across a <100-bar holiday stub session injected between full sessions
+    df_stub = df.copy()
+    cme_d = pd.to_datetime(
+        np.where(df_stub["time_et"].dt.hour >= 18, (df_stub["time_et"] + pd.Timedelta(days=1)).dt.date, df_stub["time_et"].dt.date)
+    ).strftime("%Y-%m-%d")
+    target_dates = sorted(np.unique(cme_d))
+    stub_day = target_dates[15]
+    in_stub = cme_d == stub_day
+    df_stub = df_stub.loc[~(in_stub & (np.cumsum(in_stub) > 25))].copy()
+    feat_stub = compute_causal_features(df_stub)
+    tr_stub = CausalFeatureTracker()
+    snaps_stub = [
+        tr_stub.update(ts, o, h, l, c, v)
+        for ts, o, h, l, c, v in zip(df_stub.index, df_stub["open"], df_stub["high"], df_stub["low"], df_stub["close"], df_stub["volume"])
+    ]
+    vec_atr5 = feat_stub["atr_5d"].values
+    str_atr5 = np.array([s.atr_5d for s in snaps_stub], dtype=np.float64)
+    assert np.allclose(np.nan_to_num(vec_atr5, nan=-1.0), np.nan_to_num(str_atr5, nan=-1.0))
+
 
 def test_futures_broker_bidirectional_short_and_margin():
     async def _run():

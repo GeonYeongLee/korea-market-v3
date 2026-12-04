@@ -92,7 +92,8 @@ def compute_causal_features(df: pd.DataFrame) -> pd.DataFrame:
         "o": opens, "h": highs, "l": lows, "c": closes, "v": vols, "t": time_str_s,
     })
 
-    # 1. Causal Daily CME Session Features (exclude <100-bar holiday stubs, shift(1) strictly)
+    # 1. Causal Daily CME Session Features (exclude <100-bar holiday stubs, ffill across stubs BEFORE shift(1)
+    # so a partial/holiday session D deterministically inherits D-1 and matches CausalFeatureTracker 1:1)
     sess = tmp.groupby("cme_date", sort=True).agg(
         o=("o", "first"), h=("h", "max"), l=("l", "min"), c=("c", "last"), bars=("c", "count")
     )
@@ -107,15 +108,20 @@ def compute_causal_features(df: pd.DataFrame) -> pd.DataFrame:
             np.maximum((sess_full["h"] - sess_full["prev_c"]).abs(), (sess_full["l"] - sess_full["prev_c"]).abs()),
         ),
     )
-    sess_full["tr_1d"] = sess_full["tr"].shift(1)
-    sess_full["atr_5d"] = sess_full["tr"].rolling(5, min_periods=3).mean().shift(1)
-    sess_full["atr_14d"] = sess_full["tr"].rolling(14, min_periods=5).mean().shift(1)
-    sess_full["sma20_d"] = sess_full["c"].rolling(20, min_periods=10).mean().shift(1)
+    sess_full["post_tr_1d"] = sess_full["tr"]
+    sess_full["post_atr_5d"] = sess_full["tr"].rolling(5, min_periods=3).mean()
+    sess_full["post_atr_14d"] = sess_full["tr"].rolling(14, min_periods=5).mean()
+    sess_full["post_sma20_d"] = sess_full["c"].rolling(20, min_periods=10).mean()
 
-    # Reindex onto all cme_dates using causal forward-fill from completed full sessions
+    # Reindex post-session indicators onto all cme_dates, forward-fill across <100-bar stubs, THEN shift(1)
     all_cme_dates = pd.DataFrame(index=sess.index)
-    for col in ("tr_1d", "atr_5d", "atr_14d", "sma20_d"):
-        joined = sess_full[col].reindex(all_cme_dates.index).ffill()
+    for col, post_col in (
+        ("tr_1d", "post_tr_1d"),
+        ("atr_5d", "post_atr_5d"),
+        ("atr_14d", "post_atr_14d"),
+        ("sma20_d", "post_sma20_d"),
+    ):
+        joined = sess_full[post_col].reindex(all_cme_dates.index).ffill().shift(1)
         m = joined.to_dict()
         out[col] = np.array([m.get(d, np.nan) for d in cme_date_s], dtype=np.float64)
 

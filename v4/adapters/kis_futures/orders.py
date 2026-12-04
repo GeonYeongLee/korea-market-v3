@@ -55,20 +55,21 @@ def build_order_payload(
     """Constructs official KIS `OTFM3001U` JSON body for CME futures."""
     sll_buy_dvsn = "02" if req.side == OrderSide.BUY else "01"
     pric_dvsn = _PRICE_DVSN_MAP.get(req.order_type, "2")
-    lim_px = format_cme_price(req.price, side=req.side.value) if req.order_type in (OrderType.LIMIT, OrderType.STOP_LIMIT) else "0"
-    stop_px = format_cme_price(req.stop_price or req.price, side=req.side.value) if req.order_type in (OrderType.STOP, OrderType.STOP_LIMIT) else "0"
+    lim_px = format_cme_price(req.price, side=req.side.value) if req.order_type in (OrderType.LIMIT, OrderType.STOP_LIMIT) else ""
+    stop_px = format_cme_price(req.stop_price or req.price, side=req.side.value) if req.order_type in (OrderType.STOP, OrderType.STOP_LIMIT) else ""
     return {
         "CANO": cano,
         "ACNT_PRDT_CD": acnt_prdt_cd,
         "OVRS_FUTR_FX_PDNO": req.symbol,
         "SLL_BUY_DVSN_CD": sll_buy_dvsn,
-        "FM_LMT_PRIC": lim_px,
+        "PRIC_DVSN_CD": pric_dvsn,
+        "FM_LIMIT_ORD_PRIC": lim_px,
         "FM_STOP_ORD_PRIC": stop_px,
         "FM_ORD_QTY": str(int(req.quantity)),
-        "PRIC_DVSN_CD": pric_dvsn,
-        "CCLD_CNDT_CD": "2" if req.order_type == OrderType.MARKET else "1",  # 1:FAS/DAY, 2:FAK/IOC
+        "CCLD_CNDT_CD": "2" if req.order_type == OrderType.MARKET else "6",  # 2:FAK(시장가), 6:일반(DAY)
+        "CPLX_ORD_DVSN_CD": "0",
         "ECIS_RSVN_ORD_YN": "N",
-        "FM_HDGE_YN": "N",
+        "FM_HDGE_ORD_SCRN_YN": "N",
     }
 
 
@@ -92,7 +93,7 @@ def build_cancel_payload(
         "ORGN_ODNO": orgn_odno,
         "OVRS_FUTR_FX_PDNO": symbol,
         "FM_ORD_QTY": str(int(qty)),
-        "FM_LMT_PRIC": "0" if is_cancel else format_cme_price(new_limit_price, side=side),
-        "FM_STOP_ORD_PRIC": "0",
+        "FM_LIMIT_ORD_PRIC": "" if is_cancel else format_cme_price(new_limit_price, side=side),
+        "FM_STOP_ORD_PRIC": "",
         "RVSE_CNCL_DVSN_CD": "02" if is_cancel else "01",
     }
