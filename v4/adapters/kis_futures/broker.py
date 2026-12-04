@@ -684,21 +684,26 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         # 3. Flatten all local positions
         locally_flattened: set[str] = set()
         for sym, pos in list(self._positions.items()):
-            if pos.quantity <= 0:
+            orig_qty = int(pos.quantity)
+            if orig_qty <= 0:
                 continue
             close_side = OrderSide.SELL if pos.direction > 0 else OrderSide.BUY
             req = OrderRequest(
                 symbol=sym, side=close_side, order_type=OrderType.MARKET,
-                quantity=pos.quantity, price=pos.current_price or pos.avg_price,
+                quantity=orig_qty, price=pos.current_price or pos.avg_price,
                 tag=reason, created_at=self.clock.now(),
                 strategy_id=pos.strategy_id, asset_class="US_FUTURE",
                 is_entry=False, reduce_only=True,
             )
-            await self.submit_order(req)
-            locally_flattened.add(sym)
-            flattened.append(f"{sym}:{close_side.value}:{pos.quantity}")
+            ev = await self.submit_order(req)
+            if ev.status == OrderStatus.FILLED and ev.filled_quantity > 0:
+                flattened.append(f"{sym}:{close_side.value}:{ev.filled_quantity}")
+                if ev.filled_quantity >= orig_qty:
+                    locally_flattened.add(sym)
+            else:
+                logger.critical("Kill switch failed local flatten %s x%d: %s", sym, orig_qty, ev.message)
 
-        # 4. Flatten any untracked remote positions (excluding symbols just flattened in Step 3)
+        # 4. Flatten any untracked or still-open remote positions (excluding fully flattened symbols from Step 3)
         if not self.dry_run:
             _, unpaid_rows = self.inquire_unpaid_positions_checked()
             for row in unpaid_rows:
@@ -720,7 +725,10 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                     quantity=qty, price=ref_px, tag=reason, created_at=self.clock.now(),
                     asset_class="US_FUTURE", is_entry=False, reduce_only=True,
                 )
-                await self.submit_order(req)
-                flattened.append(f"REMOTE:{sym}:{close_side.value}:{qty}")
+                ev_rem = await self.submit_order(req)
+                if ev_rem.status == OrderStatus.FILLED and ev_rem.filled_quantity > 0:
+                    flattened.append(f"REMOTE:{sym}:{close_side.value}:{ev_rem.filled_quantity}")
+                else:
+                    logger.critical("Kill switch failed remote flatten %s x%d: %s", sym, qty, ev_rem.message)
 
         return {"reason": reason, "cancelled_orders": cancelled_ids, "flattened_positions": flattened}
