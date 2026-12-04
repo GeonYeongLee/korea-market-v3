@@ -563,10 +563,24 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                     post_unpaid_qty = sum(int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0)) for r in sym_rows)
                     delta = (post_unpaid_qty - pre_unpaid_qty) if req.is_entry else (pre_unpaid_qty - post_unpaid_qty)
                     if delta > 0:
-                        est_px = float(
-                            (sym_rows[-1].get("pchs_avg_pric") or sym_rows[-1].get("avg_pric") or sym_rows[-1].get("now_pric"))
-                            if sym_rows else 0.0
-                        ) or float(req.price or self._latest_prices.get(req.symbol, 0.0))
+                        raw_est = None
+                        if sym_rows:
+                            last_r = sym_rows[-1]
+                            price_keys = (
+                                ("pchs_avg_pric", "PCHS_AVG_PRIC", "avg_pric", "AVG_PRIC", "now_pric", "NOW_PRIC")
+                                if (req.is_entry and not req.reduce_only)
+                                else ("now_pric", "NOW_PRIC")
+                            )
+                            for pk in price_keys:
+                                if last_r.get(pk) not in (None, ""):
+                                    raw_est = last_r.get(pk)
+                                    break
+                        try:
+                            est_px = float(raw_est or 0.0)
+                        except (TypeError, ValueError):
+                            est_px = 0.0
+                        if est_px <= 0.0:
+                            est_px = float(req.price or self._latest_prices.get(req.symbol, 0.0) or 0.0)
                         fill_px = round_cme_tick(est_px, side=req.side.value)
                         logger.warning("OTFM3120R confirmed MARKET ODNO=%s fill via unpaid delta=%d @ %.2f", odno, delta, fill_px)
                         return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=min(req.quantity, delta))

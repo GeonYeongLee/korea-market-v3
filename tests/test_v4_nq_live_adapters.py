@@ -1147,3 +1147,120 @@ def test_round5_stop_rearm_position_check_opposite_abort_backfill_chunked_warmup
         assert brk_red.get_position("MNQZ26") is None
 
     asyncio.run(_run())
+
+
+def test_round6_unpin_rollover_after_post_roll_restart_and_unpaid_delta_exit_price(tmp_path):
+    from v4.nq.strategies.base import EngineSignal
+    from v4.position_store import JsonPositionStore
+
+    class _R6Client(_FakeRestClient):
+        def __init__(self):
+            super().__init__()
+            self.unpaid_seq = []
+            self.unpaid_idx = 0
+            self.order_seq = 99000
+
+        def _send_request(self, method: str, url: str, headers=None, params=None, json=None, timeout=10):
+            tr_id = (headers or {}).get("tr_id", "")
+            self.calls.append((method, tr_id, url, params, json))
+            if tr_id == TR_UNPAID:
+                if self.unpaid_seq:
+                    row_payload = self.unpaid_seq[min(self.unpaid_idx, len(self.unpaid_seq) - 1)]
+                    self.unpaid_idx += 1
+                    return _FakeResponse({"rt_cd": "0", "output": row_payload})
+                return _FakeResponse({"rt_cd": "0", "output": []})
+            if tr_id == "OTFM3122R":
+                return _FakeResponse({"rt_cd": "1", "msg1": "ERR"})
+            if tr_id == TR_ORDER:
+                self.order_seq += 1
+                return _FakeResponse({"rt_cd": "0", "output": {"ODNO": str(self.order_seq)}})
+            return _FakeResponse({"rt_cd": "0", "output": []})
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+        # 1. Post-roll restart keeps Z26 pinned until exit, then unpin MUST refresh IBKR from 202612 -> 202703
+        store = JsonPositionStore(tmp_path / "r6_ledger.json")
+        brk_seed = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        r_seed = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk_seed, config=NqQuadConfig.from_profile("dual_core"), position_store=store)
+        r_seed.nq_symbol, r_seed.mnq_symbol = "NQZ26", "MNQZ26"
+        sig_on = EngineSignal("E4_ON", 1, 20.0, 40.0, 1100, "08:25", True, None, 1.0, 1250.0, 4)
+        r_seed.strategy.evaluate_bar = lambda *a, **kw: sig_on
+        await r_seed.process_bar(MinuteBar("NQ", datetime(2026, 12, 9, 15, 55, tzinfo=et), 21000.0, 21001.0, 20999.0, 21000.0, 500))
+        assert r_seed._active_trade is not None
+
+        # Restart on Dec 10 (roll date: __init__ already resolves H27)
+        class _PostRollIB:
+            async def connectAsync(self, *a, **kw): return None
+            def reqMarketDataType(self, *a): return None
+            async def qualifyContractsAsync(self, c): return [c]
+            def isConnected(self): return True
+            def disconnect(self): return None
+            async def reqHistoricalDataAsync(self, c, **kw):
+                return [
+                    SimpleNamespace(date=datetime(2026, 12, 10, 13, 0 + i, tzinfo=timezone.utc), open=21005, high=21006, low=21004, close=21005, volume=100)
+                    for i in range(10)
+                ]
+
+        from v4.models import BarCloseEvent
+        feed_post = IbkrFuturesFeed("NQ", ib_factory=_PostRollIB)
+        feed_post._build_contract = lambda ym: SimpleNamespace(lastTradeDateOrContractMonth=ym, localSymbol=f"NQ_{ym}")
+        feed_post._contract = SimpleNamespace(lastTradeDateOrContractMonth="202612", localSymbol="NQ_202612")
+        pinned_during_stream = []
+
+        async def _post_roll_stream():
+            pinned_during_stream.append((feed_post.contract_month, feed_post._contract.lastTradeDateOrContractMonth))
+            exit_dt = datetime(2026, 12, 10, 8, 24, tzinfo=et)
+            yield BarCloseEvent(symbol="NQ", dt=exit_dt, bar=MinuteBar("NQ", exit_dt, 21010.0, 21012.0, 21009.0, 21011.0, 300))
+
+        feed_post.stream_events = _post_roll_stream
+        brk_post = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        r_post = NqLiveTradingRunner(feed=feed_post, broker=brk_post, config=NqQuadConfig.from_profile("dual_core"), position_store=store)
+        r_post.nq_symbol, r_post.mnq_symbol = "NQH27", "MNQH27"
+        await r_post.run(dry_run=True)
+
+        assert pinned_during_stream == [("202612", "202612")]
+        assert r_post._active_trade is None
+        assert r_post._feed_contract_pinned is False
+        assert feed_post._contract.lastTradeDateOrContractMonth == "202703"
+        assert feed_post._rollover_requested is True
+
+        # 2. OTFM3120R unpaid delta fallback on partial exit MUST NOT TypeError on missing now_pric and MUST use NOW_PRIC/req.price
+        c = _R6Client()
+        brk = KisFuturesLiveBrokerAdapter(client=c, dry_run=False, initial_capital=50_000.0)
+
+        class _FastClock(type(brk.clock)):
+            async def sleep(self, seconds: float) -> None:
+                return None
+
+        brk.clock = _FastClock()
+        # Pre-seed long 4 MNQZ26 @ 21000.0
+        from v4.models import Position
+        brk._positions["MNQZ26"] = Position(symbol="MNQZ26", quantity=4, avg_price=21000.0, asset_class="US_FUTURE")
+
+        # Partial exit 2 contracts: sym_rows has uppercase PCHS_AVG_PRIC + NOW_PRIC=21050.0 -> exit fill MUST use 21050.0!
+        c.unpaid_seq = [
+            [{"OVRS_FUTR_FX_PDNO": "MNQZ26", "USTL_QTY": "4", "SLL_BUY_DVSN_CD": "02", "PCHS_AVG_PRIC": "21000.00"}],
+            [{"OVRS_FUTR_FX_PDNO": "MNQZ26", "USTL_QTY": "2", "SLL_BUY_DVSN_CD": "02", "PCHS_AVG_PRIC": "21000.00", "NOW_PRIC": "21050.00"}],
+        ]
+        c.unpaid_idx = 0
+        ev_exit1 = await brk.submit_order(OrderRequest(
+            symbol="MNQZ26", side=OrderSide.SELL, order_type=OrderType.MARKET,
+            quantity=2, price=21045.0, asset_class="US_FUTURE", is_entry=False, reduce_only=True,
+        ))
+        assert ev_exit1.status == OrderStatus.FILLED and ev_exit1.filled_quantity == 2
+        assert abs(ev_exit1.filled_price - 21050.0) < 1e-6
+
+        # Second partial exit 1 contract: sym_rows lacks now_pric/NOW_PRIC completely -> no TypeError, uses req.price=21040.0!
+        c.unpaid_seq = [
+            [{"OVRS_FUTR_FX_PDNO": "MNQZ26", "USTL_QTY": "2", "SLL_BUY_DVSN_CD": "02", "PCHS_AVG_PRIC": "21000.00"}],
+            [{"OVRS_FUTR_FX_PDNO": "MNQZ26", "USTL_QTY": "1", "SLL_BUY_DVSN_CD": "02", "PCHS_AVG_PRIC": "21000.00"}],
+        ]
+        c.unpaid_idx = 0
+        ev_exit2 = await brk.submit_order(OrderRequest(
+            symbol="MNQZ26", side=OrderSide.SELL, order_type=OrderType.MARKET,
+            quantity=1, price=21040.0, asset_class="US_FUTURE", is_entry=False, reduce_only=True,
+        ))
+        assert ev_exit2.status == OrderStatus.FILLED and ev_exit2.filled_quantity == 1
+        assert abs(ev_exit2.filled_price - 21040.0) < 1e-6
+
+    asyncio.run(_run())

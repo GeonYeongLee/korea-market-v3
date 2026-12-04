@@ -622,9 +622,9 @@ class NqLiveTradingRunner:
             self._feed_contract_pinned = False
             eff_date = cme_date or self._cur_cme_date
             if eff_date:
-                if self._check_and_apply_rollover(eff_date, et_dt):
-                    cme_d = datetime.strptime(eff_date, "%Y-%m-%d").date()
-                    await self.feed.refresh_contract_if_rolled(as_of=cme_d)
+                self._check_and_apply_rollover(eff_date, et_dt)
+                cme_d = datetime.strptime(eff_date, "%Y-%m-%d").date()
+                await self.feed.refresh_contract_if_rolled(as_of=cme_d)
 
     async def _ensure_protective_stops_armed(self, dt: datetime) -> None:
         """
