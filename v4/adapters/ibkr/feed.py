@@ -82,7 +82,7 @@ def _is_epoch_string(val: str) -> bool:
         return False
 
 
-def _bar_to_minute_bar(symbol: str, bar: Any) -> MinuteBar:
+def _bar_to_minute_bar(symbol: str, bar: Any, source: str = "IBKR_TWS") -> MinuteBar:
     """Normalizes an IBKR bar (`formatDate=2` UTC/epoch or legacy strings) into ET `MinuteBar`."""
     raw_date = bar.date
     if isinstance(raw_date, (int, float)):
@@ -114,7 +114,7 @@ def _bar_to_minute_bar(symbol: str, bar: Any) -> MinuteBar:
         low=float(bar.low),
         close=float(bar.close),
         volume=int(max(0, float(getattr(bar, "volume", 0) or 0))),
-        source="IBKR_TWS",
+        source=source,
     )
 
 
@@ -173,21 +173,66 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         self._last_bar_wall_ts = asyncio.get_running_loop().time()
         logger.info("Connected to IBKR TWS %s:%s | Contract=%s", self.host, self.port, getattr(self._contract, "localSymbol", target_month))
 
-    async def fetch_warmup_bars(self, duration_str: str = "25 D") -> List[MinuteBar]:
-        """Fetches closed historical 1m bars to warm up SMA20_d, ATR5/14, VWAP, and 5m RSI2/EMA50."""
+    async def fetch_warmup_bars(self, duration_str: str = "35 D", max_chunk_days: int = 2) -> List[MinuteBar]:
+        """
+        Fetches closed historical 1m bars to warm up SMA20_d, ATR5/14, VWAP, and 5m RSI2/EMA50.
+        Automatically paginates backward in `max_chunk_days` chunks when requesting > `max_chunk_days`
+        to stay within IBKR TWS single-request Step Size limits for `1 min` (`useRTH=False`) bars.
+        """
         if self._ib is None or self._contract is None:
             raise RuntimeError("IbkrFuturesFeed must be started before fetch_warmup_bars()")
-        raw_bars = await self._ib.reqHistoricalDataAsync(
-            self._contract,
-            endDateTime="",
-            durationStr=duration_str,
-            barSizeSetting="1 min",
-            whatToShow="TRADES",
-            useRTH=False,
-            formatDate=2,
-            keepUpToDate=False,
-        )
-        bars = [_bar_to_minute_bar(self.symbol_root, b) for b in (raw_bars or [])]
+
+        total_days: Optional[int] = None
+        ds = duration_str.strip().upper()
+        if ds.endswith(" D"):
+            try:
+                total_days = int(ds[:-2].strip())
+            except ValueError:
+                total_days = None
+
+        if total_days is None or total_days <= max_chunk_days:
+            raw_bars = await self._ib.reqHistoricalDataAsync(
+                self._contract,
+                endDateTime="",
+                durationStr=duration_str,
+                barSizeSetting="1 min",
+                whatToShow="TRADES",
+                useRTH=False,
+                formatDate=2,
+                keepUpToDate=False,
+            )
+            bars = [_bar_to_minute_bar(self.symbol_root, b) for b in (raw_bars or [])]
+        else:
+            collected: dict[pd.Timestamp, MinuteBar] = {}
+            end_dt_str = ""
+            remaining = total_days
+            while remaining > 0:
+                chunk_d = min(max_chunk_days, remaining)
+                raw_chunk = await self._ib.reqHistoricalDataAsync(
+                    self._contract,
+                    endDateTime=end_dt_str,
+                    durationStr=f"{chunk_d} D",
+                    barSizeSetting="1 min",
+                    whatToShow="TRADES",
+                    useRTH=False,
+                    formatDate=2,
+                    keepUpToDate=False,
+                )
+                chunk_bars = [_bar_to_minute_bar(self.symbol_root, b) for b in (raw_chunk or [])]
+                if not chunk_bars:
+                    break
+                for mb in chunk_bars:
+                    collected[pd.Timestamp(mb.dt)] = mb
+                oldest_utc = min(pd.Timestamp(mb.dt).tz_convert("UTC") for mb in chunk_bars).to_pydatetime()
+                new_end_str = (oldest_utc - timedelta(seconds=1)).strftime("%Y%m%d-%H:%M:%S")
+                if new_end_str == end_dt_str:
+                    break
+                end_dt_str = new_end_str
+                remaining -= chunk_d
+                if remaining > 0:
+                    await asyncio.sleep(0.2)
+            bars = [collected[k] for k in sorted(collected.keys())]
+
         if bars:
             last_utc = pd.Timestamp(bars[-1].dt).tz_convert("UTC").to_pydatetime()
             age_sec = (datetime.now(timezone.utc) - last_utc).total_seconds()
@@ -255,8 +300,8 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
             return False
         return True
 
-    def _emit_closed_bar(self, raw_bar: Any) -> bool:
-        mbar = _bar_to_minute_bar(self.symbol_root, raw_bar)
+    def _emit_closed_bar(self, raw_bar: Any, source: str = "IBKR_TWS") -> bool:
+        mbar = _bar_to_minute_bar(self.symbol_root, raw_bar, source=source)
         ts = pd.Timestamp(mbar.dt)
         if self._last_emitted_bar_dt is not None and ts <= self._last_emitted_bar_dt:
             return False
@@ -271,15 +316,15 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         self._last_bar_wall_ts = asyncio.get_running_loop().time()
         if not has_new_bar or len(bars) < 2:
             return
-        self._emit_closed_bar(bars[-2])
+        self._emit_closed_bar(bars[-2], source="IBKR_TWS")
 
     def _backfill_stream_bars(self, stream_bars: Any) -> int:
-        """Enqueues any closed 1m bars missed during reconnect gaps."""
+        """Enqueues closed 1m bars missed during reconnect gaps tagged `source='IBKR_BACKFILL'`."""
         if not stream_bars or len(stream_bars) < 2:
             return 0
         emitted = 0
         for raw_bar in list(stream_bars)[:-1]:
-            if self._emit_closed_bar(raw_bar):
+            if self._emit_closed_bar(raw_bar, source="IBKR_BACKFILL"):
                 emitted += 1
         return emitted
 

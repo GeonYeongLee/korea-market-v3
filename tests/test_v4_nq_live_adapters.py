@@ -992,3 +992,158 @@ def test_round4_stale_stop_retry_unpaid_delta_multi_row_timing_pending_exit_and_
         assert f8._rollover_requested is True
 
     asyncio.run(_run())
+
+
+def test_round5_stop_rearm_position_check_opposite_abort_backfill_chunked_warmup_rollover_pin_reduce_only_and_bars_held(tmp_path):
+    from v4.nq.strategies.base import EngineSignal
+    from v4.position_store import JsonPositionStore
+
+    class _R5Client(_FakeRestClient):
+        def __init__(self):
+            super().__init__()
+            self.unpaid_rows = []
+            self.fill_rows = []
+            self.daily_order_rows = []
+            self.order_seq = 98000
+            self.submitted_orders = []
+
+        def _send_request(self, method: str, url: str, headers=None, params=None, json=None, timeout=10):
+            tr_id = (headers or {}).get("tr_id", "")
+            self.calls.append((method, tr_id, url, params, json))
+            if tr_id == TR_ORDER:
+                self.order_seq += 1
+                self.submitted_orders.append(json)
+                return _FakeResponse({"rt_cd": "0", "output": {"ODNO": str(self.order_seq)}})
+            if tr_id == TR_CANCEL:
+                return _FakeResponse({"rt_cd": "0", "msg1": "OK"})
+            if tr_id == TR_UNPAID:
+                return _FakeResponse({"rt_cd": "0", "output": self.unpaid_rows})
+            if tr_id == "OTFM3122R":
+                return _FakeResponse({"rt_cd": "0", "output": self.daily_order_rows})
+            if tr_id == "OTFM3116R":
+                return _FakeResponse({"rt_cd": "0", "output": self.fill_rows})
+            return _FakeResponse({"rt_cd": "0", "output": []})
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+        # 1A. _ensure_protective_stops_armed checks OTFM3120R: when flat on exchange, MUST clear trade & NOT submit naked STOP!
+        c1 = _R5Client()
+        c1.fill_rows = [{"ODNO": "98001", "FM_CCLD_PRIC": "21000.00", "FM_CCLD_QTY": "4"}]
+        brk1 = KisFuturesLiveBrokerAdapter(client=c1, dry_run=False, initial_capital=50_000.0)
+
+        class _FastClock(type(brk1.clock)):
+            async def sleep(self, seconds: float) -> None:
+                return None
+
+        brk1.clock = _FastClock()
+        r1 = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk1, config=NqQuadConfig.from_profile("dual_core"))
+        sig_on = EngineSignal("E4_ON", 1, 20.0, 40.0, 1100, "08:25", True, None, 1.0, 1250.0, 4)
+        r1.strategy.evaluate_bar = lambda *a, **kw: sig_on
+        c1.unpaid_rows = []  # pre entry
+        # Pre-seed post entry unpaid row for 15:55 check? Just fake fill directly via fill_rows (98001),
+        # then simulate STOP (98002) already filled on exchange before 18:00 ET!
+        await r1.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 15, 55, tzinfo=et), 21000.0, 21001.0, 20999.0, 21000.0, 500))
+        assert r1._active_trade is not None
+        stop_oid = r1._active_trade.stop_order_ids[r1.mnq_symbol]
+        c1.fill_rows.append({"ODNO": stop_oid, "FM_CCLD_PRIC": "20980.00", "FM_CCLD_QTY": "4"})
+        c1.unpaid_rows = []  # Exchange already flat!
+        c1.submitted_orders.clear()
+        await r1.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 18, 0, tzinfo=et), 20985.0, 20986.0, 20984.0, 20985.0, 200))
+        assert r1._active_trade is None
+        assert len(c1.submitted_orders) == 0  # MUST NOT submit a naked opening STOP on flat account!
+
+        # 1B. _close_active_trade detects opposite-direction remote position and aborts (no double flip!)
+        c_opp = _R5Client()
+        c_opp.fill_rows = [{"ODNO": "98001", "FM_CCLD_PRIC": "21000.00", "FM_CCLD_QTY": "4"}]
+        brk_opp = KisFuturesLiveBrokerAdapter(client=c_opp, dry_run=False, initial_capital=50_000.0)
+        brk_opp.clock = _FastClock()
+        r_opp = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk_opp, config=NqQuadConfig.from_profile("dual_core"))
+        r_opp.strategy.evaluate_bar = lambda *a, **kw: sig_on
+        await r_opp.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 15, 55, tzinfo=et), 21000.0, 21001.0, 20999.0, 21000.0, 500))
+        assert r_opp._active_trade is not None
+        c_opp.unpaid_rows = [{"ovrs_futr_fx_pdno": r_opp.mnq_symbol, "ustl_qty": "4", "sll_buy_dvsn_cd": "01", "now_pric": "20970.00"}]  # SHORT on exchange while LONG tracked!
+        c_opp.submitted_orders.clear()
+        await r_opp._close_active_trade("TEST_OPP", 20970.0, datetime(2026, 12, 3, 16, 5, tzinfo=et))
+        assert r_opp._external_position_block is True
+        assert len(c_opp.submitted_orders) == 0  # Aborted closing SELL order!
+
+        # 2. _backfill_stream_bars marks source="IBKR_BACKFILL", and process_bar skips entry on backfill bars
+        bf_feed = IbkrFuturesFeed("NQ")
+        b1 = SimpleNamespace(date=datetime(2026, 12, 3, 14, 44, tzinfo=timezone.utc), open=1, high=2, low=1, close=1.5, volume=10)
+        b2 = SimpleNamespace(date=datetime(2026, 12, 3, 14, 45, tzinfo=timezone.utc), open=2, high=3, low=2, close=2.5, volume=10)
+        b3 = SimpleNamespace(date=datetime(2026, 12, 3, 14, 46, tzinfo=timezone.utc), open=3, high=4, low=3, close=3.5, volume=10)
+        bf_feed._emit_closed_bar(b1)
+        assert bf_feed._backfill_stream_bars([b1, b2, b3]) == 1
+        ev_bf = await bf_feed._queue.get()
+        ev_bf2 = await bf_feed._queue.get()
+        assert ev_bf.bar.source == "IBKR_TWS" and ev_bf2.bar.source == "IBKR_BACKFILL"
+
+        brk_bf = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        r_bf = NqLiveTradingRunner(feed=bf_feed, broker=brk_bf, config=NqQuadConfig.from_profile("dual_core"))
+        r_bf.strategy.evaluate_bar = lambda *a, **kw: sig_on
+        await r_bf.process_bar(ev_bf2.bar)
+        assert r_bf._active_trade is None  # Backfill bar MUST NOT open a new live trade!
+
+        # 3. fetch_warmup_bars("5 D", max_chunk_days=2) chunks into <=2D calls cleanly
+        chunk_calls = []
+
+        class _ChunkIB:
+            async def reqHistoricalDataAsync(self, contract, **kwargs):
+                chunk_calls.append((kwargs["durationStr"], kwargs["endDateTime"]))
+                idx = len(chunk_calls)
+                base_dt = datetime(2026, 12, 4 - idx, 14, 30, tzinfo=timezone.utc)
+                return [SimpleNamespace(date=base_dt, open=1, high=2, low=1, close=1.5, volume=10)]
+
+        f_chunk = IbkrFuturesFeed("NQ")
+        f_chunk._ib = _ChunkIB()
+        f_chunk._contract = SimpleNamespace(localSymbol="NQZ6", lastTradeDateOrContractMonth="20261218")
+        bars_c = await f_chunk.fetch_warmup_bars(duration_str="5 D", max_chunk_days=2)
+        assert len(chunk_calls) == 3  # 2D + 2D + 1D
+        assert all(int(d.split()[0]) <= 2 for d, _ in chunk_calls)
+        assert len(bars_c) == 3 and bars_c[0].dt < bars_c[-1].dt
+
+        # 4 & 6. run() pins pre-roll active contract BEFORE feed.start() AND adjusts bars_held across warmup bars!
+        store_r5 = JsonPositionStore(tmp_path / "r5_ledger.json")
+        brk_seed = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        r_seed = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk_seed, config=NqQuadConfig.from_profile("dual_core"), position_store=store_r5)
+        r_seed.nq_symbol, r_seed.mnq_symbol = "NQZ26", "MNQZ26"
+        sig_id = EngineSignal("E1_ORB", 1, 10.0, 20.0, 120, "14:50", False, 50, 0.55, 1100.0, 4)
+        r_seed.strategy.evaluate_bar = lambda *a, **kw: sig_id
+        entry_t = datetime(2026, 12, 9, 9, 45, tzinfo=et)
+        await r_seed.process_bar(MinuteBar("NQ", entry_t, 21000.0, 21001.0, 20999.0, 21000.0, 500))
+
+        class _PinIB:
+            async def connectAsync(self, *a, **kw): return None
+            def reqMarketDataType(self, *a): return None
+            async def qualifyContractsAsync(self, c): return [c]
+            def isConnected(self): return True
+            def disconnect(self): return None
+            async def reqHistoricalDataAsync(self, c, **kw):
+                return [
+                    SimpleNamespace(date=datetime(2026, 12, 9, 14, 46 + i, tzinfo=timezone.utc), open=21001, high=21002, low=21000, close=21001, volume=100)
+                    for i in range(10)
+                ]
+
+        f_pin = IbkrFuturesFeed("NQ", ib_factory=_PinIB)
+        f_pin._build_contract = lambda ym: SimpleNamespace(lastTradeDateOrContractMonth=ym, localSymbol=f"NQ_{ym}")
+        async def _empty_stream():
+            return
+            yield  # pragma: no cover
+        f_pin.stream_events = _empty_stream
+        brk_pin = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        r_pin = NqLiveTradingRunner(feed=f_pin, broker=brk_pin, config=NqQuadConfig.from_profile("dual_core"), position_store=store_r5)
+        await r_pin.run(dry_run=True)
+        assert f_pin._contract.lastTradeDateOrContractMonth == "202612"  # Pinned to Z26 (202612)!
+        assert r_pin._active_trade is not None
+        assert r_pin._active_trade.bars_held == 10  # Adjusted across 10 missed bars in warmup!
+
+        # 5. _apply_local_fill on reduce_only order for untracked symbol MUST NOT spawn phantom Position
+        brk_red = KisFuturesLiveBrokerAdapter(client=_FakeRestClient(), dry_run=True, initial_capital=50_000.0)
+        ev_red = await brk_red.submit_order(OrderRequest(
+            symbol="MNQZ26", side=OrderSide.BUY, order_type=OrderType.MARKET,
+            quantity=3, price=21000.0, asset_class="US_FUTURE", is_entry=False, reduce_only=True,
+        ))
+        assert ev_red.status == OrderStatus.FILLED
+        assert brk_red.get_position("MNQZ26") is None
+
+    asyncio.run(_run())

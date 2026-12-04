@@ -463,6 +463,17 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                     requested_quantity=req.quantity, dt=dt, submitted_at=dt,
                     commission=exit_comm, net_pnl=net_pnl, tag=req.tag, strategy_id=req.strategy_id,
                 )
+            elif req.reduce_only or not req.is_entry:
+                # Closing an untracked remote position (e.g. kill switch Step 4) must NEVER spawn a phantom local Position.
+                exit_comm = comm_side * exec_qty
+                self._cash -= exit_comm
+                ev = OrderEvent(
+                    order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.FILLED,
+                    filled_price=fill_px, filled_quantity=exec_qty, unfilled_quantity=0,
+                    cum_filled_quantity=exec_qty, requested_price=float(req.price or fill_px),
+                    requested_quantity=req.quantity, dt=dt, submitted_at=dt,
+                    commission=exit_comm, net_pnl=-exit_comm, tag=req.tag, strategy_id=req.strategy_id,
+                )
             else:
                 entry_comm = comm_side * exec_qty
                 self._cash -= entry_comm

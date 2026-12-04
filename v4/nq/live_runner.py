@@ -8,10 +8,12 @@ from __future__ import annotations
 import json
 import logging
 import logging.handlers
+import math
 import os
+import re
 import signal
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -40,6 +42,25 @@ _KST = ZoneInfo("Asia/Seoul")
 def _to_et_kst(dt: datetime) -> tuple[datetime, datetime]:
     et_dt = dt.astimezone(_ET) if dt.tzinfo is not None else dt.replace(tzinfo=_ET)
     return et_dt, et_dt.astimezone(_KST)
+
+
+_MONTH_CODE_MAP = {"H": "03", "M": "06", "U": "09", "Z": "12"}
+_SYM_CONTRACT_RE = re.compile(r"^(?:M?NQ)([HMUZ])(\d{1,2})$", re.IGNORECASE)
+
+
+def _symbol_to_contract_month(symbol: str) -> Optional[str]:
+    m = _SYM_CONTRACT_RE.match(symbol.strip())
+    if not m:
+        return None
+    m_num = _MONTH_CODE_MAP.get(m.group(1).upper())
+    y_str = m.group(2)
+    if not m_num:
+        return None
+    if len(y_str) == 1:
+        yr = 2020 + int(y_str)
+    else:
+        yr = 2000 + int(y_str)
+    return f"{yr}{m_num}"
 
 
 def configure_nq_live_logging(log_dir: Path = Path("logs"), level: int = logging.INFO) -> Path:
@@ -99,6 +120,8 @@ class ActiveLiveTrade:
     stop_order_ids: Dict[str, str] = field(default_factory=dict)
     exit_fail_count: int = 0
     pending_exit_reason: Optional[str] = None
+    entry_dt: Optional[datetime] = None
+    contract_month: Optional[str] = None
 
 
 class NqLiveTradingRunner:
@@ -130,15 +153,43 @@ class NqLiveTradingRunner:
         self._active_trade: Optional[ActiveLiveTrade] = None
         self._external_position_block: bool = False
         self._stop_recheck_needed: bool = False
+        self._feed_contract_pinned: bool = False
+        self._warmup_bar_dts: List[datetime] = []
         self._consecutive_watchdog_alerts: int = 0
         self._running: bool = False
 
+    def _reconcile_bars_held_from_warmup(self) -> None:
+        tr = self._active_trade
+        if tr is None or tr.entry_dt is None or not self._warmup_bar_dts:
+            return
+        entry_ts = pd.Timestamp(tr.entry_dt)
+        if entry_ts.tzinfo is None:
+            entry_ts = entry_ts.tz_localize(_ET)
+        entry_utc = entry_ts.tz_convert("UTC")
+        elapsed_bars = 0
+        for bdt in self._warmup_bar_dts:
+            bt = pd.Timestamp(bdt)
+            if bt.tzinfo is None:
+                bt = bt.tz_localize(_ET)
+            if bt.tz_convert("UTC") > entry_utc:
+                elapsed_bars += 1
+        if elapsed_bars > tr.bars_held:
+            tr.bars_held = elapsed_bars
+            logger.info("Adjusted restored bars_held across downtime warmup -> %d bars", tr.bars_held)
+
     def warmup_from_bars(self, bars: List[MinuteBar]) -> Optional[BarFeatureSnapshot]:
+        self._warmup_bar_dts = [b.dt for b in bars]
         last_snap: Optional[BarFeatureSnapshot] = None
         for b in bars:
             last_snap = self.tracker.update(b.dt, b.open, b.high, b.low, b.close, float(b.volume))
         if last_snap is not None:
+            if self._cur_cme_date is not None and self._cur_cme_date != last_snap.cme_date:
+                self._daily_counts.clear()
+                self._daily_pnl = 0.0
+                self.risk_guard.on_day_open(datetime.strptime(last_snap.cme_date, "%Y-%m-%d").date())
             self._cur_cme_date = last_snap.cme_date
+            self._load_daily_state()
+            self._reconcile_bars_held_from_warmup()
             last_et, last_kst = _to_et_kst(bars[-1].dt)
             logger.info(
                 "NQ Warmup complete | bars=%d | cme_date=%s | last_ET=%s | last_KST=%s | atr_5d=%.2f | atr_14d=%.2f | sma20_d=%.2f",
@@ -314,6 +365,8 @@ class NqLiveTradingRunner:
                 "bars_held": tr.bars_held,
                 "stop_order_ids": dict(tr.stop_order_ids),
                 "pending_exit_reason": tr.pending_exit_reason,
+                "entry_dt": tr.entry_dt.isoformat() if tr.entry_dt is not None else None,
+                "contract_month": tr.contract_month or _symbol_to_contract_month(tr.mnq_symbol or tr.nq_symbol),
                 "nq_symbol": tr.nq_symbol,
                 "mnq_symbol": tr.mnq_symbol,
             }
@@ -375,6 +428,12 @@ class NqLiveTradingRunner:
             risk_usd=float(meta.get("risk_usd", 1000.0)),
             max_mnq_equiv=int(meta.get("max_mnq_equiv", 15)),
         )
+        restored_entry_dt: Optional[datetime] = sample_pos.entry_dt
+        if restored_entry_dt is None and meta.get("entry_dt"):
+            try:
+                restored_entry_dt = datetime.fromisoformat(str(meta["entry_dt"]))
+            except ValueError:
+                restored_entry_dt = None
         self._active_trade = ActiveLiveTrade(
             signal=sig,
             entry_cme_date=str(meta["entry_cme_date"]),
@@ -387,7 +446,10 @@ class NqLiveTradingRunner:
             bars_held=int(meta.get("bars_held", 0)),
             stop_order_ids=dict(meta.get("stop_order_ids") or {}),
             pending_exit_reason=meta.get("pending_exit_reason"),
+            entry_dt=restored_entry_dt,
+            contract_month=meta.get("contract_month") or _symbol_to_contract_month(mnq_sym or nq_sym),
         )
+        self._reconcile_bars_held_from_warmup()
         self._stop_recheck_needed = True
         self._external_position_block = False
         logger.info(
@@ -554,8 +616,21 @@ class NqLiveTradingRunner:
                 tag=req.tag,
             )
 
+    async def _unpin_feed_contract_if_needed(self, cme_date: Optional[str], et_dt: datetime) -> None:
+        if self._feed_contract_pinned:
+            self.feed.contract_month = None
+            self._feed_contract_pinned = False
+            eff_date = cme_date or self._cur_cme_date
+            if eff_date:
+                if self._check_and_apply_rollover(eff_date, et_dt):
+                    cme_d = datetime.strptime(eff_date, "%Y-%m-%d").date()
+                    await self.feed.refresh_contract_if_rolled(as_of=cme_d)
+
     async def _ensure_protective_stops_armed(self, dt: datetime) -> None:
-        """Re-arms missing/expired protective STOPs (startup, 18:00 ET reopen, or intraday retry)."""
+        """
+        Re-arms missing/expired protective STOPs ONLY after verifying via OTFM3120R
+        that the underlying position is genuinely still open in the expected direction.
+        """
         tr = self._active_trade
         if tr is None:
             self._stop_recheck_needed = False
@@ -566,6 +641,7 @@ class NqLiveTradingRunner:
             logger.warning("Skipping protective STOP check because OTFM3122R failed (will retry next bar)")
             return
         pending_ids = {ev.order_id for ev in self.broker.get_pending_orders()}
+        old_stop_ids = dict(tr.stop_order_ids)
         missing: set[str] = set()
         cleared_stale = False
         for sym, qty in ((tr.nq_symbol, tr.nq_qty), (tr.mnq_symbol, tr.mnq_qty)):
@@ -582,8 +658,82 @@ class NqLiveTradingRunner:
         if not missing:
             self._stop_recheck_needed = False
             return
+
+        # Verify remote open positions via OTFM3120R before re-arming any STOP (no blind naked STOPs!)
         is_long = tr.signal.direction > 0
         sl_lvl = round_cme_tick(tr.entry_price - tr.signal.sl_dist, "SELL") if is_long else round_cme_tick(tr.entry_price + tr.signal.sl_dist, "BUY")
+        et_dt, kst_dt = _to_et_kst(dt)
+        if not self.broker.dry_run:
+            pos_ok, unpaid_rows = self.broker.inquire_unpaid_positions_checked()
+            if not pos_ok:
+                self._stop_recheck_needed = True
+                logger.warning("OTFM3120R failed during STOP re-arm verification — skipping blind STOP placement (will retry)")
+                return
+            expected_open_code = "02" if is_long else "01"
+            same_dir_qty: Dict[str, int] = {}
+            for r in unpaid_rows:
+                s = str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip()
+                q = int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0))
+                sb = str(r.get("sll_buy_dvsn_cd") or r.get("SLL_BUY_DVSN_CD") or "").strip()
+                if s and q > 0 and sb == expected_open_code:
+                    same_dir_qty[s] = same_dir_qty.get(s, 0) + q
+
+            exch_realized = 0.0
+            exit_side = OrderSide.SELL if is_long else OrderSide.BUY
+            for sym in list(missing):
+                tr_q = tr.nq_qty if sym == tr.nq_symbol else tr.mnq_qty
+                rem_on_exch = min(tr_q, same_dir_qty.get(sym, 0))
+                closed_q = tr_q - rem_on_exch
+                if closed_q > 0:
+                    fill_info = self.broker._lookup_actual_fill(old_stop_ids.get(sym, ""))
+                    exch_px = fill_info[0] if fill_info is not None else sl_lvl
+                    if sym in self.broker.get_positions():
+                        sync_req = OrderRequest(
+                            symbol=sym, side=exit_side, order_type=OrderType.STOP,
+                            quantity=closed_q, price=exch_px, tag="REARM_EXCHANGE_STOP",
+                            created_at=dt, strategy_id="nq_quad_alpha_v1", asset_class="US_FUTURE",
+                            is_entry=False, reduce_only=True,
+                        )
+                        ev_sync = self.broker._apply_local_fill(f"rearm_exch_{sym}", sync_req, exch_px, dt, fill_qty=closed_q)
+                        exch_realized += ev_sync.net_pnl
+                    if sym == tr.nq_symbol:
+                        tr.nq_qty = rem_on_exch
+                    else:
+                        tr.mnq_qty = rem_on_exch
+                    if rem_on_exch == 0:
+                        missing.discard(sym)
+            if exch_realized != 0.0:
+                self._record_trade_pnl(tr.entry_cme_date, exch_realized)
+            if tr.nq_qty == 0 and tr.mnq_qty == 0:
+                self.broker.reconcile_remote_positions(self.position_store)
+                logger.info(
+                    "Detected exchange STOP closure during re-arm check [%s] | realized=$%+.2f",
+                    tr.signal.engine, exch_realized,
+                )
+                self.audit_sink.emit(
+                    "NQ_EXIT_SIGNAL",
+                    et_dt,
+                    reason="EXCHANGE_STOP_ALREADY_FILLED",
+                    engine=tr.signal.engine,
+                    direction="LONG" if is_long else "SHORT",
+                    exit_price=sl_lvl,
+                    bars_held=tr.bars_held,
+                    realized_pnl=round(exch_realized, 2),
+                    entry_cme_date=tr.entry_cme_date,
+                    daily_pnl=round(self._daily_pnl, 2),
+                    kst_time=kst_dt.isoformat(),
+                )
+                self._active_trade = None
+                self._stop_recheck_needed = False
+                self._bars_since_exit = 0
+                self._sync_position_store()
+                await self._unpin_feed_contract_if_needed(self._cur_cme_date, et_dt)
+                return
+
+        if not missing:
+            self._stop_recheck_needed = False
+            return
+
         try:
             await self._submit_protective_stops(tr, sl_lvl, dt, only_symbols=missing)
             self._sync_position_store()
@@ -592,7 +742,6 @@ class NqLiveTradingRunner:
                 if qty > 0 and not tr.stop_order_ids.get(sym)
             ]
             self._stop_recheck_needed = bool(still_missing)
-            et_dt, _ = _to_et_kst(dt)
             if not still_missing:
                 logger.info("Re-armed protective STOP for %s legs=%s @ %.2f", tr.signal.engine, sorted(missing), sl_lvl)
                 self.audit_sink.emit("NQ_OVERNIGHT_STOP_REARMED", et_dt, engine=tr.signal.engine, symbols=sorted(missing), sl_price=sl_lvl)
@@ -684,12 +833,32 @@ class NqLiveTradingRunner:
                     self._sync_position_store()
                 return
 
+            expected_open_code = "02" if tr.signal.direction > 0 else "01"
+            opp_open_code = "01" if tr.signal.direction > 0 else "02"
             remote_qty: Dict[str, int] = {}
+            opp_qty: Dict[str, int] = {}
             for r in rows:
                 s = str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip()
                 q = int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0))
-                if s and q > 0:
+                sb = str(r.get("sll_buy_dvsn_cd") or r.get("SLL_BUY_DVSN_CD") or "").strip()
+                if not s or q <= 0:
+                    continue
+                if sb == expected_open_code or not sb:
                     remote_qty[s] = remote_qty.get(s, 0) + q
+                elif sb == opp_open_code:
+                    opp_qty[s] = opp_qty.get(s, 0) + q
+
+            if opp_qty.get(tr.nq_symbol, 0) > 0 or opp_qty.get(tr.mnq_symbol, 0) > 0:
+                logger.critical(
+                    "OPPOSITE-DIRECTION REMOTE POSITION DETECTED %s during close [%s] — aborting exit to prevent doubling flip!",
+                    opp_qty, reason,
+                )
+                self._external_position_block = True
+                self.audit_sink.emit("NQ_OPPOSITE_POSITION_DETECTED", et_dt, reason=reason, opp_qty=opp_qty)
+                self._active_trade = None
+                self._stop_recheck_needed = False
+                self._sync_position_store()
+                return
 
             for sym, tr_q in ((tr.nq_symbol, tr.nq_qty), (tr.mnq_symbol, tr.mnq_qty)):
                 rem_on_exch = min(tr_q, remote_qty.get(sym, 0))
@@ -820,9 +989,11 @@ class NqLiveTradingRunner:
         self._stop_recheck_needed = False
         self._bars_since_exit = 0
         self._sync_position_store()
+        await self._unpin_feed_contract_if_needed(self._cur_cme_date, et_dt)
 
     async def process_bar(self, bar: MinuteBar) -> None:
         self._consecutive_watchdog_alerts = 0
+        is_backfill = (bar.source == "IBKR_BACKFILL")
         self.broker.on_bar(bar)
         snap = self.tracker.update(bar.dt, bar.open, bar.high, bar.low, bar.close, float(bar.volume))
         session_rolled, contract_rolled = self._reset_session_if_needed(snap.cme_date, bar.dt)
@@ -832,8 +1003,6 @@ class NqLiveTradingRunner:
         if contract_rolled:
             cme_d = datetime.strptime(snap.cme_date, "%Y-%m-%d").date()
             await self.feed.refresh_contract_if_rolled(as_of=cme_d)
-        if session_rolled and self._active_trade is not None and self._active_trade.signal.allow_overnight:
-            await self._ensure_protective_stops_armed(bar.dt)
 
         self.audit_sink.emit(
             "NQ_BAR",
@@ -849,6 +1018,7 @@ class NqLiveTradingRunner:
             volume=bar.volume,
             has_position=self._active_trade is not None,
             daily_pnl=round(self._daily_pnl, 2),
+            backfill=is_backfill,
         )
         if self._active_trade is not None or et_dt.minute % 15 == 0 or snap.time_str in ("09:30", "09:44", "16:00", "18:00"):
             logger.info(
@@ -924,8 +1094,10 @@ class NqLiveTradingRunner:
                 self._sync_position_store()
             return
 
-        # 2. Evaluate New Entry
+        # 2. Evaluate New Entry (STRICTLY skip historical backfill bars after reconnects!)
         self._bars_since_exit += 1
+        if is_backfill:
+            return
         if self._external_position_block:
             return
         sig = self.strategy.evaluate_bar(
@@ -1018,6 +1190,8 @@ class NqLiveTradingRunner:
             mnq_qty=res.filled_mnq,
             nq_symbol=self.nq_symbol,
             mnq_symbol=self.mnq_symbol,
+            entry_dt=bar.dt,
+            contract_month=_symbol_to_contract_month(self.mnq_symbol or self.nq_symbol),
         )
         # Crash-safe persistence BEFORE submitting exchange stops
         self._sync_position_store()
@@ -1062,14 +1236,36 @@ class NqLiveTradingRunner:
             daily_loss_limit_usd=self.cfg.daily_loss_limit_usd,
             kst_time=now_kst.isoformat(),
         )
-        await self.feed.start()
-        warm_bars = await self.feed.fetch_warmup_bars(duration_str="35 D")
-        self.warmup_from_bars(warm_bars)
-        await self.broker.sync_open_orders()
-        self.reconcile_startup_state()
-        await self._ensure_protective_stops_armed(datetime.now(_ET))
-
         try:
+            # 1. Reconcile persisted/remote positions FIRST so any open pre-roll contract pins the IBKR feed
+            await self.broker.sync_open_orders()
+            self.reconcile_startup_state()
+            if self._active_trade is not None and self.feed.contract_month is None:
+                active_cm = self._active_trade.contract_month or _symbol_to_contract_month(
+                    self._active_trade.mnq_symbol or self._active_trade.nq_symbol
+                )
+                if active_cm:
+                    self.feed.contract_month = active_cm
+                    self._feed_contract_pinned = True
+                    logger.info("Pinned IBKR feed contract_month=%s to match open active trade (%s)", active_cm, self._active_trade.mnq_symbol)
+
+            await self.feed.start()
+            warm_bars = await self.feed.fetch_warmup_bars(duration_str="35 D")
+            if not warm_bars:
+                warm_bars = await self.feed.fetch_warmup_bars(duration_str="35 D")
+            snap_warm = self.warmup_from_bars(warm_bars)
+            if not warm_bars or snap_warm is None or math.isnan(snap_warm.atr_5d) or math.isnan(snap_warm.sma20_d):
+                logger.error(
+                    "IBKR warmup incomplete (bars=%d, atr_5d=%s, sma20_d=%s)",
+                    len(warm_bars),
+                    snap_warm.atr_5d if snap_warm else "NaN",
+                    snap_warm.sma20_d if snap_warm else "NaN",
+                )
+                self.audit_sink.emit("NQ_WARMUP_INCOMPLETE", datetime.now(_ET), bars=len(warm_bars))
+                if not warm_bars and not dry_run:
+                    raise RuntimeError("IBKR warmup returned 0 bars — aborting live start")
+            await self._ensure_protective_stops_armed(datetime.now(_ET))
+
             async for ev in self.feed.stream_events():
                 if not self._running:
                     break
