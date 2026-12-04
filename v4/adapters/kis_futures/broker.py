@@ -246,7 +246,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             logger.warning("OTFM3122R daily orders inquiry failed; returning empty list")
         return out
 
-    def inquire_daily_fills(self) -> List[Dict[str, Any]]:
+    def inquire_daily_fills_checked(self) -> Tuple[bool, List[Dict[str, Any]]]:
         now_kst = datetime.now(_KST)
         start_s = (now_kst - timedelta(days=1)).strftime("%Y%m%d")
         end_s = now_kst.strftime("%Y%m%d")
@@ -262,8 +262,16 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             "CTX_AREA_NK200": "",
         }
         data = self._rest_get(PATH_DAILY_CCLD, TR_DAILY_FILLS, params)
+        if str(data.get("rt_cd", "")) != "0":
+            return False, []
         out = data.get("output") or data.get("output1") or []
-        return out if isinstance(out, list) else []
+        return True, (out if isinstance(out, list) else [])
+
+    def inquire_daily_fills(self) -> List[Dict[str, Any]]:
+        ok, out = self.inquire_daily_fills_checked()
+        if not ok:
+            logger.warning("OTFM3116R daily fills inquiry failed; returning empty list")
+        return out
 
     def _lookup_actual_fill(self, odno: str) -> Optional[Tuple[float, int]]:
         if not odno:
@@ -304,7 +312,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             return (weighted_px / total_qty), total_qty
         return None
 
-    async def _lookup_actual_fill_async(self, odno: str, attempts: int = 3, delay_sec: float = 0.15) -> Optional[Tuple[float, int]]:
+    async def _lookup_actual_fill_async(self, odno: str, attempts: int = 6, delay_sec: float = 0.25) -> Optional[Tuple[float, int]]:
         """Polls OTFM3116R briefly for settled fill price/qty; returns `(0.0, 0)` if IOC was cancelled unfilled."""
         for i in range(max(1, attempts)):
             hit = self._lookup_actual_fill(odno)
@@ -322,6 +330,11 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                         rem_q = int(float(r.get("nccs_qty") or r.get("NCCS_QTY") or 0))
                         if ccld_q == 0 and rem_q == 0:
                             return 0.0, 0
+                        if ccld_q > 0:
+                            px_raw = r.get("avg_pric") or r.get("fm_ccld_pric") or r.get("ccld_pric") or 0
+                            px = float(px_raw or 0.0)
+                            if px > 0.0:
+                                return px, ccld_q
         except Exception as exc:
             logger.warning("OTFM3122R IOC verification failed for ODNO=%s: %s", odno, exc)
         return None
@@ -355,7 +368,13 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             if not sym or qty <= 0:
                 continue
             sll_buy = str(row.get("sll_buy_dvsn_cd") or row.get("SLL_BUY_DVSN_CD") or "").strip()
-            direction = 1 if sll_buy == "02" else -1
+            if sll_buy == "02":
+                direction = 1
+            elif sll_buy == "01":
+                direction = -1
+            else:
+                logger.warning("OTFM3120R row for %s has unknown sll_buy_dvsn_cd=%r; defaulting direction by sign", sym, sll_buy)
+                direction = 1
             avg_px = float(
                 row.get("pchs_avg_pric")
                 or row.get("avg_pric")
@@ -365,18 +384,30 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             )
             cur_px = float(row.get("now_pric") or self._latest_prices.get(sym, avg_px) or avg_px)
             pv, _ = self._spec_for_symbol(sym)
-            remote[sym] = Position(
-                symbol=sym,
-                quantity=qty,
-                avg_price=avg_px,
-                current_price=cur_px,
-                high_water_mark=cur_px,
-                low_water_mark=cur_px,
-                asset_class="US_FUTURE",
-                venue="CME",
-                contract_multiplier=pv,
-                direction=direction,
-            )
+            prev = remote.get(sym)
+            if prev is None:
+                remote[sym] = Position(
+                    symbol=sym,
+                    quantity=qty,
+                    avg_price=avg_px,
+                    current_price=cur_px,
+                    high_water_mark=cur_px,
+                    low_water_mark=cur_px,
+                    asset_class="US_FUTURE",
+                    venue="CME",
+                    contract_multiplier=pv,
+                    direction=direction,
+                )
+            else:
+                if prev.direction != direction:
+                    logger.critical("OTFM3120R returned conflicting directions for %s (%d vs %d)", sym, prev.direction, direction)
+                tot_q = prev.quantity + qty
+                prev.avg_price = (prev.avg_price * prev.quantity + avg_px * qty) / tot_q if tot_q > 0 else avg_px
+                prev.quantity = tot_q
+                if cur_px > 0.0:
+                    prev.current_price = cur_px
+                    prev.high_water_mark = max(prev.high_water_mark, cur_px)
+                    prev.low_water_mark = cur_px if prev.low_water_mark <= 0.0 else min(prev.low_water_mark, cur_px)
 
         if position_store is not None:
             remote = position_store.reconcile_with_broker_positions(remote)
@@ -481,6 +512,16 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             fill_px = round_cme_tick(ref_px + slip, side=req.side.value)
             return self._apply_local_fill(oid, req, fill_px, dt)
 
+        pre_unpaid_qty = -1
+        if req.order_type == OrderType.MARKET:
+            pre_ok, pre_rows = self.inquire_unpaid_positions_checked()
+            if pre_ok:
+                pre_unpaid_qty = sum(
+                    int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0))
+                    for r in pre_rows
+                    if str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip() == req.symbol
+                )
+
         data = self._rest_post(PATH_ORDER, TR_ORDER, payload)
         if str(data.get("rt_cd", "")) != "0":
             ev = make_reject_event(req, dt, f"KIS_REJECT:{data.get('msg_cd')}:{data.get('msg1')}", order_id=oid)
@@ -501,7 +542,24 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                     emit_order_event(self._callbacks, ev, logger)
                     return ev
                 return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=fill_qty)
-            logger.critical("OTFM3116R/OTFM3122R could not verify fill for MARKET ODNO=%s; rejecting instead of fabricating fill!", odno)
+            if pre_unpaid_qty >= 0:
+                post_ok, post_rows = self.inquire_unpaid_positions_checked()
+                if post_ok:
+                    sym_rows = [
+                        r for r in post_rows
+                        if str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip() == req.symbol
+                    ]
+                    post_unpaid_qty = sum(int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0)) for r in sym_rows)
+                    delta = (post_unpaid_qty - pre_unpaid_qty) if req.is_entry else (pre_unpaid_qty - post_unpaid_qty)
+                    if delta > 0:
+                        est_px = float(
+                            (sym_rows[-1].get("pchs_avg_pric") or sym_rows[-1].get("avg_pric") or sym_rows[-1].get("now_pric"))
+                            if sym_rows else 0.0
+                        ) or float(req.price or self._latest_prices.get(req.symbol, 0.0))
+                        fill_px = round_cme_tick(est_px, side=req.side.value)
+                        logger.warning("OTFM3120R confirmed MARKET ODNO=%s fill via unpaid delta=%d @ %.2f", odno, delta, fill_px)
+                        return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=min(req.quantity, delta))
+            logger.critical("OTFM3116R/OTFM3122R/OTFM3120R could not verify fill for MARKET ODNO=%s; rejecting instead of fabricating fill!", odno)
             ev = make_reject_event(req, dt, f"FILL_UNVERIFIED:{odno}", order_id=odno)
             emit_order_event(self._callbacks, ev, logger)
             return ev

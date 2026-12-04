@@ -203,8 +203,8 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
         if self.contract_month is not None or self._ib is None:
             return False
         _, month_yyyymm = resolve_cme_front_month(self.symbol_root, as_of=as_of)
-        cur_ym = getattr(self._contract, "lastTradeDateOrContractMonth", "") if self._contract is not None else ""
-        if cur_ym == month_yyyymm:
+        cur_ym = str(getattr(self._contract, "lastTradeDateOrContractMonth", "") or "") if self._contract is not None else ""
+        if cur_ym[:6] == month_yyyymm:
             return False
         new_contract = self._build_contract(month_yyyymm)
         await self._ib.qualifyContractsAsync(new_contract)
@@ -310,29 +310,40 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                 attempt = 0
                 last_hb_ts = asyncio.get_running_loop().time()
                 self._last_bar_wall_ts = last_hb_ts
-                while self._running:
-                    if self._rollover_requested:
-                        self._rollover_requested = False
-                        logger.info("Restarting IBKR 1m stream for newly rolled contract...")
-                        break
-                    try:
-                        ev = await asyncio.wait_for(self._queue.get(), timeout=2.0)
-                        yield ev
-                    except asyncio.TimeoutError:
-                        if not self._running:
-                            break
+                try:
+                    while self._running:
                         if self._rollover_requested:
                             self._rollover_requested = False
+                            logger.info("Restarting IBKR 1m stream for newly rolled contract...")
                             break
-                        loop = asyncio.get_running_loop()
-                        now_wall = loop.time()
-                        if (now_wall - last_hb_ts) >= 15.0:
-                            last_hb_ts = now_wall
-                            hb_ok = self.check_heartbeat(now_wall, datetime.now(_ET))
-                            if not hb_ok:
-                                raise ConnectionError("IBKR RTH bar stall detected by watchdog; restarting stream")
-                            if not self._ib.isConnected():
-                                raise ConnectionError("IBKR TWS socket disconnected")
+                        try:
+                            ev = await asyncio.wait_for(self._queue.get(), timeout=2.0)
+                            yield ev
+                        except asyncio.TimeoutError:
+                            if not self._running:
+                                break
+                            if self._rollover_requested:
+                                self._rollover_requested = False
+                                break
+                            loop = asyncio.get_running_loop()
+                            now_wall = loop.time()
+                            if (now_wall - last_hb_ts) >= 15.0:
+                                last_hb_ts = now_wall
+                                hb_ok = self.check_heartbeat(now_wall, datetime.now(_ET))
+                                if not hb_ok:
+                                    raise ConnectionError("IBKR RTH bar stall detected by watchdog; restarting stream")
+                                if not self._ib.isConnected():
+                                    raise ConnectionError("IBKR TWS socket disconnected")
+                finally:
+                    try:
+                        stream_bars.updateEvent -= self._on_ib_bar_update
+                    except Exception:
+                        pass
+                    if self._ib is not None:
+                        try:
+                            self._ib.cancelHistoricalData(stream_bars)
+                        except Exception:
+                            pass
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -348,9 +359,3 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
                         await self._ib.qualifyContractsAsync(self._contract)
                 except Exception as rec_exc:
                     logger.error("IBKR reconnect attempt failed: %s", rec_exc)
-            finally:
-                if stream_bars is not None and self._ib is not None:
-                    try:
-                        self._ib.cancelHistoricalData(stream_bars)
-                    except Exception:
-                        pass
