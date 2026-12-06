@@ -4,10 +4,10 @@ Verified Official KIS Developers TR_IDs:
 - `OTFM3001U`: 해외선물옵션 신규주문 (/uapi/overseas-futureoption/v1/trading/order)
 - `OTFM3002U`: 해외선물옵션 정정주문 (/uapi/overseas-futureoption/v1/trading/order-rvsecncl)
 - `OTFM3003U`: 해외선물옵션 취소주문 (/uapi/overseas-futureoption/v1/trading/order-rvsecncl)
-- `OTFM1412R`: 해외선물옵션 예수금/증거금상세 (/uapi/overseas-futureoption/v1/trading/margin-detail)
-- `OTFM3120R`: 해외선물옵션 미결제약정/미체결 내역 (/uapi/overseas-futureoption/v1/trading/inquire-unpd)
-- `OTFM3122R`: 해외선물옵션 일별주문내역 (/uapi/overseas-futureoption/v1/trading/inquire-daily-order)
-- `OTFM3116R`: 해외선물옵션 일별체결내역 (/uapi/overseas-futureoption/v1/trading/inquire-daily-ccld)
+- `OTFM1411R`: 해외선물옵션 예수금현황 (/uapi/overseas-futureoption/v1/trading/inquire-deposit)
+- `OTFM1412R`: 해외선물옵션 미결제내역조회(잔고) (/uapi/overseas-futureoption/v1/trading/inquire-unpd)
+- `OTFM3120R`: 해외선물옵션 일별주문내역 (/uapi/overseas-futureoption/v1/trading/inquire-daily-order)
+- `OTFM3122R`: 해외선물옵션 일별체결내역 (/uapi/overseas-futureoption/v1/trading/inquire-daily-ccld)
 """
 from __future__ import annotations
 
@@ -19,14 +19,14 @@ from v4.nq.models import round_cme_tick
 TR_ORDER = "OTFM3001U"
 TR_MODIFY = "OTFM3002U"
 TR_CANCEL = "OTFM3003U"
-TR_MARGIN = "OTFM1412R"
-TR_UNPAID = "OTFM3120R"
-TR_DAILY_ORDERS = "OTFM3122R"
-TR_DAILY_FILLS = "OTFM3116R"
+TR_MARGIN = "OTFM1411R"
+TR_UNPAID = "OTFM1412R"
+TR_DAILY_ORDERS = "OTFM3120R"
+TR_DAILY_FILLS = "OTFM3122R"
 
 PATH_ORDER = "/uapi/overseas-futureoption/v1/trading/order"
 PATH_RVSECNCL = "/uapi/overseas-futureoption/v1/trading/order-rvsecncl"
-PATH_MARGIN = "/uapi/overseas-futureoption/v1/trading/margin-detail"
+PATH_MARGIN = "/uapi/overseas-futureoption/v1/trading/inquire-deposit"
 PATH_UNPD = "/uapi/overseas-futureoption/v1/trading/inquire-unpd"
 PATH_DAILY_ORDER = "/uapi/overseas-futureoption/v1/trading/inquire-daily-order"
 PATH_DAILY_CCLD = "/uapi/overseas-futureoption/v1/trading/inquire-daily-ccld"

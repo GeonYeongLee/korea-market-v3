@@ -1,6 +1,6 @@
 """
 KIS Overseas Futures Live Broker Adapter (`IBrokerPort`).
-Implements `OTFM3001U` orders, `OTFM3003U` cancels, `OTFM1412R` margin checks,
+Implements `OTFM3001U` orders, `OTFM3003U` cancels, `OTFM1411R` deposit/margin checks,
 hybrid NQ+MNQ execution splitting, dry-run simulation, and a REAL `emergency_kill_switch()`.
 """
 from __future__ import annotations
@@ -91,6 +91,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         self._completed_trades: List[TradeRecord] = []
         self._latest_prices: Dict[str, float] = {}
         self._cash: float = float(initial_capital)
+        self._realized_pnl: float = 0.0
         self._order_seq: int = 1
         self._trade_seq: int = 1
         self._killed: bool = False
@@ -151,7 +152,8 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
 
     @staticmethod
     def _spec_for_symbol(symbol: str) -> tuple[float, float]:
-        if symbol.upper().startswith("MNQ"):
+        base = symbol.rsplit(":", 1)[-1].strip().upper()
+        if base.startswith("MNQ"):
             return MNQ_POINT_VALUE, MNQ_COMM_SIDE
         return NQ_POINT_VALUE, NQ_COMM_SIDE
 
@@ -185,7 +187,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             return {"rt_cd": "ERR", "msg_cd": "NET_ERR", "msg1": str(exc)}
 
     def inquire_margin_detail(self) -> Dict[str, Any]:
-        """Inquires KIS Overseas Futures margin/deposit (`OTFM1412R`)."""
+        """Inquires KIS Overseas Futures margin/deposit (`OTFM1411R`)."""
         params = {
             "CANO": self.cano,
             "ACNT_PRDT_CD": self.acnt_prdt_cd,
@@ -195,7 +197,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return self._rest_get(PATH_MARGIN, TR_MARGIN, params)
 
     def inquire_unpaid_positions_checked(self) -> Tuple[bool, List[Dict[str, Any]]]:
-        """Returns `(query_ok, open_positions)` from `OTFM3120R` so callers distinguish empty vs error."""
+        """Returns `(query_ok, open_positions)` from `OTFM1412R` so callers distinguish empty vs error."""
         params = {
             "CANO": self.cano,
             "ACNT_PRDT_CD": self.acnt_prdt_cd,
@@ -210,14 +212,14 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return True, (out if isinstance(out, list) else [])
 
     def inquire_unpaid_positions(self) -> List[Dict[str, Any]]:
-        """Inquires open CME futures positions (`OTFM3120R`)."""
+        """Inquires open CME futures positions (`OTFM1412R`)."""
         ok, out = self.inquire_unpaid_positions_checked()
         if not ok:
-            logger.warning("OTFM3120R unpaid positions inquiry failed; returning empty list")
+            logger.warning("OTFM1412R unpaid positions inquiry failed; returning empty list")
         return out
 
     def inquire_daily_orders_checked(self, open_only: bool = True) -> Tuple[bool, List[Dict[str, Any]]]:
-        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3122R`) with error flag."""
+        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3120R`) with error flag."""
         now_kst = datetime.now(_KST)
         start_s = (now_kst - timedelta(days=1)).strftime("%Y%m%d")
         end_s = now_kst.strftime("%Y%m%d")
@@ -240,10 +242,10 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return True, (out if isinstance(out, list) else [])
 
     def inquire_daily_orders(self, open_only: bool = True) -> List[Dict[str, Any]]:
-        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3122R`) to bridge midnight rollovers."""
+        """Inquires recent 2 KST days' KIS Overseas Futures orders (`OTFM3120R`) to bridge midnight rollovers."""
         ok, out = self.inquire_daily_orders_checked(open_only=open_only)
         if not ok:
-            logger.warning("OTFM3122R daily orders inquiry failed; returning empty list")
+            logger.warning("OTFM3120R daily orders inquiry failed; returning empty list")
         return out
 
     def inquire_daily_fills_checked(self) -> Tuple[bool, List[Dict[str, Any]]]:
@@ -270,7 +272,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
     def inquire_daily_fills(self) -> List[Dict[str, Any]]:
         ok, out = self.inquire_daily_fills_checked()
         if not ok:
-            logger.warning("OTFM3116R daily fills inquiry failed; returning empty list")
+            logger.warning("OTFM3122R daily fills inquiry failed; returning empty list")
         return out
 
     def _lookup_actual_fill(self, odno: str) -> Optional[Tuple[float, int]]:
@@ -279,7 +281,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         try:
             rows = self.inquire_daily_fills()
         except Exception as exc:
-            logger.warning("OTFM3116R fill lookup failed for ODNO=%s: %s", odno, exc)
+            logger.warning("OTFM3122R fill lookup failed for ODNO=%s: %s", odno, exc)
             return None
         total_qty = 0
         weighted_px = 0.0
@@ -313,7 +315,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         return None
 
     async def _lookup_actual_fill_async(self, odno: str, attempts: int = 6, delay_sec: float = 0.25) -> Optional[Tuple[float, int]]:
-        """Polls OTFM3116R briefly for settled fill price/qty; returns `(0.0, 0)` if IOC was cancelled unfilled."""
+        """Polls OTFM3122R briefly for settled fill price/qty; returns `(0.0, 0)` if IOC was cancelled unfilled."""
         for i in range(max(1, attempts)):
             hit = self._lookup_actual_fill(odno)
             if hit is not None:
@@ -336,11 +338,11 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                             if px > 0.0:
                                 return px, ccld_q
         except Exception as exc:
-            logger.warning("OTFM3122R IOC verification failed for ODNO=%s: %s", odno, exc)
+            logger.warning("OTFM3120R IOC verification failed for ODNO=%s: %s", odno, exc)
         return None
 
     def reconcile_remote_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
-        """Synchronizes in-memory positions with remote KIS OTFM3120R (real) or ledger store (dry-run)."""
+        """Synchronizes in-memory positions with remote KIS OTFM1412R (real) or ledger store (dry-run)."""
         if self.dry_run:
             self._last_reconcile_ok = True
             if position_store is None:
@@ -354,7 +356,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         ok, rows = self.inquire_unpaid_positions_checked()
         self._last_reconcile_ok = ok
         if not ok:
-            logger.critical("OTFM3120R failed during startup/position reconciliation; preserving existing ledger untouched!")
+            logger.critical("OTFM1412R failed during startup/position reconciliation; preserving existing ledger untouched!")
             if position_store is not None and not self._positions:
                 loaded = position_store.load()
                 by_sym = {p.symbol: p for p in loaded.values() if p.quantity > 0}
@@ -373,7 +375,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             elif sll_buy == "01":
                 direction = -1
             else:
-                logger.warning("OTFM3120R row for %s has unknown sll_buy_dvsn_cd=%r; defaulting direction by sign", sym, sll_buy)
+                logger.warning("OTFM1412R row for %s has unknown sll_buy_dvsn_cd=%r; defaulting direction by sign", sym, sll_buy)
                 direction = 1
             avg_px = float(
                 row.get("pchs_avg_pric")
@@ -400,7 +402,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 )
             else:
                 if prev.direction != direction:
-                    logger.critical("OTFM3120R returned conflicting directions for %s (%d vs %d)", sym, prev.direction, direction)
+                    logger.critical("OTFM1412R returned conflicting directions for %s (%d vs %d)", sym, prev.direction, direction)
                 tot_q = prev.quantity + qty
                 prev.avg_price = (prev.avg_price * prev.quantity + avg_px * qty) / tot_q if tot_q > 0 else avg_px
                 prev.quantity = tot_q
@@ -435,6 +437,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 gross_pnl = pos.direction * (fill_px - pos.avg_price) * close_qty * pos.contract_multiplier
                 net_pnl = gross_pnl - exit_comm - entry_comm
                 self._cash += gross_pnl - exit_comm
+                self._realized_pnl += net_pnl
                 self._completed_trades.append(TradeRecord(
                     trade_id=self._trade_seq,
                     symbol=req.symbol,
@@ -467,6 +470,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                 # Closing an untracked remote position (e.g. kill switch Step 4) must NEVER spawn a phantom local Position.
                 exit_comm = comm_side * exec_qty
                 self._cash -= exit_comm
+                self._realized_pnl -= exit_comm
                 ev = OrderEvent(
                     order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.FILLED,
                     filled_price=fill_px, filled_quantity=exec_qty, unfilled_quantity=0,
@@ -540,10 +544,10 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
             return ev
 
         out = data.get("output") or {}
-        odno = str(out.get("ODNO") or oid).strip()
-        ord_dt_kst = datetime.now(_KST).strftime("%Y%m%d")
+        odno = str(out.get("ODNO") or out.get("odno") or oid).strip()
+        ord_dt = str(out.get("ORD_DT") or out.get("ord_dt") or "").strip() or datetime.now(_KST).strftime("%Y%m%d")
         with self._lock:
-            self._order_dates[odno] = ord_dt_kst
+            self._order_dates[odno] = ord_dt
         if req.order_type == OrderType.MARKET:
             fill_info = await self._lookup_actual_fill_async(odno)
             if fill_info is not None:
@@ -582,9 +586,9 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
                         if est_px <= 0.0:
                             est_px = float(req.price or self._latest_prices.get(req.symbol, 0.0) or 0.0)
                         fill_px = round_cme_tick(est_px, side=req.side.value)
-                        logger.warning("OTFM3120R confirmed MARKET ODNO=%s fill via unpaid delta=%d @ %.2f", odno, delta, fill_px)
+                        logger.warning("OTFM1412R confirmed MARKET ODNO=%s fill via unpaid delta=%d @ %.2f", odno, delta, fill_px)
                         return self._apply_local_fill(odno, req, fill_px, dt, fill_qty=min(req.quantity, delta))
-            logger.critical("OTFM3116R/OTFM3122R/OTFM3120R could not verify fill for MARKET ODNO=%s; rejecting instead of fabricating fill!", odno)
+            logger.critical("OTFM3122R/OTFM3120R/OTFM1412R could not verify fill for MARKET ODNO=%s; rejecting instead of fabricating fill!", odno)
             ev = make_reject_event(req, dt, f"FILL_UNVERIFIED:{odno}", order_id=odno)
             emit_order_event(self._callbacks, ev, logger)
             return ev
@@ -611,6 +615,22 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         payload = build_cancel_payload(self.cano, self.acnt_prdt_cd, ord_dt, order_id, symbol, qty, mode="CANCEL")
         data = self._rest_post(PATH_RVSECNCL, TR_CANCEL, payload)
         ok = str(data.get("rt_cd", "")) == "0"
+        if not ok and orgn_ord_dt is None:
+            q_ok, open_rows = self.inquire_daily_orders_checked(open_only=True)
+            if q_ok:
+                for r in open_rows:
+                    r_odno = str(r.get("odno") or r.get("ODNO") or "").strip()
+                    if r_odno == order_id:
+                        r_dt = str(r.get("ord_dt") or r.get("ORD_DT") or "").strip()
+                        if r_dt and r_dt != ord_dt:
+                            with self._lock:
+                                self._order_dates[order_id] = r_dt
+                            retry_payload = build_cancel_payload(
+                                self.cano, self.acnt_prdt_cd, r_dt, order_id, symbol, qty, mode="CANCEL"
+                            )
+                            retry_data = self._rest_post(PATH_RVSECNCL, TR_CANCEL, retry_payload)
+                            ok = str(retry_data.get("rt_cd", "")) == "0"
+                        break
         if ok:
             with self._lock:
                 self._pending_orders.pop(order_id, None)
@@ -632,7 +652,7 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         ok, rows = self.inquire_daily_orders_checked(open_only=True)
         self._last_sync_orders_ok = ok
         if not ok:
-            logger.warning("OTFM3122R failed during sync_open_orders; preserving existing pending order cache")
+            logger.warning("OTFM3120R failed during sync_open_orders; preserving existing pending order cache")
             return list(self._pending_orders.values())
         events: List[OrderEvent] = []
         with self._lock:
@@ -660,75 +680,115 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         """
         REAL emergency kill switch:
         1. Locks broker against any new non-reduce-only entries.
-        2. Cancels ALL open orders (local + remote OTFM3122R -> OTFM3003U).
-        3. Flattens ALL open positions (local + untracked remote OTFM3120R without double-closing).
+        2. Cancels ALL open orders (local + remote OTFM3120R -> OTFM3003U) and verifies cancellation.
+        3. Flattens ALL open positions (local + untracked remote OTFM1412R without double-closing).
         """
         logger.critical("🚨 EMERGENCY KILL SWITCH ACTIVATED: %s", reason)
         self._killed = True
         cancelled_ids: List[str] = []
         flattened: List[str] = []
+        uncancelled_map: Dict[str, str] = {}
+        orders_query_failed = False
 
-        # 1. Cancel local pending
-        cancelled_ids.extend(await self.cancel_pending())
-
-        # 2. Cancel any remote open orders (in real mode)
-        if not self.dry_run:
-            for row in self.inquire_daily_orders(open_only=True):
-                odno = str(row.get("odno") or row.get("ODNO") or "").strip()
-                sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
-                qty = int(float(row.get("nccs_qty") or row.get("NCCS_QTY") or row.get("fm_ord_qty") or row.get("FM_ORD_QTY") or 1))
-                ord_dt = str(row.get("ord_dt") or row.get("ORD_DT") or self._order_dates.get(odno) or datetime.now(_KST).strftime("%Y%m%d")).strip()
-                if odno and await self.cancel_order(odno, symbol=sym, qty=qty, orgn_ord_dt=ord_dt):
-                    cancelled_ids.append(odno)
-
-        # 3. Flatten all local positions
-        locally_flattened: set[str] = set()
-        for sym, pos in list(self._positions.items()):
-            orig_qty = int(pos.quantity)
-            if orig_qty <= 0:
-                continue
-            close_side = OrderSide.SELL if pos.direction > 0 else OrderSide.BUY
-            req = OrderRequest(
-                symbol=sym, side=close_side, order_type=OrderType.MARKET,
-                quantity=orig_qty, price=pos.current_price or pos.avg_price,
-                tag=reason, created_at=self.clock.now(),
-                strategy_id=pos.strategy_id, asset_class="US_FUTURE",
-                is_entry=False, reduce_only=True,
-            )
-            ev = await self.submit_order(req)
-            if ev.status == OrderStatus.FILLED and ev.filled_quantity > 0:
-                flattened.append(f"{sym}:{close_side.value}:{ev.filled_quantity}")
-                if ev.filled_quantity >= orig_qty:
-                    locally_flattened.add(sym)
+        # 1. Cancel local pending orders and record any uncancelled IDs/symbols
+        for oid, ev in list(self._pending_orders.items()):
+            q = ev.unfilled_quantity or ev.requested_quantity
+            if await self.cancel_order(oid, symbol=ev.symbol, qty=q):
+                cancelled_ids.append(oid)
             else:
-                logger.critical("Kill switch failed local flatten %s x%d: %s", sym, orig_qty, ev.message)
+                uncancelled_map[oid] = ev.symbol
 
-        # 4. Flatten any untracked or still-open remote positions (excluding fully flattened symbols from Step 3)
+        # 2. Verify & cancel any remote open orders (in real mode)
         if not self.dry_run:
-            _, unpaid_rows = self.inquire_unpaid_positions_checked()
-            for row in unpaid_rows:
-                sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
-                qty = int(float(row.get("ustl_qty") or row.get("USTL_QTY") or 0))
-                if not sym or qty <= 0 or sym in locally_flattened:
+            orders_ok, open_rows = self.inquire_daily_orders_checked(open_only=True)
+            if not orders_ok:
+                orders_query_failed = True
+                logger.critical("Kill switch TR_DAILY_ORDERS query failed — aborting MARKET flattens to avoid double-fill flip!")
+            else:
+                still_open_ids = {str(r.get("odno") or r.get("ODNO") or "").strip() for r in open_rows}
+                for oid in list(uncancelled_map.keys()):
+                    if oid not in still_open_ids:
+                        uncancelled_map.pop(oid, None)
+                for row in open_rows:
+                    odno = str(row.get("odno") or row.get("ODNO") or "").strip()
+                    sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
+                    qty = int(float(row.get("nccs_qty") or row.get("NCCS_QTY") or row.get("fm_ord_qty") or row.get("FM_ORD_QTY") or 1))
+                    ord_dt = str(row.get("ord_dt") or row.get("ORD_DT") or self._order_dates.get(odno) or datetime.now(_KST).strftime("%Y%m%d")).strip()
+                    if not odno or odno in cancelled_ids:
+                        continue
+                    if await self.cancel_order(odno, symbol=sym, qty=qty, orgn_ord_dt=ord_dt):
+                        cancelled_ids.append(odno)
+                        uncancelled_map.pop(odno, None)
+                    else:
+                        uncancelled_map[odno] = sym
+
+        uncancelled_orders = list(uncancelled_map.keys())
+        uncancelled_symbols = {s for s in uncancelled_map.values() if s}
+
+        if self.dry_run or not orders_query_failed:
+            # 3. Flatten all local positions (refusing any symbol with verified uncancelled resting orders)
+            skip_step4_symbols: set[str] = set()
+            for sym, pos in list(self._positions.items()):
+                orig_qty = int(pos.quantity)
+                if orig_qty <= 0:
                     continue
-                sll_buy = str(row.get("sll_buy_dvsn_cd") or row.get("SLL_BUY_DVSN_CD") or "").strip()
-                if sll_buy == "02":
-                    close_side = OrderSide.SELL
-                elif sll_buy == "01":
-                    close_side = OrderSide.BUY
-                else:
-                    logger.critical("Kill switch skipped remote %s with unknown sll_buy_dvsn_cd=%r", sym, sll_buy)
+                if sym in uncancelled_symbols:
+                    logger.critical(
+                        "Kill switch skipped local flatten %s x%d — uncancelled open orders remain (%s)!",
+                        sym, orig_qty, uncancelled_orders,
+                    )
                     continue
-                ref_px = float(row.get("now_pric") or row.get("NOW_PRIC") or self._latest_prices.get(sym, 0.0) or 0.0)
+                close_side = OrderSide.SELL if pos.direction > 0 else OrderSide.BUY
                 req = OrderRequest(
                     symbol=sym, side=close_side, order_type=OrderType.MARKET,
-                    quantity=qty, price=ref_px, tag=reason, created_at=self.clock.now(),
-                    asset_class="US_FUTURE", is_entry=False, reduce_only=True,
+                    quantity=orig_qty, price=pos.current_price or pos.avg_price,
+                    tag=reason, created_at=self.clock.now(),
+                    strategy_id=pos.strategy_id, asset_class="US_FUTURE",
+                    is_entry=False, reduce_only=True,
                 )
-                ev_rem = await self.submit_order(req)
-                if ev_rem.status == OrderStatus.FILLED and ev_rem.filled_quantity > 0:
-                    flattened.append(f"REMOTE:{sym}:{close_side.value}:{ev_rem.filled_quantity}")
+                ev = await self.submit_order(req)
+                if ev.status == OrderStatus.FILLED and ev.filled_quantity > 0:
+                    flattened.append(f"{sym}:{close_side.value}:{ev.filled_quantity}")
+                    if ev.filled_quantity >= orig_qty:
+                        skip_step4_symbols.add(sym)
+                elif "FILL_UNVERIFIED" in str(ev.message or ""):
+                    logger.critical("Kill switch local flatten %s x%d returned FILL_UNVERIFIED — blocking Step 4 duplicate flatten!", sym, orig_qty)
+                    skip_step4_symbols.add(sym)
                 else:
-                    logger.critical("Kill switch failed remote flatten %s x%d: %s", sym, qty, ev_rem.message)
+                    logger.critical("Kill switch failed local flatten %s x%d: %s", sym, orig_qty, ev.message)
 
-        return {"reason": reason, "cancelled_orders": cancelled_ids, "flattened_positions": flattened}
+            # 4. Flatten any untracked or still-open remote positions (excluding fully/unverified Step 3 symbols & uncancelled stops)
+            if not self.dry_run:
+                _, unpaid_rows = self.inquire_unpaid_positions_checked()
+                for row in unpaid_rows:
+                    sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
+                    qty = int(float(row.get("ustl_qty") or row.get("USTL_QTY") or 0))
+                    if not sym or qty <= 0 or sym in skip_step4_symbols or sym in uncancelled_symbols:
+                        continue
+                    sll_buy = str(row.get("sll_buy_dvsn_cd") or row.get("SLL_BUY_DVSN_CD") or "").strip()
+                    if sll_buy == "02":
+                        close_side = OrderSide.SELL
+                    elif sll_buy == "01":
+                        close_side = OrderSide.BUY
+                    else:
+                        logger.critical("Kill switch skipped remote %s with unknown sll_buy_dvsn_cd=%r", sym, sll_buy)
+                        continue
+                    ref_px = float(row.get("now_pric") or row.get("NOW_PRIC") or self._latest_prices.get(sym, 0.0) or 0.0)
+                    req = OrderRequest(
+                        symbol=sym, side=close_side, order_type=OrderType.MARKET,
+                        quantity=qty, price=ref_px, tag=reason, created_at=self.clock.now(),
+                        asset_class="US_FUTURE", is_entry=False, reduce_only=True,
+                    )
+                    ev_rem = await self.submit_order(req)
+                    if ev_rem.status == OrderStatus.FILLED and ev_rem.filled_quantity > 0:
+                        flattened.append(f"REMOTE:{sym}:{close_side.value}:{ev_rem.filled_quantity}")
+                    else:
+                        logger.critical("Kill switch failed remote flatten %s x%d: %s", sym, qty, ev_rem.message)
+
+        return {
+            "reason": reason,
+            "cancelled_orders": cancelled_ids,
+            "flattened_positions": flattened,
+            "uncancelled_orders": uncancelled_orders,
+            "orders_query_failed": orders_query_failed,
+        }

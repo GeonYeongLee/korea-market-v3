@@ -390,7 +390,10 @@ class NqLiveTradingRunner:
             self._cur_cme_date = fallback_cme_d.strftime("%Y-%m-%d")
             self.risk_guard.on_day_open(fallback_cme_d)
 
-        for sym, prior_pos in prior_positions.items():
+        for key, prior_pos in prior_positions.items():
+            sym = (getattr(prior_pos, "symbol", "") or str(key).rsplit(":", 1)[-1]).strip()
+            if not sym:
+                continue
             meta = prior_pos.metadata.get("nq_trade") if getattr(prior_pos, "metadata", None) else None
             if not isinstance(meta, dict) or prior_pos.quantity <= 0:
                 continue
@@ -437,7 +440,7 @@ class NqLiveTradingRunner:
         if not positions:
             if not self.broker.dry_run and not getattr(self.broker, "_last_reconcile_ok", True):
                 self._external_position_block = True
-                logger.critical("OTFM3120R failed and no cached ledger exists — blocking new entries fail-closed!")
+                logger.critical("OTFM1412R failed and no cached ledger exists — blocking new entries fail-closed!")
             else:
                 self._active_trade = None
                 self._external_position_block = False
@@ -456,6 +459,17 @@ class NqLiveTradingRunner:
 
         sample_pos = next(iter(nq_positions.values()))
         meta = dict(sample_pos.metadata["nq_trade"])
+        expected_dir = int(meta["direction"])
+        if not all(p.direction == expected_dir for p in nq_positions.values()):
+            actual_dirs = {s: p.direction for s, p in nq_positions.items()}
+            self._external_position_block = True
+            self._active_trade = None
+            logger.critical(
+                "OPPOSITE-DIRECTION POSITIONS DETECTED ON STARTUP: expected=%d actual=%s — blocking new entries!",
+                expected_dir, actual_dirs,
+            )
+            self.audit_sink.emit("NQ_OPPOSITE_POSITION_DETECTED", datetime.now(_ET), expected_dir=expected_dir, actual_dirs=actual_dirs)
+            return
         nq_sym = str(meta.get("nq_symbol") or self.nq_symbol)
         mnq_sym = str(meta.get("mnq_symbol") or self.mnq_symbol)
         nq_qty = positions[nq_sym].quantity if nq_sym in positions else 0
@@ -669,6 +683,33 @@ class NqLiveTradingRunner:
                 tag=req.tag,
             )
 
+    async def _rewarm_tracker_after_rollover(self) -> bool:
+        """Re-warms CausalFeatureTracker on the newly rolled front-month contract to avoid basis-gap corruption."""
+        ib_obj = getattr(self.feed, "_ib", None)
+        if ib_obj is None or not hasattr(ib_obj, "reqHistoricalDataAsync"):
+            return False
+        try:
+            warm_bars = await self.feed.fetch_warmup_bars(duration_str="35 D")
+            if not warm_bars:
+                logger.warning("Rollover re-warm returned 0 bars; keeping existing CausalFeatureTracker")
+                return False
+            new_tracker = CausalFeatureTracker()
+            for b in warm_bars:
+                new_tracker.update(b.dt, b.open, b.high, b.low, b.close, float(b.volume))
+            self.tracker = new_tracker
+            logger.info("Re-warmed CausalFeatureTracker after CME rollover (%d bars on new contract)", len(warm_bars))
+            self.audit_sink.emit(
+                "NQ_ROLLOVER_REWARM",
+                datetime.now(_ET),
+                bars=len(warm_bars),
+                nq_symbol=self.nq_symbol,
+                mnq_symbol=self.mnq_symbol,
+            )
+            return True
+        except Exception as exc:
+            logger.error("Failed to re-warm CausalFeatureTracker after rollover: %s", exc)
+            return False
+
     async def _unpin_feed_contract_if_needed(self, cme_date: Optional[str], et_dt: datetime) -> None:
         if self._feed_contract_pinned:
             self.feed.contract_month = None
@@ -677,11 +718,12 @@ class NqLiveTradingRunner:
             if eff_date:
                 self._check_and_apply_rollover(eff_date, et_dt)
                 cme_d = datetime.strptime(eff_date, "%Y-%m-%d").date()
-                await self.feed.refresh_contract_if_rolled(as_of=cme_d)
+                if await self.feed.refresh_contract_if_rolled(as_of=cme_d):
+                    await self._rewarm_tracker_after_rollover()
 
     async def _ensure_protective_stops_armed(self, dt: datetime) -> None:
         """
-        Re-arms missing/expired protective STOPs ONLY after verifying via OTFM3120R
+        Re-arms missing/expired protective STOPs ONLY after verifying via OTFM1412R
         that the underlying position is genuinely still open in the expected direction.
         """
         tr = self._active_trade
@@ -691,7 +733,7 @@ class NqLiveTradingRunner:
         await self.broker.sync_open_orders()
         if not self.broker.dry_run and not getattr(self.broker, "_last_sync_orders_ok", True):
             self._stop_recheck_needed = True
-            logger.warning("Skipping protective STOP check because OTFM3122R failed (will retry next bar)")
+            logger.warning("Skipping protective STOP check because OTFM3120R failed (will retry next bar)")
             return
         pending_ids = {ev.order_id for ev in self.broker.get_pending_orders()}
         old_stop_ids = dict(tr.stop_order_ids)
@@ -712,7 +754,7 @@ class NqLiveTradingRunner:
             self._stop_recheck_needed = False
             return
 
-        # Verify remote open positions via OTFM3120R before re-arming any STOP (no blind naked STOPs!)
+        # Verify remote open positions via OTFM1412R before re-arming any STOP (no blind naked STOPs!)
         is_long = tr.signal.direction > 0
         sl_lvl = round_cme_tick(tr.entry_price - tr.signal.sl_dist, "SELL") if is_long else round_cme_tick(tr.entry_price + tr.signal.sl_dist, "BUY")
         et_dt, kst_dt = _to_et_kst(dt)
@@ -720,16 +762,34 @@ class NqLiveTradingRunner:
             pos_ok, unpaid_rows = self.broker.inquire_unpaid_positions_checked()
             if not pos_ok:
                 self._stop_recheck_needed = True
-                logger.warning("OTFM3120R failed during STOP re-arm verification — skipping blind STOP placement (will retry)")
+                logger.warning("OTFM1412R failed during STOP re-arm verification — skipping blind STOP placement (will retry)")
                 return
             expected_open_code = "02" if is_long else "01"
+            opp_open_code = "01" if is_long else "02"
             same_dir_qty: Dict[str, int] = {}
+            opp_dir_qty: Dict[str, int] = {}
             for r in unpaid_rows:
                 s = str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip()
                 q = int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0))
                 sb = str(r.get("sll_buy_dvsn_cd") or r.get("SLL_BUY_DVSN_CD") or "").strip()
-                if s and q > 0 and sb == expected_open_code:
+                if not s or q <= 0:
+                    continue
+                if sb == expected_open_code:
                     same_dir_qty[s] = same_dir_qty.get(s, 0) + q
+                elif sb == opp_open_code:
+                    opp_dir_qty[s] = opp_dir_qty.get(s, 0) + q
+
+            if opp_dir_qty.get(tr.nq_symbol, 0) > 0 or opp_dir_qty.get(tr.mnq_symbol, 0) > 0:
+                logger.critical(
+                    "OPPOSITE-DIRECTION REMOTE POSITION DETECTED %s during STOP re-arm check — locking new entries!",
+                    opp_dir_qty,
+                )
+                self._external_position_block = True
+                self.audit_sink.emit("NQ_OPPOSITE_POSITION_DETECTED", et_dt, reason="REARM_CHECK", opp_qty=opp_dir_qty)
+                self._active_trade = None
+                self._stop_recheck_needed = False
+                self._sync_position_store()
+                return
 
             exch_realized = 0.0
             exit_side = OrderSide.SELL if is_long else OrderSide.BUY
@@ -830,6 +890,9 @@ class NqLiveTradingRunner:
         else:
             self._active_trade = None
             self._stop_recheck_needed = False
+            self._sync_position_store()
+            await self._unpin_feed_contract_if_needed(self._cur_cme_date, _to_et_kst(dt)[0])
+            return
         self._sync_position_store()
 
     async def _close_active_trade(self, reason: str, price: float, dt: datetime) -> None:
@@ -900,7 +963,7 @@ class NqLiveTradingRunner:
                 self._stop_recheck_needed = True
                 self._sync_position_store()
                 logger.error(
-                    "OTFM3120R unpaid positions query failed during close [%s] — deferring close to avoid naked reverse (fail=%d)",
+                    "OTFM1412R unpaid positions query failed during close [%s] — deferring close to avoid naked reverse (fail=%d)",
                     reason, tr.exit_fail_count,
                 )
                 self.audit_sink.emit("NQ_EXIT_RETRY_DEFERRED", et_dt, reason=reason, engine=tr.signal.engine, fail_count=tr.exit_fail_count)
@@ -997,6 +1060,7 @@ class NqLiveTradingRunner:
                     daily_pnl=round(self._daily_pnl, 2),
                     kst_time=kst_dt.isoformat(),
                 )
+                await self._unpin_feed_contract_if_needed(self._cur_cme_date, et_dt)
                 return
 
         res = await self._submit_leg_orders(
@@ -1087,7 +1151,8 @@ class NqLiveTradingRunner:
             contract_rolled = self._check_and_apply_rollover(snap.cme_date, et_dt)
         if contract_rolled:
             cme_d = datetime.strptime(snap.cme_date, "%Y-%m-%d").date()
-            await self.feed.refresh_contract_if_rolled(as_of=cme_d)
+            if await self.feed.refresh_contract_if_rolled(as_of=cme_d):
+                await self._rewarm_tracker_after_rollover()
 
         self.audit_sink.emit(
             "NQ_BAR",
@@ -1121,6 +1186,7 @@ class NqLiveTradingRunner:
             tr = self._active_trade
             tr.bars_held += 1
             if is_backfill:
+                self._stop_recheck_needed = True
                 if tr.bars_held % 5 == 0:
                     self._sync_position_store()
                 return
