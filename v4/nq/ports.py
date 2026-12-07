@@ -7,13 +7,14 @@ IBKR `ib_insync` orders, or local Mock simulation) cleanly encapsulated inside a
 """
 from __future__ import annotations
 
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from v4.interfaces import IBrokerPort, IPositionStore, IRealtimeFeedPort
 from v4.models import MinuteBar, OrderEvent, OrderRequest, Position
+from v4.nq.models import FuturesContractSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,3 +148,45 @@ class IFuturesBrokerPort(IBrokerPort):
     def check_connectivity(self) -> Tuple[bool, str]:
         """Pre-flight connectivity/readiness check returning `(ok, details)`."""
         return True, f"{self.broker_name} ready"
+
+
+class IFuturesStrategy(ABC):
+    """Abstract strategy contract injected into `NqLiveTradingRunner` & `run_nq_backtest`."""
+
+    name: str = "base_futures_strategy"
+
+    @property
+    @abstractmethod
+    def engines(self) -> Sequence[Any]:
+        """Ordered sequence of signal sub-engines evaluated per bar."""
+
+    @abstractmethod
+    def evaluate_bar(
+        self,
+        snap: Any,
+        daily_counts: Dict[str, int],
+        bars_since_exit: int,
+        daily_pnl: float,
+        has_open_position: bool,
+    ) -> Optional[Any]:
+        """Returns a strategy signal when flat and an entry triggers, else None."""
+
+    def reset_session(self) -> None:
+        """Optional session reset hook."""
+        return None
+
+
+class IFuturesFeatureTracker(ABC):
+    """Abstract causal bar-by-bar feature tracker contract for futures strategies."""
+
+    @abstractmethod
+    def update(
+        self,
+        dt: datetime,
+        open_: float,
+        high: float,
+        low: float,
+        close: float,
+        volume: float,
+    ) -> Any:
+        """Consumes one completed 1m bar causally and returns a feature snapshot."""

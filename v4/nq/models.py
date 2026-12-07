@@ -4,12 +4,17 @@ Data models, CME tick rounding, discrete NQ/MNQ sizing, and statistical metrics 
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+
+_QUARTERLY_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
+_ET = ZoneInfo("US/Eastern")
 
 CME_TICK_SIZE = 0.25
 NQ_POINT_VALUE = 20.0
@@ -20,19 +25,143 @@ NQ_MARGIN = 20_000.0
 MNQ_MARGIN = 2_000.0
 
 
-def round_cme_tick(price: float, side: str = "BUY", round_mode: Optional[str] = None) -> float:
-    """Rounds price to CME 0.25pt tick. Default: BUY -> ceil (adverse), SELL -> floor (adverse)."""
-    if price <= 0.0 or math.isnan(price):
+def round_futures_tick(
+    price: float,
+    tick_size: float = CME_TICK_SIZE,
+    side: str = "BUY",
+    round_mode: Optional[str] = None,
+) -> float:
+    """Rounds price to an arbitrary futures `tick_size`. Default: BUY -> ceil (adverse), SELL -> floor (adverse)."""
+    if price <= 0.0 or math.isnan(price) or tick_size <= 0.0:
         return 0.0
     mode = (round_mode or ("ceil" if side.upper() == "BUY" else "floor")).lower()
-    units = price / CME_TICK_SIZE
+    units = price / tick_size
     if mode == "ceil":
-        snapped = math.ceil(units - 1e-9) * CME_TICK_SIZE
+        snapped = math.ceil(units - 1e-9) * tick_size
     elif mode == "floor":
-        snapped = math.floor(units + 1e-9) * CME_TICK_SIZE
+        snapped = math.floor(units + 1e-9) * tick_size
     else:
-        snapped = round(units) * CME_TICK_SIZE
-    return round(snapped, 4)
+        snapped = round(units) * tick_size
+    return round(snapped, 6 if tick_size < 0.01 else 4)
+
+
+def round_cme_tick(price: float, side: str = "BUY", round_mode: Optional[str] = None) -> float:
+    """Rounds price to CME 0.25pt tick. Default: BUY -> ceil (adverse), SELL -> floor (adverse)."""
+    return round_futures_tick(price, tick_size=CME_TICK_SIZE, side=side, round_mode=round_mode)
+
+
+def third_friday_of_month(year: int, month: int) -> date:
+    first_day = date(year, month, 1)
+    offset = (4 - first_day.weekday()) % 7
+    first_friday = first_day + timedelta(days=offset)
+    return first_friday + timedelta(days=14)
+
+
+def resolve_cme_front_month(symbol_root: str = "MNQ", as_of: Optional[date] = None, year_digits: int = 1) -> Tuple[str, str]:
+    """
+    Resolves active CME front-month contract `(local_symbol, YYYYMM)` for `NQ` or `MNQ` (or arbitrary root).
+    Rolls 8 calendar days before the 3rd Friday of March/June/September/December.
+    Uses active CME trade date (rolls at 18:00 ET) when `as_of` is omitted.
+    `year_digits=1` -> `NQZ6` (CME/IBKR localSymbol), `year_digits=2` -> `NQZ26` (KIS format).
+    """
+    if as_of is not None:
+        ref = as_of
+    else:
+        now_et = datetime.now(_ET)
+        ref = (now_et + timedelta(days=1)).date() if now_et.hour >= 18 else now_et.date()
+    year = ref.year
+    for y in (year, year + 1):
+        for m in (3, 6, 9, 12):
+            expiry = third_friday_of_month(y, m)
+            roll_date = expiry - timedelta(days=8)
+            if ref < roll_date:
+                code = _QUARTERLY_CODES[m]
+                yr_s = f"{y % 100:02d}" if year_digits == 2 else str(y)[-1]
+                return f"{symbol_root}{code}{yr_s}", f"{y}{m:02d}"
+    yr_s = f"{(year + 1) % 100:02d}" if year_digits == 2 else str(year + 1)[-1]
+    return f"{symbol_root}H{yr_s}", f"{year + 1}03"
+
+
+def resolve_kis_cme_symbol(symbol_root: str = "MNQ", as_of: Optional[date] = None) -> Tuple[str, str]:
+    """Resolves KIS Overseas Futures `OVRS_FUTR_FX_PDNO` symbol (2-digit year e.g. `NQZ26`, env override supported)."""
+    sym, ym = resolve_cme_front_month(symbol_root, as_of=as_of, year_digits=2)
+    env_override = os.getenv(f"KIS_FUTURES_{symbol_root.upper()}_SYMBOL", "").strip()
+    return (env_override or sym), ym
+
+
+@dataclass(frozen=True, slots=True)
+class FuturesContractSpec:
+    """Market-agnostic specification for US CME or KR KRX futures contracts."""
+
+    name: str = "CME_NQ"
+    primary_root: str = "NQ"
+    micro_root: Optional[str] = "MNQ"
+    tick_size: float = CME_TICK_SIZE
+    primary_multiplier: float = NQ_POINT_VALUE
+    micro_multiplier: float = MNQ_POINT_VALUE
+    primary_commission_side: float = NQ_COMM_SIDE
+    micro_commission_side: float = MNQ_COMM_SIDE
+    primary_margin: float = NQ_MARGIN
+    micro_margin: float = MNQ_MARGIN
+    currency: str = "USD"
+    timezone: str = "US/Eastern"
+    market_region: str = "US"
+    asset_class: str = "US_FUTURE"
+    venue: str = "CME"
+    rollover_enabled: bool = True
+
+
+def cme_nq_spec() -> FuturesContractSpec:
+    return FuturesContractSpec()
+
+
+def krx_kospi200_spec() -> FuturesContractSpec:
+    return FuturesContractSpec(
+        name="KRX_KOSPI200",
+        primary_root="101",
+        micro_root="105",
+        tick_size=0.05,
+        primary_multiplier=250_000.0,
+        micro_multiplier=50_000.0,
+        primary_commission_side=1_500.0,
+        micro_commission_side=300.0,
+        primary_margin=15_000_000.0,
+        micro_margin=3_000_000.0,
+        currency="KRW",
+        timezone="Asia/Seoul",
+        market_region="KR",
+        asset_class="KR_FUTURE",
+        venue="KRX",
+        rollover_enabled=True,
+    )
+
+
+def krx_stock_future_spec(
+    root: str,
+    *,
+    tick_size: float = 10.0,
+    multiplier: float = 10.0,
+    margin: float = 200_000.0,
+    commission_side: float = 100.0,
+) -> FuturesContractSpec:
+    return FuturesContractSpec(
+        name=f"KRX_{root}",
+        primary_root=root,
+        micro_root=None,
+        tick_size=float(tick_size),
+        primary_multiplier=float(multiplier),
+        micro_multiplier=0.0,
+        primary_commission_side=float(commission_side),
+        micro_commission_side=0.0,
+        primary_margin=float(margin),
+        micro_margin=0.0,
+        currency="KRW",
+        timezone="Asia/Seoul",
+        market_region="KR",
+        asset_class="KR_FUTURE",
+        venue="KRX",
+        rollover_enabled=True,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +205,72 @@ def allocate_nq_mnq_contracts(
         nq_contracts=nq_c,
         mnq_contracts=mnq_c,
         total_mnq_equiv=mnq_tot,
+        effective_point_value=eff_pv,
+        roundtrip_commission=round(rt_comm, 2),
+        initial_margin_required=margin_req,
+    )
+
+
+def allocate_futures_contracts(
+    spec: FuturesContractSpec,
+    risk_budget: float,
+    sl_distance_pts: float,
+    *,
+    max_equiv: int = 15,
+    min_equiv: int = 1,
+    micro_only: bool = False,
+) -> NqContractAllocation:
+    """Contract-spec-aware integer sizing supporting dual (primary+micro) and single-leg futures."""
+    if (
+        spec.primary_root == "NQ"
+        and spec.micro_root == "MNQ"
+        and spec.primary_multiplier == NQ_POINT_VALUE
+        and spec.micro_multiplier == MNQ_POINT_VALUE
+    ):
+        return allocate_nq_mnq_contracts(
+            risk_budget,
+            sl_distance_pts,
+            max_mnq_equiv=max_equiv,
+            min_mnq_equiv=min_equiv,
+            mnq_only=micro_only,
+        )
+
+    if spec.micro_root is None or spec.micro_multiplier <= 0.0:
+        if sl_distance_pts <= 0.0 or math.isnan(sl_distance_pts):
+            qty = min_equiv
+        else:
+            sl_per_unit = (sl_distance_pts + 2.0 * spec.tick_size) * spec.primary_multiplier + (spec.primary_commission_side * 2.0)
+            qty = int(np.clip(round(risk_budget / max(sl_per_unit, 1e-9)), min_equiv, max_equiv))
+        return NqContractAllocation(
+            nq_contracts=qty,
+            mnq_contracts=0,
+            total_mnq_equiv=qty,
+            effective_point_value=qty * spec.primary_multiplier,
+            roundtrip_commission=round(qty * spec.primary_commission_side * 2.0, 2),
+            initial_margin_required=qty * spec.primary_margin,
+        )
+
+    ratio = max(1, int(round(spec.primary_multiplier / spec.micro_multiplier)))
+    if sl_distance_pts <= 0.0 or math.isnan(sl_distance_pts):
+        micro_tot = min_equiv
+    else:
+        sl_per_micro = (sl_distance_pts + 2.0 * spec.tick_size) * spec.micro_multiplier + (spec.micro_commission_side * 2.0)
+        micro_tot = int(np.clip(round(risk_budget / max(sl_per_micro, 1e-9)), min_equiv, max_equiv))
+
+    if micro_only or micro_tot < ratio:
+        prim_c = 0
+        micro_c = micro_tot
+    else:
+        prim_c = micro_tot // ratio
+        micro_c = micro_tot - prim_c * ratio
+
+    eff_pv = prim_c * spec.primary_multiplier + micro_c * spec.micro_multiplier
+    rt_comm = prim_c * (spec.primary_commission_side * 2.0) + micro_c * (spec.micro_commission_side * 2.0)
+    margin_req = prim_c * spec.primary_margin + micro_c * spec.micro_margin
+    return NqContractAllocation(
+        nq_contracts=prim_c,
+        mnq_contracts=micro_c,
+        total_mnq_equiv=micro_tot,
         effective_point_value=eff_pv,
         roundtrip_commission=round(rt_comm, 2),
         initial_margin_required=margin_req,

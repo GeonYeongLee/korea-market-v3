@@ -31,6 +31,20 @@ def cmd_nq_backtest(args: argparse.Namespace, console: Console) -> None:
         f"Mode={args.mode} | Scale={risk_scale:.2f}x | Slip={args.slip_mult}x | MOC={args.moc_mode})[/bold cyan]"
     )
     df = load_nq_parquet_bars(start_year=args.start_year, end_year=args.end_year, data_dir=args.data_dir)
+    engine = str(getattr(args, "engine", "fast") or "fast").strip().lower()
+    if engine == "event":
+        from v4.nq.factory import build_replay_futures_plugin
+
+        plugin = build_replay_futures_plugin(df=df, config=cfg)
+        summary = asyncio.run(plugin.run())
+        bal = plugin.get_balance()
+        console.print(
+            f"[bold green]Event-Replay Complete ({plugin.descriptor.plugin_id})[/bold green] | "
+            f"trades={summary.trade_count} | net_pnl=${summary.total_net_pnl:+,.2f} | "
+            f"equity=${bal.total_equity:,.2f}"
+        )
+        return
+
     feat = compute_causal_features(df)
 
     if args.mode == "dual":
@@ -87,7 +101,7 @@ def cmd_nq_live(args: argparse.Namespace, console: Console) -> None:
             title="Live Trading Refused", border_style="red",
         ))
         sys.exit(1)
-    from v4.nq.live_runner import run_nq_live_async
+    from v4.nq.factory import run_nq_live_async
     asyncio.run(run_nq_live_async(
         broker_type=broker_type,
         dry_run=(broker_type == "mock"),

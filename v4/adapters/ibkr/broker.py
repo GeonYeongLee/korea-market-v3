@@ -22,7 +22,6 @@ from v4.adapters._futures_ledger import (
     update_futures_mtm,
 )
 from v4.adapters.ibkr._client import import_ibkr_module
-from v4.adapters.ibkr.feed import resolve_cme_front_month
 from v4.interfaces import ExecutionCallback, IClock, IPositionStore
 from v4.models import (
     AccountBalance,
@@ -37,7 +36,7 @@ from v4.models import (
     TickEvent,
     TradeRecord,
 )
-from v4.nq.models import round_cme_tick
+from v4.nq.models import resolve_cme_front_month, round_cme_tick
 from v4.nq.ports import IFuturesBrokerPort, RemotePositionSummary
 
 logger = logging.getLogger("korea_market.v4.adapters.ibkr.broker")

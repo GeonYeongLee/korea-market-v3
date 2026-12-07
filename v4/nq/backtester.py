@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -27,6 +27,7 @@ from v4.nq.models import (
     compute_monte_carlo,
     round_cme_tick,
 )
+from v4.nq.ports import IFuturesStrategy
 from v4.nq.strategies.quad_alpha import NqQuadAlphaStrategy
 
 
@@ -35,10 +36,11 @@ def run_nq_backtest(
     config: Optional[NqQuadConfig] = None,
     execution_mode: ExecutionMode = "pessimistic",
     precomputed: Optional[pd.DataFrame] = None,
+    strategy: Optional[IFuturesStrategy] = None,
 ) -> NqPerformanceSummary:
-    """Executes deterministic 1-minute bar backtest of NQ Quad-Alpha V1."""
+    """Executes deterministic 1-minute bar backtest of NQ Quad-Alpha V1 (or injected `IFuturesStrategy`)."""
     cfg = config or NqQuadConfig()
-    strat = NqQuadAlphaStrategy(cfg)
+    strat: IFuturesStrategy = strategy if strategy is not None else NqQuadAlphaStrategy(cfg)
     feat = precomputed if precomputed is not None else compute_causal_features(df)
 
     opens = feat["open"].values.astype(np.float64)
@@ -53,17 +55,18 @@ def run_nq_backtest(
     ts_et = feat["time_et"].values
     n = len(feat)
 
-    e1_l, e1_s = strat.e1.evaluate_vectorized(feat) if cfg.e1.enabled else (np.zeros(n, bool), np.zeros(n, bool))
-    e2_l, e2_s = strat.e2.evaluate_vectorized(feat) if cfg.e2.enabled else (np.zeros(n, bool), np.zeros(n, bool))
-    e3_l, e3_s = strat.e3.evaluate_vectorized(feat) if cfg.e3.enabled else (np.zeros(n, bool), np.zeros(n, bool))
-    e4_l, e4_s = strat.e4.evaluate_vectorized(feat) if cfg.e4.enabled else (np.zeros(n, bool), np.zeros(n, bool))
+    vec_signals: List[Tuple[Any, np.ndarray, np.ndarray]] = []
+    cand_indices: List[np.ndarray] = []
+    zeros_false = np.zeros(n, dtype=bool)
+    for eng in strat.engines:
+        if getattr(eng, "enabled", True):
+            el, es = eng.evaluate_vectorized(feat)
+            cand_indices.append(np.where(el | es)[0])
+        else:
+            el, es = zeros_false, zeros_false
+        vec_signals.append((eng, el, es))
 
-    cand = np.sort(np.unique(np.concatenate([
-        np.where(e1_l | e1_s)[0],
-        np.where(e2_l | e2_s)[0],
-        np.where(e3_l | e3_s)[0],
-        np.where(e4_l | e4_s)[0],
-    ])))
+    cand = np.sort(np.unique(np.concatenate(cand_indices))) if cand_indices else np.empty(0, dtype=np.int64)
 
     slip_e = 0.25 * cfg.slippage_mult
     slip_sl = 0.375 * cfg.slippage_mult
@@ -81,23 +84,21 @@ def run_nq_backtest(
         if day_pnl.get(d, 0.0) <= -cfg.daily_loss_limit_usd:
             continue
 
+        engine_obj: Any = None
         eng_name: Optional[str] = None
         direction = 0
-        if (e1_l[idx] ^ e1_s[idx]) and day_counts.get((d, strat.e1.name), 0) < cfg.e1.max_daily_trades:
-            if last_exit < 0 or (idx - last_exit) >= cfg.cooldown_bars:
-                eng_name = strat.e1.name
-                direction = 1 if e1_l[idx] else -1
-        if eng_name is None and (e2_l[idx] ^ e2_s[idx]) and day_counts.get((d, strat.e2.name), 0) < cfg.e2.max_daily_trades:
-            if last_exit < 0 or (idx - last_exit) >= cfg.cooldown_bars:
-                eng_name = strat.e2.name
-                direction = 1 if e2_l[idx] else -1
-        if eng_name is None and (e3_l[idx] ^ e3_s[idx]) and day_counts.get((d, strat.e3.name), 0) < cfg.e3.max_daily_trades:
-            eng_name = strat.e3.name
-            direction = 1 if e3_l[idx] else -1
-        if eng_name is None and (e4_l[idx] ^ e4_s[idx]) and day_counts.get((d, strat.e4.name), 0) < cfg.e4.max_daily_trades:
-            eng_name = strat.e4.name
-            direction = 1 if e4_l[idx] else -1
-        if eng_name is None:
+        for eng, el, es in vec_signals:
+            if not (el[idx] ^ es[idx]):
+                continue
+            if day_counts.get((d, eng.name), 0) >= getattr(eng, "max_daily_trades", 1):
+                continue
+            if getattr(eng, "requires_cooldown", False) and not (last_exit < 0 or (idx - last_exit) >= cfg.cooldown_bars):
+                continue
+            engine_obj = eng
+            eng_name = eng.name
+            direction = 1 if el[idx] else -1
+            break
+        if eng_name is None or engine_obj is None:
             continue
 
         snap = BarFeatureSnapshot(
@@ -127,8 +128,6 @@ def run_nq_backtest(
             rsi2_5m=float(feat["rsi2_5m"].values[idx]),
             ema50_5m=float(feat["ema50_5m"].values[idx]),
         )
-        engine_map = {e.name: e for e in strat.engines}
-        engine_obj = engine_map[eng_name]
         sig = engine_obj.build_params_for_bar(snap, direction)
 
         is_long = direction > 0

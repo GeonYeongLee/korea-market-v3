@@ -209,6 +209,7 @@ def main() -> None:
     nq_bt.add_argument("--moc-mode", choices=["open_and_1430", "open_1500"], default="open_and_1430", help="E3 MOC filter")
     nq_bt.add_argument("--data-dir", default=None, help="Processed NQ parquet directory")
     nq_bt.add_argument("--export-csv", default=None, help="Export NQ trades to CSV")
+    nq_bt.add_argument("--engine", choices=["fast", "event"], default="fast", help="Execution engine: fast vectorized or event-replay (live runner parity)")
 
     # nq-audit
     subparsers.add_parser("nq-audit", help="Run 10-invariant NQ Quad-Alpha V1 contract audit")

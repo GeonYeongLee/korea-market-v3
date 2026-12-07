@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, AsyncIterator, Callable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -19,52 +18,12 @@ import pandas as pd
 
 from v4.adapters.ibkr._client import import_ibkr_module
 from v4.models import BarCloseEvent, MarketEvent, MinuteBar
+from v4.nq.models import resolve_cme_front_month, resolve_kis_cme_symbol, third_friday_of_month
 from v4.nq.ports import IFuturesFeedPort
 
 logger = logging.getLogger("korea_market.v4.adapters.ibkr.feed")
 
-_QUARTERLY_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
 _ET = ZoneInfo("US/Eastern")
-
-
-def third_friday_of_month(year: int, month: int) -> date:
-    first_day = date(year, month, 1)
-    # weekday(): Monday=0 .. Friday=4
-    offset = (4 - first_day.weekday()) % 7
-    first_friday = first_day + timedelta(days=offset)
-    return first_friday + timedelta(days=14)
-
-
-def resolve_cme_front_month(symbol_root: str = "MNQ", as_of: Optional[date] = None, year_digits: int = 1) -> Tuple[str, str]:
-    """
-    Resolves active CME front-month contract `(local_symbol, YYYYMM)` for `NQ` or `MNQ`.
-    Rolls 8 calendar days before the 3rd Friday of March/June/September/December.
-    Uses active CME trade date (rolls at 18:00 ET) when `as_of` is omitted.
-    `year_digits=1` -> `NQZ6` (CME/IBKR localSymbol), `year_digits=2` -> `NQZ26` (KIS format).
-    """
-    if as_of is not None:
-        ref = as_of
-    else:
-        now_et = datetime.now(_ET)
-        ref = (now_et + timedelta(days=1)).date() if now_et.hour >= 18 else now_et.date()
-    year = ref.year
-    for y in (year, year + 1):
-        for m in (3, 6, 9, 12):
-            expiry = third_friday_of_month(y, m)
-            roll_date = expiry - timedelta(days=8)
-            if ref < roll_date:
-                code = _QUARTERLY_CODES[m]
-                yr_s = f"{y % 100:02d}" if year_digits == 2 else str(y)[-1]
-                return f"{symbol_root}{code}{yr_s}", f"{y}{m:02d}"
-    yr_s = f"{(year + 1) % 100:02d}" if year_digits == 2 else str(year + 1)[-1]
-    return f"{symbol_root}H{yr_s}", f"{year + 1}03"
-
-
-def resolve_kis_cme_symbol(symbol_root: str = "MNQ", as_of: Optional[date] = None) -> Tuple[str, str]:
-    """Resolves KIS Overseas Futures `OVRS_FUTR_FX_PDNO` symbol (2-digit year e.g. `NQZ26`, env override supported)."""
-    sym, ym = resolve_cme_front_month(symbol_root, as_of=as_of, year_digits=2)
-    env_override = os.getenv(f"KIS_FUTURES_{symbol_root.upper()}_SYMBOL", "").strip()
-    return (env_override or sym), ym
 
 
 def compute_reconnect_delay(attempt: int, base_sec: float = 2.0, cap_sec: float = 60.0) -> float:

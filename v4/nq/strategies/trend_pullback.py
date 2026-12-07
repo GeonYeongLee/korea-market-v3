@@ -16,6 +16,7 @@ from v4.nq.strategies.base import EngineSignal, INqEngine
 
 class TrendPullbackRsiEngine(INqEngine):
     name: str = "E2_RSI_PB"
+    requires_cooldown: bool = True
 
     def __init__(
         self,

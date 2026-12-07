@@ -15,7 +15,7 @@ import signal
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -25,8 +25,19 @@ from v4.audit_sink import JsonlAuditSink, NullAuditSink
 from v4.interfaces import IAuditSink, IPositionStore
 from v4.models import BarCloseEvent, MinuteBar, OrderRequest, OrderSide, OrderStatus, OrderType
 from v4.nq.data_loader import BarFeatureSnapshot, CausalFeatureTracker
-from v4.nq.models import NqQuadConfig, allocate_nq_mnq_contracts, round_cme_tick
-from v4.nq.ports import IFuturesBrokerPort, IFuturesFeedPort
+from v4.nq.models import (
+    FuturesContractSpec,
+    NqQuadConfig,
+    allocate_futures_contracts,
+    cme_nq_spec,
+    round_futures_tick,
+)
+from v4.nq.ports import (
+    IFuturesBrokerPort,
+    IFuturesFeatureTracker,
+    IFuturesFeedPort,
+    IFuturesStrategy,
+)
 from v4.nq.strategies.base import EngineSignal
 from v4.nq.strategies.quad_alpha import NqQuadAlphaStrategy
 from v4.position_store import JsonPositionStore
@@ -44,7 +55,7 @@ def _to_et_kst(dt: datetime) -> tuple[datetime, datetime]:
 
 
 _MONTH_CODE_MAP = {"H": "03", "M": "06", "U": "09", "Z": "12"}
-_SYM_CONTRACT_RE = re.compile(r"^(?:M?NQ)([HMUZ])(\d{1,2})$", re.IGNORECASE)
+_SYM_CONTRACT_RE = re.compile(r"^[A-Z0-9]+?([HMUZ])(\d{1,2})$", re.IGNORECASE)
 
 
 def _symbol_to_contract_month(symbol: str) -> Optional[str]:
@@ -133,18 +144,23 @@ class NqLiveTradingRunner:
         config: Optional[NqQuadConfig] = None,
         audit_sink: Optional[IAuditSink] = None,
         position_store: Optional[IPositionStore] = None,
+        strategy: Optional[IFuturesStrategy] = None,
+        tracker: Optional[IFuturesFeatureTracker] = None,
+        contract_spec: Optional[FuturesContractSpec] = None,
     ) -> None:
         self.feed = feed
         self.broker = broker
         self.cfg = config or NqQuadConfig()
-        self.strategy = NqQuadAlphaStrategy(self.cfg)
-        self.tracker = CausalFeatureTracker()
+        self.contract_spec: FuturesContractSpec = contract_spec or cme_nq_spec()
+        self._local_tz = ZoneInfo(self.contract_spec.timezone)
+        self.strategy: IFuturesStrategy = strategy if strategy is not None else NqQuadAlphaStrategy(self.cfg)
+        self.tracker: IFuturesFeatureTracker = tracker if tracker is not None else CausalFeatureTracker()
         self.risk_guard = DailyRiskGuard(max_daily_loss=self.cfg.daily_loss_limit_usd, max_consecutive_losses=999)
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
         self.position_store = position_store
 
-        self.nq_symbol, _ = self.broker.resolve_symbol("NQ")
-        self.mnq_symbol, _ = self.broker.resolve_symbol("MNQ")
+        self.nq_symbol, _ = self.broker.resolve_symbol(self.contract_spec.primary_root)
+        self.mnq_symbol = self.broker.resolve_symbol(self.contract_spec.micro_root)[0] if self.contract_spec.micro_root else ""
         self._cur_cme_date: Optional[str] = None
         self._daily_counts: Dict[str, int] = {}
         self._daily_pnl: float = 0.0
@@ -156,6 +172,18 @@ class NqLiveTradingRunner:
         self._warmup_bar_dts: List[datetime] = []
         self._consecutive_watchdog_alerts: int = 0
         self._running: bool = False
+
+    def request_stop(self) -> None:
+        """Signals both the runner loop and underlying feed to exit cleanly."""
+        self._running = False
+        self.feed.request_stop()
+
+    def _round_tick(self, price: float, side: str = "BUY", round_mode: Optional[str] = None) -> float:
+        return round_futures_tick(price, tick_size=self.contract_spec.tick_size, side=side, round_mode=round_mode)
+
+    def _to_local_kst(self, dt: datetime) -> tuple[datetime, datetime]:
+        local_dt = dt.astimezone(self._local_tz) if dt.tzinfo is not None else dt.replace(tzinfo=self._local_tz)
+        return local_dt, local_dt.astimezone(_KST)
 
     def _reconcile_bars_held_from_warmup(self) -> None:
         tr = self._active_trade
@@ -189,16 +217,19 @@ class NqLiveTradingRunner:
             self._cur_cme_date = last_snap.cme_date
             self._load_daily_state()
             self._reconcile_bars_held_from_warmup()
-            last_et, last_kst = _to_et_kst(bars[-1].dt)
+            last_et, last_kst = self._to_local_kst(bars[-1].dt)
+            atr5 = float(getattr(last_snap, "atr_5d", float("nan")))
+            atr14 = float(getattr(last_snap, "atr_14d", float("nan")))
+            sma20 = float(getattr(last_snap, "sma20_d", float("nan")))
             logger.info(
-                "NQ Warmup complete | bars=%d | cme_date=%s | last_ET=%s | last_KST=%s | atr_5d=%.2f | atr_14d=%.2f | sma20_d=%.2f",
+                "NQ Warmup complete | bars=%d | cme_date=%s | last_local=%s | last_KST=%s | atr_5d=%.2f | atr_14d=%.2f | sma20_d=%.2f",
                 len(bars),
                 last_snap.cme_date,
                 last_et.strftime("%Y-%m-%d %H:%M %Z"),
                 last_kst.strftime("%Y-%m-%d %H:%M KST"),
-                last_snap.atr_5d,
-                last_snap.atr_14d,
-                last_snap.sma20_d,
+                atr5,
+                atr14,
+                sma20,
             )
             self.audit_sink.emit(
                 "NQ_WARMUP",
@@ -207,20 +238,20 @@ class NqLiveTradingRunner:
                 cme_date=last_snap.cme_date,
                 last_et=last_et.isoformat(),
                 last_kst=last_kst.isoformat(),
-                atr_5d=round(last_snap.atr_5d, 4),
-                atr_14d=round(last_snap.atr_14d, 4),
-                sma20_d=round(last_snap.sma20_d, 4),
+                atr_5d=round(atr5, 4) if not math.isnan(atr5) else None,
+                atr_14d=round(atr14, 4) if not math.isnan(atr14) else None,
+                sma20_d=round(sma20, 4) if not math.isnan(sma20) else None,
             )
         else:
-            logger.warning("NQ Warmup returned 0 bars; indicators not yet initialized.")
+            logger.warning("Futures Warmup returned 0 bars; indicators not yet initialized.")
         return last_snap
 
     def _check_and_apply_rollover(self, cme_date: str, et_dt: datetime) -> bool:
-        if self._active_trade is not None:
+        if self._active_trade is not None or not self.contract_spec.rollover_enabled:
             return False
         cme_d = datetime.strptime(cme_date, "%Y-%m-%d").date()
-        new_nq, _ = self.broker.resolve_symbol("NQ", as_of=cme_d)
-        new_mnq, _ = self.broker.resolve_symbol("MNQ", as_of=cme_d)
+        new_nq, _ = self.broker.resolve_symbol(self.contract_spec.primary_root, as_of=cme_d)
+        new_mnq = self.broker.resolve_symbol(self.contract_spec.micro_root, as_of=cme_d)[0] if self.contract_spec.micro_root else ""
         if new_nq != self.nq_symbol or new_mnq != self.mnq_symbol:
             logger.info(
                 "CME Front-Month Rollover: %s/%s -> %s/%s",
@@ -372,8 +403,8 @@ class NqLiveTradingRunner:
                 "mnq_symbol": tr.mnq_symbol,
             }
             for sym in (tr.nq_symbol, tr.mnq_symbol):
-                if sym in positions:
-                    positions[sym].strategy_id = "nq_quad_alpha_v1"
+                if sym and sym in positions:
+                    positions[sym].strategy_id = str(getattr(self.strategy, "name", "nq_quad_alpha_v1"))
                     positions[sym].metadata["nq_trade"] = dict(trade_meta)
         self.position_store.save(positions)
         self._save_daily_state()
@@ -409,7 +440,7 @@ class NqLiveTradingRunner:
             entry_px = float(meta.get("entry_price") or prior_pos.avg_price or 0.0)
             sl_dist = float(meta.get("sl_dist") or 0.0)
             exit_side_str = "SELL" if direction > 0 else "BUY"
-            sl_fallback = round_cme_tick(entry_px - sl_dist if direction > 0 else entry_px + sl_dist, exit_side_str)
+            sl_fallback = self._round_tick(entry_px - sl_dist if direction > 0 else entry_px + sl_dist, exit_side_str)
             exit_px = float(fill_info[0]) if fill_info is not None else sl_fallback
             pv, comm_side = self.broker.contract_spec(sym)
             net_pnl = direction * (exit_px - entry_px) * closed_qty * pv - (2.0 * comm_side * closed_qty)
@@ -473,14 +504,16 @@ class NqLiveTradingRunner:
             return
         nq_sym = str(meta.get("nq_symbol") or self.nq_symbol)
         mnq_sym = str(meta.get("mnq_symbol") or self.mnq_symbol)
-        nq_qty = positions[nq_sym].quantity if nq_sym in positions else 0
-        mnq_qty = positions[mnq_sym].quantity if mnq_sym in positions else 0
-        # Handle any fallback NQ/MNQ symbols matching prefixes
+        nq_qty = positions[nq_sym].quantity if nq_sym and nq_sym in positions else 0
+        mnq_qty = positions[mnq_sym].quantity if mnq_sym and mnq_sym in positions else 0
+        # Handle any fallback primary/micro symbols matching prefixes
+        micro_root_up = (self.contract_spec.micro_root or "").upper()
+        prim_root_up = self.contract_spec.primary_root.upper()
         for sym, pos in nq_positions.items():
             if sym not in (nq_sym, mnq_sym):
-                if sym.upper().startswith("MNQ"):
+                if micro_root_up and sym.upper().startswith(micro_root_up):
                     mnq_sym, mnq_qty = sym, pos.quantity
-                elif sym.upper().startswith("NQ"):
+                elif sym.upper().startswith(prim_root_up):
                     nq_sym, nq_qty = sym, pos.quantity
 
         sig = EngineSignal(
@@ -552,10 +585,16 @@ class NqLiveTradingRunner:
         nq_symbol: Optional[str] = None,
         mnq_symbol: Optional[str] = None,
     ) -> LegOrderResult:
-        nq_sym = nq_symbol or self.nq_symbol
-        mnq_sym = mnq_symbol or self.mnq_symbol
+        nq_sym = nq_symbol if nq_symbol is not None else self.nq_symbol
+        mnq_sym = mnq_symbol if mnq_symbol is not None else self.mnq_symbol
         bal = self.broker.get_balance()
-        et_dt, _ = _to_et_kst(dt)
+        et_dt, _ = self._to_local_kst(dt)
+        strat_id = str(getattr(self.strategy, "name", "nq_quad_alpha_v1"))
+        ratio = (
+            max(1, int(round(self.contract_spec.primary_multiplier / self.contract_spec.micro_multiplier)))
+            if self.contract_spec.micro_multiplier > 0.0
+            else 1
+        )
 
         filled_nq = 0
         filled_mnq = 0
@@ -567,7 +606,7 @@ class NqLiveTradingRunner:
         rejected_legs: List[str] = []
 
         for is_nq, sym, qty in ((True, nq_sym, nq_qty), (False, mnq_sym, mnq_qty)):
-            if qty <= 0:
+            if qty <= 0 or not sym:
                 continue
             requested_legs += 1
             req = OrderRequest(
@@ -578,8 +617,8 @@ class NqLiveTradingRunner:
                 price=price,
                 tag=tag,
                 created_at=dt,
-                strategy_id="nq_quad_alpha_v1",
-                asset_class="US_FUTURE",
+                strategy_id=strat_id,
+                asset_class=self.contract_spec.asset_class,
                 is_entry=is_entry,
                 reduce_only=reduce_only,
             )
@@ -603,7 +642,7 @@ class NqLiveTradingRunner:
             if ev.status == OrderStatus.FILLED and ev.filled_quantity > 0:
                 net_pnl_sum += ev.net_pnl
                 exec_q = ev.filled_quantity
-                w = (10 if is_nq else 1) * exec_q
+                w = (ratio if is_nq else 1) * exec_q
                 weighted_px += ev.filled_price * w
                 total_w += w
                 if is_nq:
@@ -632,7 +671,7 @@ class NqLiveTradingRunner:
                 message=ev.message,
             )
 
-        avg_px = round_cme_tick(weighted_px / total_w, "BUY", round_mode="nearest") if total_w > 0 else round_cme_tick(price, side.value)
+        avg_px = self._round_tick(weighted_px / total_w, "BUY", round_mode="nearest") if total_w > 0 else self._round_tick(price, side.value)
         any_filled = (filled_nq + filled_mnq) > 0
         all_filled = requested_legs > 0 and filled_legs == requested_legs and not rejected_legs
         return LegOrderResult(
@@ -647,9 +686,10 @@ class NqLiveTradingRunner:
 
     async def _submit_protective_stops(self, tr: ActiveLiveTrade, sl_price: float, dt: datetime, only_symbols: Optional[set[str]] = None) -> None:
         stop_side = OrderSide.SELL if tr.signal.direction > 0 else OrderSide.BUY
-        et_dt, _ = _to_et_kst(dt)
+        et_dt, _ = self._to_local_kst(dt)
+        strat_id = str(getattr(self.strategy, "name", "nq_quad_alpha_v1"))
         for sym, qty in ((tr.nq_symbol, tr.nq_qty), (tr.mnq_symbol, tr.mnq_qty)):
-            if qty <= 0 or (only_symbols is not None and sym not in only_symbols):
+            if qty <= 0 or not sym or (only_symbols is not None and sym not in only_symbols):
                 continue
             req = OrderRequest(
                 symbol=sym,
@@ -660,8 +700,8 @@ class NqLiveTradingRunner:
                 stop_price=sl_price,
                 tag=f"PROTECT_SL_{tr.signal.engine}",
                 created_at=dt,
-                strategy_id="nq_quad_alpha_v1",
-                asset_class="US_FUTURE",
+                strategy_id=strat_id,
+                asset_class=self.contract_spec.asset_class,
                 is_entry=False,
                 reduce_only=True,
             )
@@ -756,8 +796,8 @@ class NqLiveTradingRunner:
 
         # Verify remote open positions before re-arming any STOP (no blind naked STOPs!)
         is_long = tr.signal.direction > 0
-        sl_lvl = round_cme_tick(tr.entry_price - tr.signal.sl_dist, "SELL") if is_long else round_cme_tick(tr.entry_price + tr.signal.sl_dist, "BUY")
-        et_dt, kst_dt = _to_et_kst(dt)
+        sl_lvl = self._round_tick(tr.entry_price - tr.signal.sl_dist, "SELL") if is_long else self._round_tick(tr.entry_price + tr.signal.sl_dist, "BUY")
+        et_dt, kst_dt = self._to_local_kst(dt)
         if not self.broker.is_simulated:
             summary = self.broker.query_remote_positions()
             if not summary.query_ok:
@@ -792,7 +832,8 @@ class NqLiveTradingRunner:
                         sync_req = OrderRequest(
                             symbol=sym, side=exit_side, order_type=OrderType.STOP,
                             quantity=closed_q, price=exch_px, tag="REARM_EXCHANGE_STOP",
-                            created_at=dt, strategy_id="nq_quad_alpha_v1", asset_class="US_FUTURE",
+                            created_at=dt, strategy_id=str(getattr(self.strategy, "name", "nq_quad_alpha_v1")),
+                            asset_class=self.contract_spec.asset_class,
                             is_entry=False, reduce_only=True,
                         )
                         ev_sync = self.broker.record_external_fill(f"rearm_exch_{sym}", sync_req, exch_px, dt, fill_qty=closed_q)
@@ -977,10 +1018,12 @@ class NqLiveTradingRunner:
                 return
 
             for sym, tr_q in ((tr.nq_symbol, tr.nq_qty), (tr.mnq_symbol, tr.mnq_qty)):
+                if not sym or tr_q <= 0:
+                    continue
                 rem_on_exch = min(tr_q, summary.qty_for_direction(sym, tr.signal.direction))
                 exch_closed_q = tr_q - rem_on_exch
                 if exch_closed_q > 0:
-                    sl_fallback = round_cme_tick(
+                    sl_fallback = self._round_tick(
                         tr.entry_price - tr.signal.sl_dist if tr.signal.direction > 0 else tr.entry_price + tr.signal.sl_dist,
                         exit_side.value,
                     )
@@ -1002,8 +1045,8 @@ class NqLiveTradingRunner:
                         price=exch_px,
                         tag=f"{reason}_EXCHANGE",
                         created_at=dt,
-                        strategy_id="nq_quad_alpha_v1",
-                        asset_class="US_FUTURE",
+                        strategy_id=str(getattr(self.strategy, "name", "nq_quad_alpha_v1")),
+                        asset_class=self.contract_spec.asset_class,
                         is_entry=False,
                         reduce_only=True,
                     )
@@ -1122,7 +1165,7 @@ class NqLiveTradingRunner:
         self.broker.on_bar(bar)
         snap = self.tracker.update(bar.dt, bar.open, bar.high, bar.low, bar.close, float(bar.volume))
         session_rolled, contract_rolled = self._reset_session_if_needed(snap.cme_date, bar.dt)
-        et_dt, kst_dt = _to_et_kst(bar.dt)
+        et_dt, kst_dt = self._to_local_kst(bar.dt)
         if not contract_rolled:
             contract_rolled = self._check_and_apply_rollover(snap.cme_date, et_dt)
         if contract_rolled:
@@ -1189,7 +1232,7 @@ class NqLiveTradingRunner:
             else:
                 cur_sl_d = sig.sl_dist
 
-            sl_lvl = round_cme_tick(tr.entry_price - cur_sl_d, "SELL") if is_long else round_cme_tick(tr.entry_price + cur_sl_d, "BUY")
+            sl_lvl = self._round_tick(tr.entry_price - cur_sl_d, "SELL") if is_long else self._round_tick(tr.entry_price + cur_sl_d, "BUY")
             hsl = (bar.low <= sl_lvl) if is_long else (bar.high >= sl_lvl)
             htp = (bar.high >= tr.tp_price) if is_long else (bar.low <= tr.tp_price)
 
@@ -1208,7 +1251,10 @@ class NqLiveTradingRunner:
             # Exit right on the boundary bar whose close IS eod_time (e.g. 14:49 close == 14:50:00 open,
             # or 08:24 close == 08:25:00 open for E4_ON) to avoid a 1-minute live lag vs backtest.
             bar_end_et = et_dt + timedelta(minutes=1)
-            bar_end_cme_date = (bar_end_et + timedelta(days=1)).strftime("%Y-%m-%d") if bar_end_et.hour >= 18 else bar_end_et.strftime("%Y-%m-%d")
+            if self.contract_spec.market_region == "US":
+                bar_end_cme_date = (bar_end_et + timedelta(days=1)).strftime("%Y-%m-%d") if bar_end_et.hour >= 18 else bar_end_et.strftime("%Y-%m-%d")
+            else:
+                bar_end_cme_date = bar_end_et.strftime("%Y-%m-%d")
             bar_end_t = bar_end_et.strftime("%H:%M")
             if not sig.allow_overnight:
                 if bar_end_cme_date != tr.entry_cme_date or bar_end_t >= sig.eod_time:
@@ -1241,17 +1287,19 @@ class NqLiveTradingRunner:
         if sig is None:
             return
 
-        alloc = allocate_nq_mnq_contracts(
+        alloc = allocate_futures_contracts(
+            self.contract_spec,
             sig.risk_usd,
             sig.sl_dist,
-            max_mnq_equiv=sig.max_mnq_equiv,
-            min_mnq_equiv=self.cfg.min_mnq_equiv,
-            mnq_only=self.cfg.mnq_only,
+            max_equiv=sig.max_mnq_equiv,
+            min_equiv=self.cfg.min_mnq_equiv,
+            micro_only=self.cfg.mnq_only,
         )
         side = OrderSide.BUY if sig.direction > 0 else OrderSide.SELL
-        est_ep = round_cme_tick(bar.close + (0.25 if sig.direction > 0 else -0.25), side.value)
-        est_tp = round_cme_tick(est_ep + sig.tp_dist, "SELL") if sig.direction > 0 else round_cme_tick(est_ep - sig.tp_dist, "BUY")
-        est_sl = round_cme_tick(est_ep - sig.sl_dist, "SELL") if sig.direction > 0 else round_cme_tick(est_ep + sig.sl_dist, "BUY")
+        tick_sz = self.contract_spec.tick_size
+        est_ep = self._round_tick(bar.close + (tick_sz if sig.direction > 0 else -tick_sz), side.value)
+        est_tp = self._round_tick(est_ep + sig.tp_dist, "SELL") if sig.direction > 0 else self._round_tick(est_ep - sig.tp_dist, "BUY")
+        est_sl = self._round_tick(est_ep - sig.sl_dist, "SELL") if sig.direction > 0 else self._round_tick(est_ep + sig.sl_dist, "BUY")
 
         logger.info(
             "NQ ENTRY SIGNAL [%s] %s | NQ=%d MNQ=%d | est_px=%.2f | SL=%.2f | TP=%.2f | risk=$%.2f | ET=%s | KST=%s",
@@ -1321,8 +1369,8 @@ class NqLiveTradingRunner:
             )
 
         actual_ep = res.avg_fill_price
-        tp_lvl = round_cme_tick(actual_ep + sig.tp_dist, "SELL") if sig.direction > 0 else round_cme_tick(actual_ep - sig.tp_dist, "BUY")
-        sl_lvl_init = round_cme_tick(actual_ep - sig.sl_dist, "SELL") if sig.direction > 0 else round_cme_tick(actual_ep + sig.sl_dist, "BUY")
+        tp_lvl = self._round_tick(actual_ep + sig.tp_dist, "SELL") if sig.direction > 0 else self._round_tick(actual_ep - sig.tp_dist, "BUY")
+        sl_lvl_init = self._round_tick(actual_ep - sig.sl_dist, "SELL") if sig.direction > 0 else self._round_tick(actual_ep + sig.sl_dist, "BUY")
 
         self._daily_counts[sig.engine] = self._daily_counts.get(sig.engine, 0) + 1
         self._active_trade = ActiveLiveTrade(
@@ -1402,17 +1450,24 @@ class NqLiveTradingRunner:
             if not warm_bars:
                 warm_bars = await self.feed.fetch_warmup_bars(duration_str="35 D")
             snap_warm = self.warmup_from_bars(warm_bars)
-            if not warm_bars or snap_warm is None or math.isnan(snap_warm.atr_5d) or math.isnan(snap_warm.sma20_d):
+            atr5_w = getattr(snap_warm, "atr_5d", None) if snap_warm is not None else None
+            sma20_w = getattr(snap_warm, "sma20_d", None) if snap_warm is not None else None
+            if (
+                not warm_bars
+                or snap_warm is None
+                or (isinstance(atr5_w, float) and math.isnan(atr5_w))
+                or (isinstance(sma20_w, float) and math.isnan(sma20_w))
+            ):
                 logger.error(
-                    "IBKR warmup incomplete (bars=%d, atr_5d=%s, sma20_d=%s)",
+                    "Futures warmup incomplete (bars=%d, atr_5d=%s, sma20_d=%s)",
                     len(warm_bars),
-                    snap_warm.atr_5d if snap_warm else "NaN",
-                    snap_warm.sma20_d if snap_warm else "NaN",
+                    atr5_w if atr5_w is not None else "N/A",
+                    sma20_w if sma20_w is not None else "N/A",
                 )
-                self.audit_sink.emit("NQ_WARMUP_INCOMPLETE", datetime.now(_ET), bars=len(warm_bars))
+                self.audit_sink.emit("NQ_WARMUP_INCOMPLETE", datetime.now(self._local_tz), bars=len(warm_bars))
                 if not warm_bars and not is_sim:
-                    raise RuntimeError("IBKR warmup returned 0 bars — aborting live start")
-            await self._ensure_protective_stops_armed(datetime.now(_ET))
+                    raise RuntimeError("Futures warmup returned 0 bars — aborting live start")
+            await self._ensure_protective_stops_armed(datetime.now(self._local_tz))
 
             async for ev in self.feed.stream_events():
                 if not self._running:
@@ -1454,18 +1509,9 @@ def build_futures_broker(
     port: int = 7496,
     dry_run: Optional[bool] = None,
 ) -> IFuturesBrokerPort:
-    """Factory instantiating the selected `IFuturesBrokerPort` adapter (`mock`, `ibkr`, `kis`)."""
-    eff_type = "mock" if dry_run is True else str(broker_type or "mock").strip().lower()
-    if eff_type == "mock":
-        from v4.adapters.mock_futures import MockFuturesBrokerAdapter
-        return MockFuturesBrokerAdapter(initial_capital=capital)
-    if eff_type == "ibkr":
-        from v4.adapters.ibkr import IbkrFuturesBrokerAdapter
-        return IbkrFuturesBrokerAdapter(host=host, port=port, client_id=12, initial_capital=capital)
-    if eff_type == "kis":
-        from v4.adapters.kis_futures import KisFuturesLiveBrokerAdapter
-        return KisFuturesLiveBrokerAdapter(initial_capital=capital, dry_run=False)
-    raise ValueError(f"Unsupported NQ broker_type={broker_type!r}; choose 'mock', 'ibkr', or 'kis'.")
+    """Backward-compatible delegator to `v4.nq.factory.build_futures_broker`."""
+    from v4.nq.factory import build_futures_broker as _build
+    return _build(broker_type=broker_type, capital=capital, host=host, port=port, dry_run=dry_run)
 
 
 async def run_nq_live_async(
@@ -1479,78 +1525,16 @@ async def run_nq_live_async(
     profile: str = "dual_core",
     risk_scale: float = 1.0,
 ) -> None:
-    from v4.adapters.ibkr import IbkrFuturesFeed
-
-    eff_type = "mock" if dry_run is True else str(broker_type or "mock").strip().lower()
-    logs_dir = Path("logs")
-    log_path = configure_nq_live_logging(logs_dir)
-    telemetry.setup_file_logging(level=logging.INFO)
-    date_str = datetime.now(_KST).strftime("%Y%m%d")
-
-    if eff_type == "mock":
-        audit_path = logs_dir / f"nq_mock_audit_{date_str}.jsonl"
-        pos_path = logs_dir / "nq_mock_positions_ledger.json"
-    elif eff_type == "ibkr":
-        mode_tag = "paper" if int(port) == 7497 else "live"
-        audit_path = logs_dir / f"nq_ibkr_audit_{date_str}.jsonl"
-        pos_path = logs_dir / f"nq_ibkr_{mode_tag}_positions_ledger.json"
-    else:
-        audit_path = logs_dir / f"nq_live_audit_{date_str}.jsonl"
-        pos_path = logs_dir / "nq_positions_ledger.json"
-
-    cfg = NqQuadConfig.from_profile(
-        profile=profile,
-        risk_scale=risk_scale,
-        initial_capital=capital,
+    """Backward-compatible delegator to `v4.nq.factory.run_nq_live_async`."""
+    from v4.nq.factory import run_nq_live_async as _run
+    await _run(
+        broker_type=broker_type,
+        dry_run=dry_run,
         mnq_only=mnq_only,
         moc_variant=moc_variant,
+        capital=capital,
+        host=host,
+        port=port,
+        profile=profile,
+        risk_scale=risk_scale,
     )
-    audit_sink = JsonlAuditSink(audit_path)
-    pos_store = JsonPositionStore(pos_path)
-
-    def _on_watchdog(msg: str) -> None:
-        now_et = datetime.now(_ET)
-        runner._consecutive_watchdog_alerts += 1
-        logger.error("WATCHDOG ALERT (#%d): %s", runner._consecutive_watchdog_alerts, msg)
-        audit_sink.emit(
-            "NQ_WATCHDOG_ALERT",
-            now_et,
-            count=runner._consecutive_watchdog_alerts,
-            has_active_trade=runner._active_trade is not None,
-            message=msg,
-            kst_time=now_et.astimezone(_KST).isoformat(),
-        )
-        if runner._consecutive_watchdog_alerts >= 3 and runner._active_trade is not None:
-            logger.critical(
-                "CRITICAL: %d consecutive RTH feed watchdog alerts while holding %s — exchange protective STOP remains armed!",
-                runner._consecutive_watchdog_alerts,
-                runner._active_trade.signal.engine,
-            )
-
-    feed: IFuturesFeedPort = IbkrFuturesFeed(symbol_root="NQ", host=host, port=port, on_watchdog_alert=_on_watchdog)
-    broker: IFuturesBrokerPort = build_futures_broker(eff_type, capital=capital, host=host, port=port)
-    runner = NqLiveTradingRunner(feed=feed, broker=broker, config=cfg, audit_sink=audit_sink, position_store=pos_store)
-
-    logger.info(
-        "NQ Live Persistence Files (%s) -> app_log=%s | audit_jsonl=%s | positions=%s | kis_api=%s",
-        broker.broker_name,
-        log_path,
-        audit_path,
-        pos_path,
-        telemetry.live_api_file,
-    )
-
-    def _handle_sig(*_: object) -> None:
-        runner._running = False
-        feed.request_stop()
-
-    for s in (signal.SIGINT, signal.SIGTERM):
-        try:
-            signal.signal(s, _handle_sig)
-        except Exception:
-            pass
-
-    try:
-        await runner.run(dry_run=broker.is_simulated)
-    finally:
-        telemetry.flush()

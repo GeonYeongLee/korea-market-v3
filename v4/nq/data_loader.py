@@ -62,6 +62,9 @@ def load_nq_parquet_bars(
     return df
 
 
+from v4.nq.ports import IFuturesFeatureTracker
+
+
 def compute_causal_features(df: pd.DataFrame) -> pd.DataFrame:
     """
     Computes all strictly causal features across 1-minute bars.
@@ -226,7 +229,7 @@ class BarFeatureSnapshot:
     ema50_5m: float
 
 
-class CausalFeatureTracker:
+class CausalFeatureTracker(IFuturesFeatureTracker):
     """
     Bar-by-bar stateful streaming feature calculator with 100% parity to `compute_causal_features`.
     Used both for live IBKR 1m streaming and for automated lookahead truncation audits.

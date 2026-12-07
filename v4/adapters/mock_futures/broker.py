@@ -21,7 +21,6 @@ from v4.adapters._futures_ledger import (
     compute_futures_balance,
     update_futures_mtm,
 )
-from v4.adapters.ibkr.feed import resolve_cme_front_month
 from v4.interfaces import ExecutionCallback, IClock, IPositionStore
 from v4.models import (
     AccountBalance,
@@ -36,7 +35,7 @@ from v4.models import (
     TickEvent,
     TradeRecord,
 )
-from v4.nq.models import round_cme_tick
+from v4.nq.models import FuturesContractSpec, resolve_cme_front_month, round_futures_tick
 from v4.nq.ports import IFuturesBrokerPort, RemotePositionSummary
 
 logger = logging.getLogger("korea_market.v4.adapters.mock_futures.broker")
@@ -62,10 +61,12 @@ class MockFuturesBrokerAdapter(IFuturesBrokerPort):
         initial_capital: float = 50_000.0,
         clock: Optional[IClock] = None,
         slippage_mult: float = 1.0,
+        contract_spec: Optional[FuturesContractSpec] = None,
     ) -> None:
         self.initial_capital = float(initial_capital)
         self.clock = clock or _MockWallClock()
         self.slippage_mult = float(slippage_mult)
+        self._contract_spec = contract_spec
 
         self._lock = threading.RLock()
         self._callbacks: List[ExecutionCallback] = []
@@ -100,10 +101,12 @@ class MockFuturesBrokerAdapter(IFuturesBrokerPort):
         return self._realized_pnl
 
     def resolve_symbol(self, root: str, as_of: Optional[date] = None) -> Tuple[str, str]:
+        if self._contract_spec is not None and not self._contract_spec.rollover_enabled:
+            return root, ""
         return resolve_cme_front_month(root, as_of=as_of, year_digits=2)
 
     def contract_spec(self, symbol: str) -> Tuple[float, float]:
-        return cme_contract_spec(symbol)
+        return cme_contract_spec(symbol, contract_spec=self._contract_spec)
 
     def on_execution_event(self, cb: ExecutionCallback) -> None:
         self._callbacks.append(cb)
@@ -133,11 +136,25 @@ class MockFuturesBrokerAdapter(IFuturesBrokerPort):
 
     def on_bar(self, bar: MinuteBar) -> None:
         with self._lock:
-            update_futures_mtm(self._positions, self._latest_prices, bar.symbol, bar.close, high=bar.high, low=bar.low)
+            update_futures_mtm(
+                self._positions,
+                self._latest_prices,
+                bar.symbol,
+                bar.close,
+                high=bar.high,
+                low=bar.low,
+                contract_spec=self._contract_spec,
+            )
 
     def on_tick(self, tick: TickEvent) -> None:
         with self._lock:
-            update_futures_mtm(self._positions, self._latest_prices, tick.symbol, tick.price)
+            update_futures_mtm(
+                self._positions,
+                self._latest_prices,
+                tick.symbol,
+                tick.price,
+                contract_spec=self._contract_spec,
+            )
 
     def reconcile_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
         if position_store is None:
@@ -184,6 +201,7 @@ class MockFuturesBrokerAdapter(IFuturesBrokerPort):
                 fill_px,
                 dt,
                 fill_qty=fill_qty,
+                contract_spec=self._contract_spec,
             )
         emit_order_event(self._callbacks, ev, logger)
         return ev
@@ -217,9 +235,10 @@ class MockFuturesBrokerAdapter(IFuturesBrokerPort):
             emit_order_event(self._callbacks, ev, logger)
             return ev
         tag_up = (req.tag or "").upper()
-        slip_pts = (0.375 if ("SL" in tag_up or "STOP" in tag_up) else 0.25) * self.slippage_mult
+        tick_sz = self._contract_spec.tick_size if self._contract_spec is not None else 0.25
+        slip_pts = (1.5 * tick_sz if ("SL" in tag_up or "STOP" in tag_up) else tick_sz) * self.slippage_mult
         raw = ref_px + slip_pts if req.side == OrderSide.BUY else ref_px - slip_pts
-        fill_px = round_cme_tick(raw, side=req.side.value)
+        fill_px = round_futures_tick(raw, tick_size=tick_sz, side=req.side.value)
         logger.info("[MOCK] FILLED MARKET %s %s x%d @ %.2f (oid=%s tag=%s)", req.side.value, req.symbol, req.quantity, fill_px, oid, req.tag)
         return self.record_external_fill(oid, req, fill_px, dt)
 
@@ -271,7 +290,8 @@ class MockFuturesBrokerAdapter(IFuturesBrokerPort):
                 symbol=sym, side=close_side, order_type=OrderType.MARKET,
                 quantity=orig_qty, price=pos.current_price or pos.avg_price,
                 tag=reason, created_at=self.clock.now(),
-                strategy_id=pos.strategy_id, asset_class="US_FUTURE",
+                strategy_id=pos.strategy_id,
+                asset_class=pos.asset_class or (self._contract_spec.asset_class if self._contract_spec is not None else "US_FUTURE"),
                 is_entry=False, reduce_only=True,
             )
             ev = await self.submit_order(req)

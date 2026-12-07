@@ -16,6 +16,7 @@ from v4.nq.strategies.base import EngineSignal, INqEngine
 
 class AmOrbEngine(INqEngine):
     name: str = "E1_ORB"
+    requires_cooldown: bool = True
 
     def __init__(
         self,

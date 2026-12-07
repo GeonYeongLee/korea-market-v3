@@ -45,7 +45,14 @@ from v4.models import (
     TickEvent,
     TradeRecord,
 )
-from v4.nq.models import MNQ_COMM_SIDE, MNQ_POINT_VALUE, NQ_COMM_SIDE, NQ_POINT_VALUE, round_cme_tick
+from v4.nq.models import (
+    MNQ_COMM_SIDE,
+    MNQ_POINT_VALUE,
+    NQ_COMM_SIDE,
+    NQ_POINT_VALUE,
+    resolve_kis_cme_symbol,
+    round_cme_tick,
+)
 from v4.nq.ports import IFuturesBrokerPort, RemotePositionSummary
 
 logger = logging.getLogger("korea_market.v4.adapters.kis_futures.broker")
@@ -120,7 +127,6 @@ class KisFuturesLiveBrokerAdapter(IFuturesBrokerPort):
         return self._realized_pnl
 
     def resolve_symbol(self, root: str, as_of: Optional[date] = None) -> Tuple[str, str]:
-        from v4.adapters.ibkr.feed import resolve_kis_cme_symbol
         return resolve_kis_cme_symbol(root, as_of=as_of)
 
     def contract_spec(self, symbol: str) -> tuple[float, float]:

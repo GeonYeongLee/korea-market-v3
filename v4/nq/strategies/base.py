@@ -31,6 +31,9 @@ class EngineSignal:
 
 class INqEngine(ABC):
     name: str = "base_nq_engine"
+    enabled: bool = True
+    requires_cooldown: bool = False
+    max_daily_trades: int = 1
 
     @abstractmethod
     def evaluate_vectorized(self, df: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
