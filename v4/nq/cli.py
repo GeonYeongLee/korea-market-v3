@@ -62,8 +62,14 @@ def cmd_nq_audit(console: Console) -> None:
 
 def cmd_nq_check_live(args: argparse.Namespace) -> None:
     from check_nq_live_readiness import run_nq_preflight_checks
-    broker_type = str(getattr(args, "broker", "mock") or "mock").strip().lower()
-    ok = run_nq_preflight_checks(broker_type=broker_type, skip_tws=bool(args.skip_tws), skip_kis=bool(args.skip_kis))
+    broker_type = "mock" if getattr(args, "dry_run", False) else str(getattr(args, "broker", "mock") or "mock").strip().lower()
+    ok = run_nq_preflight_checks(
+        broker_type=broker_type,
+        skip_tws=bool(args.skip_tws),
+        skip_kis=bool(args.skip_kis),
+        host=getattr(args, "host", None),
+        port=getattr(args, "port", None),
+    )
     sys.exit(0 if ok else 1)
 
 

@@ -362,3 +362,119 @@ def test_default_mock_cli_and_preflight():
         cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30,
     )
     assert res_ib.returncode != 0 and "Live Trading Refused" in res_ib.stdout
+
+
+def test_post_dip_five_confirmed_regression_fixes():
+    import inspect
+    import pytest
+    from v4.adapters.ibkr._client import import_ibkr_module
+
+    # Bug #4: IFuturesBrokerPort.cancel_order MUST declare qty: int = 1
+    sig_cancel = inspect.signature(IFuturesBrokerPort.cancel_order)
+    assert "qty" in sig_cancel.parameters and sig_cancel.parameters["qty"].default == 1
+
+    # Bug #1: import_ibkr_module & _build_contract raise ImportError when ib_async/ib_insync absent and ib_factory is None
+    with pytest.raises(ImportError):
+        import_ibkr_module()
+    live_brk_no_pkg = IbkrFuturesBrokerAdapter(port=7497)
+    with pytest.raises(ImportError):
+        live_brk_no_pkg._build_contract("MNQZ6")
+
+    # Verify fallback order: ib_async preferred, else ib_insync
+    orig_async = sys.modules.get("ib_async")
+    orig_insync = sys.modules.get("ib_insync")
+    try:
+        sys.modules["ib_insync"] = SimpleNamespace(tag="insync")
+        assert import_ibkr_module().tag == "insync"
+        sys.modules["ib_async"] = SimpleNamespace(tag="async")
+        assert import_ibkr_module().tag == "async"
+    finally:
+        if orig_async is None:
+            sys.modules.pop("ib_async", None)
+        else:
+            sys.modules["ib_async"] = orig_async
+        if orig_insync is None:
+            sys.modules.pop("ib_insync", None)
+        else:
+            sys.modules["ib_insync"] = orig_insync
+
+    async def _run():
+        et = ZoneInfo("US/Eastern")
+
+        # Bug #2: IbkrFuturesBrokerAdapter.cancel_order() polls through PendingCancel before succeeding
+        class _PendingCancelConn(_FakeIbkrTwsBrokerConn):
+            def __init__(self):
+                super().__init__()
+                self._cancel_polls_left = 0
+
+            def cancelOrder(self, ib_order):
+                self._cancel_polls_left = 2  # Still visible in openTrades for 2 polls
+                self._pending_cancel_oid = getattr(ib_order, "orderId", None)
+                return True
+
+            def openTrades(self):
+                if self._cancel_polls_left > 0:
+                    self._cancel_polls_left -= 1
+                    return list(self._open_trades)
+                pending_oid = getattr(self, "_pending_cancel_oid", None)
+                if pending_oid is not None:
+                    self._open_trades = [t for t in self._open_trades if getattr(t.order, "orderId", None) != pending_oid]
+                return list(self._open_trades)
+
+        conn2 = _PendingCancelConn()
+        brk2 = IbkrFuturesBrokerAdapter(
+            port=7497, clock=_FastClock(), ib_factory=lambda: conn2, fill_timeout_sec=0.5, fill_poll_sec=0.1,
+        )
+        await brk2.start()
+        ev_st = await brk2.submit_order(OrderRequest(
+            symbol="MNQZ6", side=OrderSide.SELL, order_type=OrderType.STOP,
+            quantity=2, price=20980.0, stop_price=20980.0, asset_class="US_FUTURE", reduce_only=True,
+            created_at=datetime(2026, 12, 3, 9, 45, tzinfo=et),
+        ))
+        assert ev_st.status == OrderStatus.PENDING
+        assert await brk2.cancel_order(ev_st.order_id, symbol="MNQZ6", qty=2) is True
+        assert brk2.get_pending_orders() == []
+
+        # Bug #3: Consecutive exit failure kill-switch records incremental flatten PnL without double-counting partial exits & resets _bars_since_exit
+        brk3 = MockFuturesBrokerAdapter(initial_capital=50_000.0)
+        brk3.clock = _FastClock()
+        orig_sub3 = brk3.submit_order
+        fail_exits = {"active": True}
+
+        async def _sub3(req: OrderRequest):
+            if fail_exits["active"] and req.reduce_only and req.order_type == OrderType.MARKET and "CONSECUTIVE_EXIT_FAILURE" not in req.tag:
+                from v4.adapters._broker_common import make_reject_event
+                return make_reject_event(req, datetime.now(et), "SIM_EXIT_FAIL")
+            return await orig_sub3(req)
+
+        brk3.submit_order = _sub3
+        r3 = NqLiveTradingRunner(feed=IbkrFuturesFeed("NQ"), broker=brk3, config=NqQuadConfig.from_profile("dual_core"))
+        r3._bars_since_exit = 500
+        sig_e = EngineSignal("E1_ORB", 1, 20.0, 40.0, 120, "14:50", False, 50, 0.55, 1100.0, 5)
+        r3.strategy.evaluate_bar = lambda *a, **kw: sig_e
+        await r3.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 9, 45, tzinfo=et), 21000.0, 21001.0, 20999.0, 21000.0, 500))
+        r3.strategy.evaluate_bar = lambda *a, **kw: None
+        assert r3._active_trade is not None
+
+        # Price drops sharply; fail twice on EOD_EXIT -> kill switch flattens at 20950.0 (net loss recorded once!)
+        await r3.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 14, 50, tzinfo=et), 20950.0, 20952.0, 20949.0, 20950.0, 500))
+        assert r3._active_trade.exit_fail_count == 1
+        await r3.process_bar(MinuteBar("NQ", datetime(2026, 12, 3, 14, 51, tzinfo=et), 20950.0, 20951.0, 20948.0, 20950.0, 500))
+        assert r3._active_trade is None
+        assert r3._bars_since_exit == 0
+        assert abs(r3._daily_pnl - brk3.realized_pnl) < 1e-6 and r3._daily_pnl < 0.0
+
+    asyncio.run(_run())
+
+    # Bug #5: nq-check-live forwards --port 7497 and respects --dry-run precedence over --broker kis
+    r_ib_chk = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "main.py"), "nq-check-live", "--broker", "ibkr", "--port", "7497", "--skip-tws"],
+        cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30,
+    )
+    assert r_ib_chk.returncode == 0 and "IBKR_PAPER" in r_ib_chk.stdout
+
+    r_dry_chk = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "main.py"), "nq-check-live", "--broker", "kis", "--dry-run", "--skip-tws"],
+        cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30,
+    )
+    assert r_dry_chk.returncode == 0 and "Broker=MOCK" in r_dry_chk.stdout

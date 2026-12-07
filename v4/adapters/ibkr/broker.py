@@ -21,6 +21,7 @@ from v4.adapters._futures_ledger import (
     compute_futures_balance,
     update_futures_mtm,
 )
+from v4.adapters.ibkr._client import import_ibkr_module
 from v4.adapters.ibkr.feed import resolve_cme_front_month
 from v4.interfaces import ExecutionCallback, IClock, IPositionStore
 from v4.models import (
@@ -162,8 +163,7 @@ class IbkrFuturesBrokerAdapter(IFuturesBrokerPort):
             if self._ib_factory is not None:
                 self._ib = self._ib_factory()
             else:
-                from ib_insync import IB
-                self._ib = IB()
+                self._ib = import_ibkr_module().IB()
         if hasattr(self._ib, "isConnected") and not self._ib.isConnected():
             await self._ib.connectAsync(self.host, self.port, clientId=self.client_id, timeout=10.0)
         logger.info("IbkrFuturesBrokerAdapter connected (%s @ %s:%d, clientId=%d)", self.broker_name, self.host, self.port, self.client_id)
@@ -223,10 +223,12 @@ class IbkrFuturesBrokerAdapter(IFuturesBrokerPort):
             return self._contract_builder(symbol)
         root, ym = _parse_cme_symbol(symbol)
         try:
-            from ib_insync import Future
-            return Future(symbol=root, lastTradeDateOrContractMonth=ym, exchange="CME", currency="USD", localSymbol=symbol)
+            mod = import_ibkr_module()
+            return mod.Future(symbol=root, lastTradeDateOrContractMonth=ym, exchange="CME", currency="USD", localSymbol=symbol)
         except ImportError:
-            return SimpleNamespace(symbol=root, lastTradeDateOrContractMonth=ym, exchange="CME", currency="USD", localSymbol=symbol)
+            if self._ib_factory is not None:
+                return SimpleNamespace(symbol=root, lastTradeDateOrContractMonth=ym, exchange="CME", currency="USD", localSymbol=symbol)
+            raise
 
     async def _qualify_contract(self, symbol: str) -> Any:
         contract = self._build_contract(symbol)
@@ -240,32 +242,33 @@ class IbkrFuturesBrokerAdapter(IFuturesBrokerPort):
         self._qualified_contracts[symbol] = contract
         return contract
 
-    @staticmethod
-    def _build_ib_order(req: OrderRequest) -> Any:
+    def _build_ib_order(self, req: OrderRequest) -> Any:
         action = "BUY" if req.side == OrderSide.BUY else "SELL"
         qty = int(req.quantity)
         try:
-            from ib_insync import LimitOrder, MarketOrder, StopLimitOrder, StopOrder
+            mod = import_ibkr_module()
             if req.order_type == OrderType.MARKET:
-                return MarketOrder(action, qty, tif="IOC")
+                return mod.MarketOrder(action, qty, tif="IOC")
             if req.order_type == OrderType.STOP:
                 stop_px = round_cme_tick(float(req.stop_price or req.price or 0.0), side=req.side.value)
-                return StopOrder(action, qty, stop_px, tif="DAY")
+                return mod.StopOrder(action, qty, stop_px, tif="DAY")
             if req.order_type == OrderType.STOP_LIMIT:
                 stop_px = round_cme_tick(float(req.stop_price or req.price or 0.0), side=req.side.value)
                 lim_px = round_cme_tick(float(req.price or stop_px), side=req.side.value)
-                return StopLimitOrder(action, qty, lim_px, stop_px, tif="DAY")
+                return mod.StopLimitOrder(action, qty, lim_px, stop_px, tif="DAY")
             lim_px = round_cme_tick(float(req.price or 0.0), side=req.side.value)
-            return LimitOrder(action, qty, lim_px, tif="DAY")
+            return mod.LimitOrder(action, qty, lim_px, tif="DAY")
         except ImportError:
-            return SimpleNamespace(
-                action=action,
-                totalQuantity=qty,
-                orderType=req.order_type.value,
-                lmtPrice=round_cme_tick(float(req.price or 0.0), side=req.side.value) if req.price else 0.0,
-                auxPrice=round_cme_tick(float(req.stop_price or req.price or 0.0), side=req.side.value) if req.order_type in (OrderType.STOP, OrderType.STOP_LIMIT) else 0.0,
-                tif="IOC" if req.order_type == OrderType.MARKET else "DAY",
-            )
+            if self._ib_factory is not None:
+                return SimpleNamespace(
+                    action=action,
+                    totalQuantity=qty,
+                    orderType=req.order_type.value,
+                    lmtPrice=round_cme_tick(float(req.price or 0.0), side=req.side.value) if req.price else 0.0,
+                    auxPrice=round_cme_tick(float(req.stop_price or req.price or 0.0), side=req.side.value) if req.order_type in (OrderType.STOP, OrderType.STOP_LIMIT) else 0.0,
+                    tif="IOC" if req.order_type == OrderType.MARKET else "DAY",
+                )
+            raise
 
     def _is_futures_contract(self, contract: Any) -> bool:
         sym = str(getattr(contract, "symbol", "") or "").strip().upper()
@@ -513,14 +516,16 @@ class IbkrFuturesBrokerAdapter(IFuturesBrokerPort):
             return False
         if cancel_res is False:
             return False
-        if self.fill_poll_sec > 0:
-            await self.clock.sleep(min(0.05, self.fill_poll_sec))
-        ok_chk, still_open = self.is_order_still_open(order_id)
-        if ok_chk and still_open:
-            return False
-        with self._lock:
-            self._pending_orders.pop(order_id, None)
-        return True
+        max_polls = max(1, int(round(self.fill_timeout_sec / max(self.fill_poll_sec, 0.01))))
+        for i in range(max_polls):
+            ok_chk, still_open = self.is_order_still_open(order_id)
+            if ok_chk and not still_open:
+                with self._lock:
+                    self._pending_orders.pop(order_id, None)
+                return True
+            if i + 1 < max_polls and self.fill_poll_sec > 0:
+                await self.clock.sleep(self.fill_poll_sec)
+        return False
 
     async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
         cancelled: List[str] = []

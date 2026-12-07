@@ -216,6 +216,9 @@ def main() -> None:
     # nq-check-live
     nq_chk = subparsers.add_parser("nq-check-live", help="Run NQ live pre-flight readiness checks")
     nq_chk.add_argument("--broker", choices=["mock", "ibkr", "kis"], default="mock", help="Target execution broker adapter (default: mock)")
+    nq_chk.add_argument("--host", default=None, help="IBKR TWS host override")
+    nq_chk.add_argument("--port", type=int, default=None, help="IBKR TWS port override (e.g. 7497 for Paper)")
+    nq_chk.add_argument("--dry-run", action="store_true", help="Force local mock pre-flight (--broker mock alias)")
     nq_chk.add_argument("--skip-tws", action="store_true", help="Skip IBKR TWS socket check")
     nq_chk.add_argument("--skip-kis", action="store_true", help="Skip KIS OTFM1411R check")
 

@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from v4.adapters.ibkr._client import import_ibkr_module
 from v4.models import BarCloseEvent, MarketEvent, MinuteBar
 from v4.nq.ports import IFuturesFeedPort
 
@@ -154,12 +155,12 @@ class IbkrFuturesFeed(IFuturesFeedPort):
     def _create_ib(self) -> Any:
         if self._ib_factory is not None:
             return self._ib_factory()
-        from ib_async import IB  # lazy import so unit tests run without TWS/ib_async installed
-        return IB()
+        return import_ibkr_module().IB()
 
     def _build_contract(self, month_yyyymm: str) -> Any:
-        from ib_async import Future
-        return Future(symbol=self.symbol_root, lastTradeDateOrContractMonth=month_yyyymm, exchange="CME", currency="USD")
+        return import_ibkr_module().Future(
+            symbol=self.symbol_root, lastTradeDateOrContractMonth=month_yyyymm, exchange="CME", currency="USD"
+        )
 
     async def start(self) -> None:
         self._ib = self._create_ib()

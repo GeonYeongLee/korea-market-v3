@@ -878,10 +878,20 @@ class NqLiveTradingRunner:
         else:
             self._active_trade = None
             self._stop_recheck_needed = False
+            self._bars_since_exit = 0
             self._sync_position_store()
             await self._unpin_feed_contract_if_needed(self._cur_cme_date, _to_et_kst(dt)[0])
             return
         self._sync_position_store()
+
+    async def _escalate_kill_switch_close(self, tr: ActiveLiveTrade, reason: str, dt: datetime) -> None:
+        """Invokes kill switch, attributes only incremental flatten PnL to `_daily_pnl`, and finalizes trade."""
+        pre_ks_pnl = self.broker.realized_pnl
+        await self.broker.emergency_kill_switch(reason)
+        ks_pnl = self.broker.realized_pnl - pre_ks_pnl
+        if ks_pnl != 0.0:
+            self._record_trade_pnl(tr.entry_cme_date, ks_pnl)
+        await self._finalize_kill_switch_close(tr, dt)
 
     async def _close_active_trade(self, reason: str, price: float, dt: datetime) -> None:
         tr = self._active_trade
@@ -928,8 +938,7 @@ class NqLiveTradingRunner:
                 fail_count=tr.exit_fail_count,
             )
             if tr.exit_fail_count >= 2:
-                await self.broker.emergency_kill_switch(f"CONSECUTIVE_STOP_CANCEL_FAIL:{reason}")
-                await self._finalize_kill_switch_close(tr, dt)
+                await self._escalate_kill_switch_close(tr, f"CONSECUTIVE_STOP_CANCEL_FAIL:{reason}", dt)
             return
 
         # 2. When remote-backed, verify remote unpaid positions so we never double-close & capture exchange stop PnL
@@ -949,8 +958,7 @@ class NqLiveTradingRunner:
                 )
                 self.audit_sink.emit("NQ_EXIT_RETRY_DEFERRED", et_dt, reason=reason, engine=tr.signal.engine, fail_count=tr.exit_fail_count)
                 if tr.exit_fail_count >= 2:
-                    await self.broker.emergency_kill_switch(f"CONSECUTIVE_REMOTE_CHECK_FAIL:{reason}")
-                    await self._finalize_kill_switch_close(tr, dt)
+                    await self._escalate_kill_switch_close(tr, f"CONSECUTIVE_REMOTE_CHECK_FAIL:{reason}", dt)
                 return
 
             opp_nq = summary.opposite_qty_for_direction(tr.nq_symbol, tr.signal.direction)
@@ -1070,8 +1078,7 @@ class NqLiveTradingRunner:
                 rejected=res.rejected_legs,
             )
             if tr.exit_fail_count >= 2:
-                await self.broker.emergency_kill_switch(f"CONSECUTIVE_EXIT_FAILURE:{reason}")
-                await self._finalize_kill_switch_close(tr, dt)
+                await self._escalate_kill_switch_close(tr, f"CONSECUTIVE_EXIT_FAILURE:{reason}", dt)
             else:
                 self._stop_recheck_needed = True
                 await self._ensure_protective_stops_armed(dt)

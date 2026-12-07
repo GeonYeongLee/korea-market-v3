@@ -109,11 +109,22 @@ def run_nq_preflight_checks(
 
 
 if __name__ == "__main__":
-    brk = "mock"
-    for idx_a, arg in enumerate(sys.argv):
-        if arg == "--broker" and idx_a + 1 < len(sys.argv):
-            brk = sys.argv[idx_a + 1]
-        elif arg.startswith("--broker="):
-            brk = arg.split("=", 1)[1]
-    ok = run_nq_preflight_checks(broker_type=brk, skip_tws="--skip-tws" in sys.argv, skip_kis="--skip-kis" in sys.argv)
+    import argparse
+
+    parser = argparse.ArgumentParser(description="NQ Live Pre-Flight Readiness Check")
+    parser.add_argument("--broker", choices=["mock", "ibkr", "kis"], default="mock")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--skip-tws", action="store_true")
+    parser.add_argument("--skip-kis", action="store_true")
+    cli_args = parser.parse_args()
+    eff_brk = "mock" if cli_args.dry_run else cli_args.broker
+    ok = run_nq_preflight_checks(
+        broker_type=eff_brk,
+        skip_tws=bool(cli_args.skip_tws),
+        skip_kis=bool(cli_args.skip_kis),
+        host=cli_args.host,
+        port=cli_args.port,
+    )
     sys.exit(0 if ok else 1)

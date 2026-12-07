@@ -100,6 +100,14 @@ class IFuturesBrokerPort(IBrokerPort):
         """Returns `(point_value_usd, commission_per_side_usd)` for `symbol`."""
 
     @abstractmethod
+    async def submit_order(self, req: OrderRequest) -> OrderEvent:
+        """Submits an entry, protective STOP, LIMIT, or reduce-only exit order."""
+
+    @abstractmethod
+    async def cancel_order(self, order_id: str, symbol: str = "", qty: int = 1) -> bool:
+        """Cancels an open futures order by order ID, symbol, and optional quantity."""
+
+    @abstractmethod
     def reconcile_positions(
         self, position_store: Optional[IPositionStore] = None
     ) -> Dict[str, Position]:
