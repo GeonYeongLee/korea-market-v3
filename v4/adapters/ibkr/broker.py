@@ -251,13 +251,13 @@ class IbkrFuturesBrokerAdapter(IFuturesBrokerPort):
                 return mod.MarketOrder(action, qty, tif="IOC")
             if req.order_type == OrderType.STOP:
                 stop_px = round_cme_tick(float(req.stop_price or req.price or 0.0), side=req.side.value)
-                return mod.StopOrder(action, qty, stop_px, tif="DAY")
+                return mod.StopOrder(action, qty, stop_px, tif="DAY", outsideRth=True)
             if req.order_type == OrderType.STOP_LIMIT:
                 stop_px = round_cme_tick(float(req.stop_price or req.price or 0.0), side=req.side.value)
                 lim_px = round_cme_tick(float(req.price or stop_px), side=req.side.value)
-                return mod.StopLimitOrder(action, qty, lim_px, stop_px, tif="DAY")
+                return mod.StopLimitOrder(action, qty, lim_px, stop_px, tif="DAY", outsideRth=True)
             lim_px = round_cme_tick(float(req.price or 0.0), side=req.side.value)
-            return mod.LimitOrder(action, qty, lim_px, tif="DAY")
+            return mod.LimitOrder(action, qty, lim_px, tif="DAY", outsideRth=True)
         except ImportError:
             if self._ib_factory is not None:
                 return SimpleNamespace(
@@ -267,6 +267,7 @@ class IbkrFuturesBrokerAdapter(IFuturesBrokerPort):
                     lmtPrice=round_cme_tick(float(req.price or 0.0), side=req.side.value) if req.price else 0.0,
                     auxPrice=round_cme_tick(float(req.stop_price or req.price or 0.0), side=req.side.value) if req.order_type in (OrderType.STOP, OrderType.STOP_LIMIT) else 0.0,
                     tif="IOC" if req.order_type == OrderType.MARKET else "DAY",
+                    outsideRth=(req.order_type != OrderType.MARKET),
                 )
             raise
 

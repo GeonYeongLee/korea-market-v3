@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from v4.adapters.ibkr import IbkrFuturesBrokerAdapter, IbkrFuturesFeed
 from v4.adapters.kis_futures import KisFuturesLiveBrokerAdapter
 from v4.adapters.mock_futures import MockFuturesBrokerAdapter
-from v4.models import MinuteBar, OrderRequest, OrderSide, OrderStatus, OrderType
+from v4.models import MinuteBar, OrderRequest, OrderSide, OrderStatus, OrderType, Position
 from v4.nq.live_runner import NqLiveTradingRunner, build_futures_broker
 from v4.nq.models import MNQ_COMM_SIDE, MNQ_POINT_VALUE, NQ_COMM_SIDE, NQ_POINT_VALUE, NqQuadConfig, round_cme_tick
 from v4.nq.ports import IFuturesBrokerPort, IFuturesFeedPort, RemotePositionSummary
@@ -478,3 +478,67 @@ def test_post_dip_five_confirmed_regression_fixes():
         cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30,
     )
     assert r_dry_chk.returncode == 0 and "Broker=MOCK" in r_dry_chk.stdout
+
+
+def test_final_outside_rth_and_kis_reconcile_direction(tmp_path, monkeypatch):
+    """Verify outsideRth=True on IBKR Globex Stop/Limit orders and KIS reconcile direction authority."""
+    dt = datetime(2026, 12, 3, 2, 0, tzinfo=ZoneInfo("US/Eastern"))
+    ib_brk = IbkrFuturesBrokerAdapter(port=7497, ib_factory=lambda: _FakeIbkrTwsBrokerConn())
+
+    reqs = [
+        OrderRequest(symbol="MNQZ26", side=OrderSide.BUY, order_type=OrderType.MARKET, quantity=1, price=21000.0, asset_class="US_FUTURE", created_at=dt),
+        OrderRequest(symbol="MNQZ26", side=OrderSide.SELL, order_type=OrderType.STOP, quantity=1, price=20980.0, stop_price=20980.0, asset_class="US_FUTURE", created_at=dt),
+        OrderRequest(symbol="MNQZ26", side=OrderSide.SELL, order_type=OrderType.LIMIT, quantity=1, price=21050.0, asset_class="US_FUTURE", created_at=dt),
+        OrderRequest(symbol="MNQZ26", side=OrderSide.SELL, order_type=OrderType.STOP_LIMIT, quantity=1, price=20979.0, stop_price=20980.0, asset_class="US_FUTURE", created_at=dt),
+    ]
+    # Test SimpleNamespace fallback branch (without ib_async installed)
+    orders_fallback = [ib_brk._build_ib_order(r) for r in reqs]
+    assert [getattr(o, "outsideRth", False) for o in orders_fallback] == [False, True, True, True]
+
+    # Test ib_async / ib_insync constructor branch
+    fake_ib_async = SimpleNamespace(
+        MarketOrder=lambda action, qty, **kw: SimpleNamespace(kind="MKT", action=action, qty=qty, **kw),
+        StopOrder=lambda action, qty, stop_px, **kw: SimpleNamespace(kind="STP", action=action, qty=qty, stop_px=stop_px, **kw),
+        StopLimitOrder=lambda action, qty, lim_px, stop_px, **kw: SimpleNamespace(kind="STP_LMT", action=action, qty=qty, lim_px=lim_px, stop_px=stop_px, **kw),
+        LimitOrder=lambda action, qty, lim_px, **kw: SimpleNamespace(kind="LMT", action=action, qty=qty, lim_px=lim_px, **kw),
+    )
+    monkeypatch.setitem(sys.modules, "ib_async", fake_ib_async)
+    orders_mod = [ib_brk._build_ib_order(r) for r in reqs]
+    assert [getattr(o, "outsideRth", False) for o in orders_mod] == [False, True, True, True]
+
+    # 1) Unknown sll_buy_dvsn_cd preserves saved short (-1) direction and persists it
+    store_unknown = JsonPositionStore(str(tmp_path / "pos_unknown.json"))
+    store_unknown.save({
+        "MNQZ26::nq_quad_alpha_v1": Position(
+            symbol="MNQZ26", quantity=2, avg_price=21000.0, current_price=21000.0,
+            strategy_id="nq_quad_alpha_v1", asset_class="US_FUTURE", venue="CME",
+            contract_multiplier=MNQ_POINT_VALUE, direction=-1,
+        )
+    })
+    kis_unknown = KisFuturesLiveBrokerAdapter(dry_run=False, initial_capital=50_000.0)
+    kis_unknown.inquire_unpaid_positions_checked = lambda: (
+        True,
+        [{"ovrs_futr_fx_pdno": "MNQZ26", "ustl_qty": "2", "sll_buy_dvsn_cd": "", "pchs_avg_pric": "21000.0"}],
+    )
+    reconciled_unknown = kis_unknown.reconcile_remote_positions(store_unknown)
+    assert reconciled_unknown["MNQZ26"].direction == -1
+
+    # 2) Authoritative KIS "01" (short) overrides stale saved +1 both in memory and in PositionStore
+    store_override = JsonPositionStore(str(tmp_path / "pos_override.json"))
+    store_override.save({
+        "MNQZ26::nq_quad_alpha_v1": Position(
+            symbol="MNQZ26", quantity=2, avg_price=21000.0, current_price=21000.0,
+            strategy_id="nq_quad_alpha_v1", asset_class="US_FUTURE", venue="CME",
+            contract_multiplier=MNQ_POINT_VALUE, direction=1,
+        )
+    })
+    kis_auth = KisFuturesLiveBrokerAdapter(dry_run=False, initial_capital=50_000.0)
+    kis_auth.inquire_unpaid_positions_checked = lambda: (
+        True,
+        [{"ovrs_futr_fx_pdno": "MNQZ26", "ustl_qty": "2", "sll_buy_dvsn_cd": "01", "pchs_avg_pric": "21000.0"}],
+    )
+    reconciled_auth = kis_auth.reconcile_remote_positions(store_override)
+    assert reconciled_auth["MNQZ26"].direction == -1
+    persisted = list(store_override.load().values())
+    assert len(persisted) == 1 and persisted[0].direction == -1
+

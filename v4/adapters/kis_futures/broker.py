@@ -458,7 +458,15 @@ class KisFuturesLiveBrokerAdapter(IFuturesBrokerPort):
                 with self._lock:
                     self._positions = by_sym
             return dict(self._positions)
+        saved_dirs: Dict[str, int] = {}
+        if position_store is not None:
+            saved_dirs = {
+                p.symbol: p.direction
+                for p in position_store.load().values()
+                if p.quantity > 0 and p.direction in (-1, 1)
+            }
         remote: Dict[str, Position] = {}
+        authoritative_dirs: Dict[str, int] = {}
         for row in rows:
             sym = str(row.get("ovrs_futr_fx_pdno") or row.get("OVRS_FUTR_FX_PDNO") or "").strip()
             qty = int(float(row.get("ustl_qty") or row.get("USTL_QTY") or 0))
@@ -467,11 +475,13 @@ class KisFuturesLiveBrokerAdapter(IFuturesBrokerPort):
             sll_buy = str(row.get("sll_buy_dvsn_cd") or row.get("SLL_BUY_DVSN_CD") or "").strip()
             if sll_buy == "02":
                 direction = 1
+                authoritative_dirs[sym] = 1
             elif sll_buy == "01":
                 direction = -1
+                authoritative_dirs[sym] = -1
             else:
-                logger.warning("OTFM1412R row for %s has unknown sll_buy_dvsn_cd=%r; defaulting direction by sign", sym, sll_buy)
-                direction = 1
+                logger.warning("OTFM1412R row for %s has unknown sll_buy_dvsn_cd=%r; preserving saved direction or defaulting +1", sym, sll_buy)
+                direction = saved_dirs.get(sym, 1)
             avg_px = float(
                 row.get("pchs_avg_pric")
                 or row.get("avg_pric")
@@ -509,10 +519,8 @@ class KisFuturesLiveBrokerAdapter(IFuturesBrokerPort):
         if position_store is not None:
             remote = position_store.reconcile_with_broker_positions(remote)
             for sym, bpos in remote.items():
-                for saved in position_store.load().values():
-                    if saved.symbol == sym:
-                        bpos.direction = saved.direction or bpos.direction
-                        break
+                if sym in authoritative_dirs:
+                    bpos.direction = authoritative_dirs[sym]
         with self._lock:
             self._positions = remote
             return dict(self._positions)
