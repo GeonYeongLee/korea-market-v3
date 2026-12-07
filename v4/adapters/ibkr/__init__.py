@@ -1,4 +1,5 @@
-"""IBKR TWS Real-Time CME Futures Feed Adapter."""
+"""IBKR TWS Real-Time CME Futures Feed & Execution Broker Adapters."""
+from v4.adapters.ibkr.broker import IbkrFuturesBrokerAdapter
 from v4.adapters.ibkr.feed import (
     IbkrFuturesFeed,
     compute_reconnect_delay,
@@ -8,6 +9,7 @@ from v4.adapters.ibkr.feed import (
 )
 
 __all__ = [
+    "IbkrFuturesBrokerAdapter",
     "IbkrFuturesFeed",
     "compute_reconnect_delay",
     "resolve_cme_front_month",

@@ -1,4 +1,4 @@
-"""KIS Overseas Futures Live Broker Adapter (OTFM3001U/3002U/3003U/1412R)."""
+"""KIS Overseas Futures Live Broker Adapter (OTFM3001U/3002U/3003U/1411R/1412R/3120R/3122R)."""
 from v4.adapters.kis_futures.broker import KisFuturesLiveBrokerAdapter
 from v4.adapters.kis_futures.orders import (
     TR_CANCEL,

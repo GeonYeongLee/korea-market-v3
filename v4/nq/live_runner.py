@@ -1,5 +1,5 @@
 """
-Live Trading Orchestrator for NQ Quad-Alpha V1 (IBKR TWS 1m Feed + KIS Overseas Futures Broker).
+Live Trading Orchestrator for NQ Quad-Alpha V1 (Pure DIP: `IFuturesFeedPort` + `IFuturesBrokerPort`).
 Reuses `CausalFeatureTracker` & `NqQuadAlphaStrategy` for 1:1 parity with the backtester,
 plus `JsonPositionStore`, `JsonlAuditSink`, `DailyRiskGuard`, and emergency kill-switch handling.
 """
@@ -21,13 +21,12 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from core import telemetry
-from v4.adapters.ibkr import IbkrFuturesFeed, resolve_cme_front_month, resolve_kis_cme_symbol
-from v4.adapters.kis_futures import KisFuturesLiveBrokerAdapter
 from v4.audit_sink import JsonlAuditSink, NullAuditSink
 from v4.interfaces import IAuditSink, IPositionStore
 from v4.models import BarCloseEvent, MinuteBar, OrderRequest, OrderSide, OrderStatus, OrderType
 from v4.nq.data_loader import BarFeatureSnapshot, CausalFeatureTracker
 from v4.nq.models import NqQuadConfig, allocate_nq_mnq_contracts, round_cme_tick
+from v4.nq.ports import IFuturesBrokerPort, IFuturesFeedPort
 from v4.nq.strategies.base import EngineSignal
 from v4.nq.strategies.quad_alpha import NqQuadAlphaStrategy
 from v4.position_store import JsonPositionStore
@@ -125,12 +124,12 @@ class ActiveLiveTrade:
 
 
 class NqLiveTradingRunner:
-    """Drives NQ Quad-Alpha V1 in real time from IBKR 1m bars -> KIS Overseas Futures orders."""
+    """Broker/feed-agnostic orchestrator driving NQ Quad-Alpha V1 via pure DIP ports."""
 
     def __init__(
         self,
-        feed: IbkrFuturesFeed,
-        broker: KisFuturesLiveBrokerAdapter,
+        feed: IFuturesFeedPort,
+        broker: IFuturesBrokerPort,
         config: Optional[NqQuadConfig] = None,
         audit_sink: Optional[IAuditSink] = None,
         position_store: Optional[IPositionStore] = None,
@@ -144,8 +143,8 @@ class NqLiveTradingRunner:
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
         self.position_store = position_store
 
-        self.nq_symbol, _ = resolve_kis_cme_symbol("NQ")
-        self.mnq_symbol, _ = resolve_kis_cme_symbol("MNQ")
+        self.nq_symbol, _ = self.broker.resolve_symbol("NQ")
+        self.mnq_symbol, _ = self.broker.resolve_symbol("MNQ")
         self._cur_cme_date: Optional[str] = None
         self._daily_counts: Dict[str, int] = {}
         self._daily_pnl: float = 0.0
@@ -220,8 +219,8 @@ class NqLiveTradingRunner:
         if self._active_trade is not None:
             return False
         cme_d = datetime.strptime(cme_date, "%Y-%m-%d").date()
-        new_nq, _ = resolve_kis_cme_symbol("NQ", as_of=cme_d)
-        new_mnq, _ = resolve_kis_cme_symbol("MNQ", as_of=cme_d)
+        new_nq, _ = self.broker.resolve_symbol("NQ", as_of=cme_d)
+        new_mnq, _ = self.broker.resolve_symbol("MNQ", as_of=cme_d)
         if new_nq != self.nq_symbol or new_mnq != self.mnq_symbol:
             logger.info(
                 "CME Front-Month Rollover: %s/%s -> %s/%s",
@@ -275,7 +274,9 @@ class NqLiveTradingRunner:
 
     def _daily_state_path(self) -> Optional[Path]:
         if isinstance(self.position_store, JsonPositionStore):
-            return self.position_store.path.with_name("nq_daily_state.json")
+            stem = self.position_store.path.stem
+            name = "nq_daily_state.json" if stem == "nq_positions_ledger" else f"{stem}_daily_state.json"
+            return self.position_store.path.with_name(name)
         return None
 
     def _save_daily_state(self) -> None:
@@ -382,7 +383,7 @@ class NqLiveTradingRunner:
         Records realized PnL into `_daily_pnl` / `risk_guard` for any previously open
         NQ/MNQ trade legs that were closed on CME (e.g., exchange STOP fill) while offline.
         """
-        if self.broker.dry_run or not getattr(self.broker, "_last_reconcile_ok", True) or not prior_positions:
+        if self.broker.is_simulated or not self.broker.last_reconcile_ok or not prior_positions:
             return
         now_et = datetime.now(_ET)
         fallback_cme_d = (now_et + timedelta(days=1)).date() if now_et.hour >= 18 else now_et.date()
@@ -403,14 +404,14 @@ class NqLiveTradingRunner:
             if closed_qty <= 0:
                 continue
             stop_oid = str((meta.get("stop_order_ids") or {}).get(sym, "") or "")
-            fill_info = self.broker._lookup_actual_fill(stop_oid) if stop_oid else None
+            fill_info = self.broker.lookup_order_fill(stop_oid) if stop_oid else None
             direction = int(meta.get("direction", prior_pos.direction or 1))
             entry_px = float(meta.get("entry_price") or prior_pos.avg_price or 0.0)
             sl_dist = float(meta.get("sl_dist") or 0.0)
             exit_side_str = "SELL" if direction > 0 else "BUY"
             sl_fallback = round_cme_tick(entry_px - sl_dist if direction > 0 else entry_px + sl_dist, exit_side_str)
             exit_px = float(fill_info[0]) if fill_info is not None else sl_fallback
-            pv, comm_side = self.broker._spec_for_symbol(sym)
+            pv, comm_side = self.broker.contract_spec(sym)
             net_pnl = direction * (exit_px - entry_px) * closed_qty * pv - (2.0 * comm_side * closed_qty)
             entry_cme_date = str(meta.get("entry_cme_date") or "")
             self._record_trade_pnl(entry_cme_date, net_pnl)
@@ -435,12 +436,12 @@ class NqLiveTradingRunner:
         """Restores daily counts/PnL and open active NQ/MNQ positions from broker/ledger after restart."""
         self._load_daily_state()
         prior_positions = self.position_store.load() if self.position_store is not None else {}
-        positions = self.broker.reconcile_remote_positions(self.position_store)
+        positions = self.broker.reconcile_positions(self.position_store)
         self._reconcile_offline_closed_legs(prior_positions, positions)
         if not positions:
-            if not self.broker.dry_run and not getattr(self.broker, "_last_reconcile_ok", True):
+            if not self.broker.is_simulated and not self.broker.last_reconcile_ok:
                 self._external_position_block = True
-                logger.critical("OTFM1412R failed and no cached ledger exists — blocking new entries fail-closed!")
+                logger.critical("Remote position query failed and no cached ledger exists — blocking new entries fail-closed!")
             else:
                 self._active_trade = None
                 self._external_position_block = False
@@ -685,8 +686,7 @@ class NqLiveTradingRunner:
 
     async def _rewarm_tracker_after_rollover(self) -> bool:
         """Re-warms CausalFeatureTracker on the newly rolled front-month contract to avoid basis-gap corruption."""
-        ib_obj = getattr(self.feed, "_ib", None)
-        if ib_obj is None or not hasattr(ib_obj, "reqHistoricalDataAsync"):
+        if not self.feed.supports_rollover_rewarm():
             return False
         try:
             warm_bars = await self.feed.fetch_warmup_bars(duration_str="35 D")
@@ -723,7 +723,7 @@ class NqLiveTradingRunner:
 
     async def _ensure_protective_stops_armed(self, dt: datetime) -> None:
         """
-        Re-arms missing/expired protective STOPs ONLY after verifying via OTFM1412R
+        Re-arms missing/expired protective STOPs ONLY after verifying via `query_remote_positions()`
         that the underlying position is genuinely still open in the expected direction.
         """
         tr = self._active_trade
@@ -731,9 +731,9 @@ class NqLiveTradingRunner:
             self._stop_recheck_needed = False
             return
         await self.broker.sync_open_orders()
-        if not self.broker.dry_run and not getattr(self.broker, "_last_sync_orders_ok", True):
+        if not self.broker.is_simulated and not self.broker.last_sync_orders_ok:
             self._stop_recheck_needed = True
-            logger.warning("Skipping protective STOP check because OTFM3120R failed (will retry next bar)")
+            logger.warning("Skipping protective STOP check because remote open-order sync failed (will retry next bar)")
             return
         pending_ids = {ev.order_id for ev in self.broker.get_pending_orders()}
         old_stop_ids = dict(tr.stop_order_ids)
@@ -754,38 +754,26 @@ class NqLiveTradingRunner:
             self._stop_recheck_needed = False
             return
 
-        # Verify remote open positions via OTFM1412R before re-arming any STOP (no blind naked STOPs!)
+        # Verify remote open positions before re-arming any STOP (no blind naked STOPs!)
         is_long = tr.signal.direction > 0
         sl_lvl = round_cme_tick(tr.entry_price - tr.signal.sl_dist, "SELL") if is_long else round_cme_tick(tr.entry_price + tr.signal.sl_dist, "BUY")
         et_dt, kst_dt = _to_et_kst(dt)
-        if not self.broker.dry_run:
-            pos_ok, unpaid_rows = self.broker.inquire_unpaid_positions_checked()
-            if not pos_ok:
+        if not self.broker.is_simulated:
+            summary = self.broker.query_remote_positions()
+            if not summary.query_ok:
                 self._stop_recheck_needed = True
-                logger.warning("OTFM1412R failed during STOP re-arm verification — skipping blind STOP placement (will retry)")
+                logger.warning("Remote position check failed during STOP re-arm verification — skipping blind STOP placement (will retry)")
                 return
-            expected_open_code = "02" if is_long else "01"
-            opp_open_code = "01" if is_long else "02"
-            same_dir_qty: Dict[str, int] = {}
-            opp_dir_qty: Dict[str, int] = {}
-            for r in unpaid_rows:
-                s = str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip()
-                q = int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0))
-                sb = str(r.get("sll_buy_dvsn_cd") or r.get("SLL_BUY_DVSN_CD") or "").strip()
-                if not s or q <= 0:
-                    continue
-                if sb == expected_open_code:
-                    same_dir_qty[s] = same_dir_qty.get(s, 0) + q
-                elif sb == opp_open_code:
-                    opp_dir_qty[s] = opp_dir_qty.get(s, 0) + q
-
-            if opp_dir_qty.get(tr.nq_symbol, 0) > 0 or opp_dir_qty.get(tr.mnq_symbol, 0) > 0:
+            opp_nq = summary.opposite_qty_for_direction(tr.nq_symbol, tr.signal.direction)
+            opp_mnq = summary.opposite_qty_for_direction(tr.mnq_symbol, tr.signal.direction)
+            if opp_nq > 0 or opp_mnq > 0:
+                opp_map = {s: q for s, q in ((tr.nq_symbol, opp_nq), (tr.mnq_symbol, opp_mnq)) if q > 0}
                 logger.critical(
                     "OPPOSITE-DIRECTION REMOTE POSITION DETECTED %s during STOP re-arm check — locking new entries!",
-                    opp_dir_qty,
+                    opp_map,
                 )
                 self._external_position_block = True
-                self.audit_sink.emit("NQ_OPPOSITE_POSITION_DETECTED", et_dt, reason="REARM_CHECK", opp_qty=opp_dir_qty)
+                self.audit_sink.emit("NQ_OPPOSITE_POSITION_DETECTED", et_dt, reason="REARM_CHECK", opp_qty=opp_map)
                 self._active_trade = None
                 self._stop_recheck_needed = False
                 self._sync_position_store()
@@ -795,10 +783,10 @@ class NqLiveTradingRunner:
             exit_side = OrderSide.SELL if is_long else OrderSide.BUY
             for sym in list(missing):
                 tr_q = tr.nq_qty if sym == tr.nq_symbol else tr.mnq_qty
-                rem_on_exch = min(tr_q, same_dir_qty.get(sym, 0))
+                rem_on_exch = min(tr_q, summary.qty_for_direction(sym, tr.signal.direction))
                 closed_q = tr_q - rem_on_exch
                 if closed_q > 0:
-                    fill_info = self.broker._lookup_actual_fill(old_stop_ids.get(sym, ""))
+                    fill_info = self.broker.lookup_order_fill(old_stop_ids.get(sym, ""))
                     exch_px = fill_info[0] if fill_info is not None else sl_lvl
                     if sym in self.broker.get_positions():
                         sync_req = OrderRequest(
@@ -807,7 +795,7 @@ class NqLiveTradingRunner:
                             created_at=dt, strategy_id="nq_quad_alpha_v1", asset_class="US_FUTURE",
                             is_entry=False, reduce_only=True,
                         )
-                        ev_sync = self.broker._apply_local_fill(f"rearm_exch_{sym}", sync_req, exch_px, dt, fill_qty=closed_q)
+                        ev_sync = self.broker.record_external_fill(f"rearm_exch_{sym}", sync_req, exch_px, dt, fill_qty=closed_q)
                         exch_realized += ev_sync.net_pnl
                     if sym == tr.nq_symbol:
                         tr.nq_qty = rem_on_exch
@@ -818,7 +806,7 @@ class NqLiveTradingRunner:
             if exch_realized != 0.0:
                 self._record_trade_pnl(tr.entry_cme_date, exch_realized)
             if tr.nq_qty == 0 and tr.mnq_qty == 0:
-                self.broker.reconcile_remote_positions(self.position_store)
+                self.broker.reconcile_positions(self.position_store)
                 logger.info(
                     "Detected exchange STOP closure during re-arm check [%s] | realized=$%+.2f",
                     tr.signal.engine, exch_realized,
@@ -867,15 +855,15 @@ class NqLiveTradingRunner:
     async def _finalize_kill_switch_close(self, tr: ActiveLiveTrade, dt: datetime) -> None:
         """Verifies remaining exposure after kill switch; retains protection if legs stay open."""
         rem_positions = (
-            self.broker.reconcile_remote_positions(self.position_store)
-            if not self.broker.dry_run
+            self.broker.reconcile_positions(self.position_store)
+            if not self.broker.is_simulated
             else self.broker.get_positions()
         )
         rem_nq = rem_positions.get(tr.nq_symbol)
         rem_mnq = rem_positions.get(tr.mnq_symbol)
         open_nq = rem_nq.quantity if (rem_nq is not None and rem_nq.quantity > 0) else 0
         open_mnq = rem_mnq.quantity if (rem_mnq is not None and rem_mnq.quantity > 0) else 0
-        if not getattr(self.broker, "_last_reconcile_ok", True):
+        if not self.broker.last_reconcile_ok:
             self._external_position_block = True
         if open_nq > 0 or open_mnq > 0:
             self._external_position_block = True
@@ -917,15 +905,8 @@ class NqLiveTradingRunner:
                 # Check if order is already filled/expired before refusing exit
                 still_open = True
                 try:
-                    if self.broker.dry_run:
-                        still_open = any(ev.order_id == oid for ev in self.broker.get_pending_orders())
-                    else:
-                        ok_ord, open_rows = self.broker.inquire_daily_orders_checked(open_only=True)
-                        if ok_ord:
-                            open_ids = {str(r.get("odno") or r.get("ODNO") or "").strip() for r in open_rows}
-                            still_open = oid in open_ids
-                        else:
-                            still_open = True
+                    ok_ord, remote_open = self.broker.is_order_still_open(oid)
+                    still_open = remote_open if ok_ord else True
                 except Exception:
                     still_open = True
                 if not still_open:
@@ -951,19 +932,19 @@ class NqLiveTradingRunner:
                 await self._finalize_kill_switch_close(tr, dt)
             return
 
-        # 2. In real mode, verify remote unpaid positions so we never double-close & always capture exchange stop PnL
+        # 2. When remote-backed, verify remote unpaid positions so we never double-close & capture exchange stop PnL
         exit_side = OrderSide.SELL if tr.signal.direction > 0 else OrderSide.BUY
         close_nq_qty = tr.nq_qty
         close_mnq_qty = tr.mnq_qty
         exch_realized = 0.0
-        if not self.broker.dry_run:
-            query_ok, rows = self.broker.inquire_unpaid_positions_checked()
-            if not query_ok:
+        if not self.broker.is_simulated:
+            summary = self.broker.query_remote_positions()
+            if not summary.query_ok:
                 tr.exit_fail_count += 1
                 self._stop_recheck_needed = True
                 self._sync_position_store()
                 logger.error(
-                    "OTFM1412R unpaid positions query failed during close [%s] — deferring close to avoid naked reverse (fail=%d)",
+                    "Remote positions query failed during close [%s] — deferring close to avoid naked reverse (fail=%d)",
                     reason, tr.exit_fail_count,
                 )
                 self.audit_sink.emit("NQ_EXIT_RETRY_DEFERRED", et_dt, reason=reason, engine=tr.signal.engine, fail_count=tr.exit_fail_count)
@@ -972,42 +953,30 @@ class NqLiveTradingRunner:
                     await self._finalize_kill_switch_close(tr, dt)
                 return
 
-            expected_open_code = "02" if tr.signal.direction > 0 else "01"
-            opp_open_code = "01" if tr.signal.direction > 0 else "02"
-            remote_qty: Dict[str, int] = {}
-            opp_qty: Dict[str, int] = {}
-            for r in rows:
-                s = str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip()
-                q = int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0))
-                sb = str(r.get("sll_buy_dvsn_cd") or r.get("SLL_BUY_DVSN_CD") or "").strip()
-                if not s or q <= 0:
-                    continue
-                if sb == expected_open_code or not sb:
-                    remote_qty[s] = remote_qty.get(s, 0) + q
-                elif sb == opp_open_code:
-                    opp_qty[s] = opp_qty.get(s, 0) + q
-
-            if opp_qty.get(tr.nq_symbol, 0) > 0 or opp_qty.get(tr.mnq_symbol, 0) > 0:
+            opp_nq = summary.opposite_qty_for_direction(tr.nq_symbol, tr.signal.direction)
+            opp_mnq = summary.opposite_qty_for_direction(tr.mnq_symbol, tr.signal.direction)
+            if opp_nq > 0 or opp_mnq > 0:
+                opp_map = {s: q for s, q in ((tr.nq_symbol, opp_nq), (tr.mnq_symbol, opp_mnq)) if q > 0}
                 logger.critical(
                     "OPPOSITE-DIRECTION REMOTE POSITION DETECTED %s during close [%s] — aborting exit to prevent doubling flip!",
-                    opp_qty, reason,
+                    opp_map, reason,
                 )
                 self._external_position_block = True
-                self.audit_sink.emit("NQ_OPPOSITE_POSITION_DETECTED", et_dt, reason=reason, opp_qty=opp_qty)
+                self.audit_sink.emit("NQ_OPPOSITE_POSITION_DETECTED", et_dt, reason=reason, opp_qty=opp_map)
                 self._active_trade = None
                 self._stop_recheck_needed = False
                 self._sync_position_store()
                 return
 
             for sym, tr_q in ((tr.nq_symbol, tr.nq_qty), (tr.mnq_symbol, tr.mnq_qty)):
-                rem_on_exch = min(tr_q, remote_qty.get(sym, 0))
+                rem_on_exch = min(tr_q, summary.qty_for_direction(sym, tr.signal.direction))
                 exch_closed_q = tr_q - rem_on_exch
                 if exch_closed_q > 0:
                     sl_fallback = round_cme_tick(
                         tr.entry_price - tr.signal.sl_dist if tr.signal.direction > 0 else tr.entry_price + tr.signal.sl_dist,
                         exit_side.value,
                     )
-                    fill_info = self.broker._lookup_actual_fill(prev_stop_ids.get(sym, ""))
+                    fill_info = self.broker.lookup_order_fill(prev_stop_ids.get(sym, ""))
                     exch_px = (
                         fill_info[0]
                         if fill_info is not None
@@ -1031,14 +1000,14 @@ class NqLiveTradingRunner:
                         reduce_only=True,
                     )
                     if sym in self.broker.get_positions():
-                        ev_sync = self.broker._apply_local_fill(f"exch_{sym}_{tr.bars_held}", sync_req, exch_px, dt, fill_qty=exch_closed_q)
+                        ev_sync = self.broker.record_external_fill(f"exch_{sym}_{tr.bars_held}", sync_req, exch_px, dt, fill_qty=exch_closed_q)
                         exch_realized += ev_sync.net_pnl
 
-            close_nq_qty = min(tr.nq_qty, remote_qty.get(tr.nq_symbol, 0))
-            close_mnq_qty = min(tr.mnq_qty, remote_qty.get(tr.mnq_symbol, 0))
+            close_nq_qty = min(tr.nq_qty, summary.qty_for_direction(tr.nq_symbol, tr.signal.direction))
+            close_mnq_qty = min(tr.mnq_qty, summary.qty_for_direction(tr.mnq_symbol, tr.signal.direction))
             if close_nq_qty == 0 and close_mnq_qty == 0:
                 self._record_trade_pnl(tr.entry_cme_date, exch_realized)
-                self.broker.reconcile_remote_positions(self.position_store)
+                self.broker.reconcile_positions(self.position_store)
                 logger.info(
                     "NQ EXCHANGE-CLOSED EXIT [%s] engine=%s | exch_realized=$%+.2f | daily_pnl=$%+.2f",
                     reason, tr.signal.engine, exch_realized, self._daily_pnl,
@@ -1320,15 +1289,15 @@ class NqLiveTradingRunner:
             self._external_position_block = True
             logger.critical("Entry encountered FILL_UNVERIFIED (%s) — fail-closed flatten & locking new entries!", res.rejected_legs)
             self.audit_sink.emit("NQ_FILL_UNVERIFIED_LOCK", et_dt, engine=sig.engine, rejected=res.rejected_legs)
-            pre_ks_pnl = float(getattr(self.broker, "_realized_pnl", 0.0) or 0.0)
-            if not self.broker.dry_run:
-                await self.broker.clock.sleep(0.5)
+            pre_ks_pnl = self.broker.realized_pnl
+            if not self.broker.is_simulated:
+                await self.broker.settle_delay(0.5)
             await self.broker.emergency_kill_switch(f"ENTRY_FILL_UNVERIFIED:{sig.engine}")
-            ks_pnl = float(getattr(self.broker, "_realized_pnl", 0.0) or 0.0) - pre_ks_pnl
+            ks_pnl = self.broker.realized_pnl - pre_ks_pnl
             if ks_pnl != 0.0:
                 self._record_trade_pnl(snap.cme_date, ks_pnl)
-            if not self.broker.dry_run:
-                self.broker.reconcile_remote_positions(self.position_store)
+            if not self.broker.is_simulated:
+                self.broker.reconcile_positions(self.position_store)
             self._active_trade = None
             self._stop_recheck_needed = False
             self._sync_position_store()
@@ -1375,14 +1344,16 @@ class NqLiveTradingRunner:
             )
             self._sync_position_store()
 
-    async def run(self, dry_run: bool = True) -> None:
+    async def run(self, dry_run: Optional[bool] = None) -> None:
         self._running = True
+        is_sim = self.broker.is_simulated if dry_run is None else bool(dry_run)
         now_et, now_kst = _to_et_kst(datetime.now(_ET))
         logger.info(
-            "NQ Live Runner START | profile=%s | risk_scale=%.2f | dry_run=%s | mnq_only=%s | NQ=%s | MNQ=%s | capital=$%.0f | daily_loss_limit=$%.0f | ET=%s | KST=%s",
+            "NQ Live Runner START | broker=%s | profile=%s | risk_scale=%.2f | simulated=%s | mnq_only=%s | NQ=%s | MNQ=%s | capital=$%.0f | daily_loss_limit=$%.0f | ET=%s | KST=%s",
+            self.broker.broker_name,
             self.cfg.profile,
             self.cfg.risk_scale,
-            dry_run,
+            is_sim,
             self.cfg.mnq_only,
             self.nq_symbol,
             self.mnq_symbol,
@@ -1394,9 +1365,10 @@ class NqLiveTradingRunner:
         self.audit_sink.emit(
             "NQ_STARTUP",
             now_et,
+            broker=self.broker.broker_name,
             profile=self.cfg.profile,
             risk_scale=self.cfg.risk_scale,
-            dry_run=dry_run,
+            dry_run=is_sim,
             mnq_only=self.cfg.mnq_only,
             nq_symbol=self.nq_symbol,
             mnq_symbol=self.mnq_symbol,
@@ -1405,7 +1377,8 @@ class NqLiveTradingRunner:
             kst_time=now_kst.isoformat(),
         )
         try:
-            # 1. Reconcile persisted/remote positions FIRST so any open pre-roll contract pins the IBKR feed
+            # 1. Connect broker (if remote) & reconcile persisted/remote positions BEFORE pinning IBKR feed
+            await self.broker.start()
             await self.broker.sync_open_orders()
             self.reconcile_startup_state()
             if self._active_trade is not None and self.feed.contract_month is None:
@@ -1430,7 +1403,7 @@ class NqLiveTradingRunner:
                     snap_warm.sma20_d if snap_warm else "NaN",
                 )
                 self.audit_sink.emit("NQ_WARMUP_INCOMPLETE", datetime.now(_ET), bars=len(warm_bars))
-                if not warm_bars and not dry_run:
+                if not warm_bars and not is_sim:
                     raise RuntimeError("IBKR warmup returned 0 bars — aborting live start")
             await self._ensure_protective_stops_armed(datetime.now(_ET))
 
@@ -1447,7 +1420,8 @@ class NqLiveTradingRunner:
             self._running = False
             stop_et, stop_kst = _to_et_kst(datetime.now(_ET))
             logger.info(
-                "NQ Live Runner SHUTDOWN | daily_pnl=$%+.2f | ET=%s | KST=%s",
+                "NQ Live Runner SHUTDOWN | broker=%s | daily_pnl=$%+.2f | ET=%s | KST=%s",
+                self.broker.broker_name,
                 self._daily_pnl,
                 stop_et.strftime("%Y-%m-%d %H:%M %Z"),
                 stop_kst.strftime("%Y-%m-%d %H:%M KST"),
@@ -1455,15 +1429,41 @@ class NqLiveTradingRunner:
             self.audit_sink.emit(
                 "NQ_SHUTDOWN",
                 stop_et,
+                broker=self.broker.broker_name,
                 daily_pnl=round(self._daily_pnl, 2),
                 kst_time=stop_kst.isoformat(),
             )
-            await self.feed.stop()
-            self.audit_sink.close()
+            try:
+                await self.feed.stop()
+            finally:
+                await self.broker.stop()
+                self.audit_sink.close()
+
+
+def build_futures_broker(
+    broker_type: str = "mock",
+    capital: float = 50_000.0,
+    host: str = "127.0.0.1",
+    port: int = 7496,
+    dry_run: Optional[bool] = None,
+) -> IFuturesBrokerPort:
+    """Factory instantiating the selected `IFuturesBrokerPort` adapter (`mock`, `ibkr`, `kis`)."""
+    eff_type = "mock" if dry_run is True else str(broker_type or "mock").strip().lower()
+    if eff_type == "mock":
+        from v4.adapters.mock_futures import MockFuturesBrokerAdapter
+        return MockFuturesBrokerAdapter(initial_capital=capital)
+    if eff_type == "ibkr":
+        from v4.adapters.ibkr import IbkrFuturesBrokerAdapter
+        return IbkrFuturesBrokerAdapter(host=host, port=port, client_id=12, initial_capital=capital)
+    if eff_type == "kis":
+        from v4.adapters.kis_futures import KisFuturesLiveBrokerAdapter
+        return KisFuturesLiveBrokerAdapter(initial_capital=capital, dry_run=False)
+    raise ValueError(f"Unsupported NQ broker_type={broker_type!r}; choose 'mock', 'ibkr', or 'kis'.")
 
 
 async def run_nq_live_async(
-    dry_run: bool = True,
+    broker_type: str = "mock",
+    dry_run: Optional[bool] = None,
     mnq_only: bool = False,
     moc_variant: str = "open_and_1430",
     capital: float = 50_000.0,
@@ -1472,12 +1472,24 @@ async def run_nq_live_async(
     profile: str = "dual_core",
     risk_scale: float = 1.0,
 ) -> None:
+    from v4.adapters.ibkr import IbkrFuturesFeed
+
+    eff_type = "mock" if dry_run is True else str(broker_type or "mock").strip().lower()
     logs_dir = Path("logs")
     log_path = configure_nq_live_logging(logs_dir)
     telemetry.setup_file_logging(level=logging.INFO)
     date_str = datetime.now(_KST).strftime("%Y%m%d")
-    audit_path = logs_dir / f"nq_live_audit_{date_str}.jsonl"
-    pos_path = logs_dir / "nq_positions_ledger.json"
+
+    if eff_type == "mock":
+        audit_path = logs_dir / f"nq_mock_audit_{date_str}.jsonl"
+        pos_path = logs_dir / "nq_mock_positions_ledger.json"
+    elif eff_type == "ibkr":
+        mode_tag = "paper" if int(port) == 7497 else "live"
+        audit_path = logs_dir / f"nq_ibkr_audit_{date_str}.jsonl"
+        pos_path = logs_dir / f"nq_ibkr_{mode_tag}_positions_ledger.json"
+    else:
+        audit_path = logs_dir / f"nq_live_audit_{date_str}.jsonl"
+        pos_path = logs_dir / "nq_positions_ledger.json"
 
     cfg = NqQuadConfig.from_profile(
         profile=profile,
@@ -1508,12 +1520,13 @@ async def run_nq_live_async(
                 runner._active_trade.signal.engine,
             )
 
-    feed = IbkrFuturesFeed(symbol_root="NQ", host=host, port=port, on_watchdog_alert=_on_watchdog)
-    broker = KisFuturesLiveBrokerAdapter(initial_capital=capital, dry_run=dry_run)
+    feed: IFuturesFeedPort = IbkrFuturesFeed(symbol_root="NQ", host=host, port=port, on_watchdog_alert=_on_watchdog)
+    broker: IFuturesBrokerPort = build_futures_broker(eff_type, capital=capital, host=host, port=port)
     runner = NqLiveTradingRunner(feed=feed, broker=broker, config=cfg, audit_sink=audit_sink, position_store=pos_store)
 
     logger.info(
-        "NQ Live Persistence Files -> app_log=%s | audit_jsonl=%s | positions=%s | kis_api=%s",
+        "NQ Live Persistence Files (%s) -> app_log=%s | audit_jsonl=%s | positions=%s | kis_api=%s",
+        broker.broker_name,
         log_path,
         audit_path,
         pos_path,
@@ -1531,6 +1544,6 @@ async def run_nq_live_async(
             pass
 
     try:
-        await runner.run(dry_run=dry_run)
+        await runner.run(dry_run=broker.is_simulated)
     finally:
         telemetry.flush()

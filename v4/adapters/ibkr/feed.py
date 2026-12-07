@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from v4.interfaces import IRealtimeFeedPort
 from v4.models import BarCloseEvent, MarketEvent, MinuteBar
+from v4.nq.ports import IFuturesFeedPort
 
 logger = logging.getLogger("korea_market.v4.adapters.ibkr.feed")
 
@@ -118,7 +118,7 @@ def _bar_to_minute_bar(symbol: str, bar: Any, source: str = "IBKR_TWS") -> Minut
     )
 
 
-class IbkrFuturesFeed(IRealtimeFeedPort):
+class IbkrFuturesFeed(IFuturesFeedPort):
     """Async IBKR TWS 1-minute completed-bar streamer with warm-up & heartbeat watchdog."""
 
     def __init__(
@@ -260,6 +260,9 @@ class IbkrFuturesFeed(IRealtimeFeedPort):
 
     def request_stop(self) -> None:
         self._running = False
+
+    def supports_rollover_rewarm(self) -> bool:
+        return bool(self._ib is not None and hasattr(self._ib, "reqHistoricalDataAsync"))
 
     async def stop(self) -> None:
         self._running = False

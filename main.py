@@ -215,20 +215,22 @@ def main() -> None:
 
     # nq-check-live
     nq_chk = subparsers.add_parser("nq-check-live", help="Run NQ live pre-flight readiness checks")
+    nq_chk.add_argument("--broker", choices=["mock", "ibkr", "kis"], default="mock", help="Target execution broker adapter (default: mock)")
     nq_chk.add_argument("--skip-tws", action="store_true", help="Skip IBKR TWS socket check")
-    nq_chk.add_argument("--skip-kis", action="store_true", help="Skip KIS OTFM1412R check")
+    nq_chk.add_argument("--skip-kis", action="store_true", help="Skip KIS OTFM1411R check")
 
     # nq-live
-    nq_lv = subparsers.add_parser("nq-live", help="Run NQ Dual-Core / Quad-Alpha V1 live runner (IBKR Feed + KIS Futures)")
+    nq_lv = subparsers.add_parser("nq-live", help="Run NQ Dual-Core / Quad-Alpha V1 live runner (IBKR 1m Feed + Mock/IBKR/KIS Broker)")
+    nq_lv.add_argument("--broker", choices=["mock", "ibkr", "kis"], default="mock", help="Execution broker adapter (default: mock)")
     nq_lv.add_argument("--profile", choices=["dual_core", "quad_alpha"], default="dual_core", help="Engine profile (default: dual_core)")
     nq_lv.add_argument("--risk-scale", type=float, default=1.0, help="Risk scaling multiplier e.g. 0.5")
-    nq_lv.add_argument("--yes", action="store_true", help="Confirm real KIS overseas futures execution")
-    nq_lv.add_argument("--dry-run", action="store_true", help="Simulate orders locally without sending to KIS")
+    nq_lv.add_argument("--yes", action="store_true", help="Confirm live real-money execution (required for KIS or IBKR live port)")
+    nq_lv.add_argument("--dry-run", action="store_true", help="Force local mock execution broker (--broker mock alias)")
     nq_lv.add_argument("--mnq-only", action="store_true", help="Force MNQ-only orders")
     nq_lv.add_argument("--moc-mode", choices=["open_and_1430", "open_1500"], default="open_and_1430", help="E3 MOC filter")
     nq_lv.add_argument("--capital", type=float, default=50_000.0, help="Initial capital USD")
     nq_lv.add_argument("--host", default="127.0.0.1", help="IBKR TWS host")
-    nq_lv.add_argument("--port", type=int, default=7496, help="IBKR TWS port")
+    nq_lv.add_argument("--port", type=int, default=7496, help="IBKR TWS port (7496 live, 7497 paper)")
 
     args = parser.parse_args()
 

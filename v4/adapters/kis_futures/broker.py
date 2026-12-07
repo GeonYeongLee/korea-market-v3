@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -31,7 +31,7 @@ from v4.adapters.kis_futures.orders import (
     build_cancel_payload,
     build_order_payload,
 )
-from v4.interfaces import ExecutionCallback, IBrokerPort, IClock, IPositionStore
+from v4.interfaces import ExecutionCallback, IClock, IPositionStore
 from v4.models import (
     AccountBalance,
     ExecutionMode,
@@ -46,6 +46,7 @@ from v4.models import (
     TradeRecord,
 )
 from v4.nq.models import MNQ_COMM_SIDE, MNQ_POINT_VALUE, NQ_COMM_SIDE, NQ_POINT_VALUE, round_cme_tick
+from v4.nq.ports import IFuturesBrokerPort, RemotePositionSummary
 
 logger = logging.getLogger("korea_market.v4.adapters.kis_futures.broker")
 _KST = ZoneInfo("Asia/Seoul")
@@ -63,8 +64,8 @@ class _WallClock(IClock):
         await asyncio.sleep(seconds)
 
 
-class KisFuturesLiveBrokerAdapter(IBrokerPort):
-    """Canonical `IBrokerPort` for KIS Overseas Futures (CME NQ/MNQ)."""
+class KisFuturesLiveBrokerAdapter(IFuturesBrokerPort):
+    """Canonical `IFuturesBrokerPort` for KIS Overseas Futures (CME NQ/MNQ)."""
 
     def __init__(
         self,
@@ -97,6 +98,100 @@ class KisFuturesLiveBrokerAdapter(IBrokerPort):
         self._killed: bool = False
         self._last_reconcile_ok: bool = True
         self._last_sync_orders_ok: bool = True
+
+    @property
+    def is_simulated(self) -> bool:
+        return self.dry_run
+
+    @property
+    def broker_name(self) -> str:
+        return "KIS_DRY_RUN" if self.dry_run else "KIS_REAL"
+
+    @property
+    def last_reconcile_ok(self) -> bool:
+        return self._last_reconcile_ok
+
+    @property
+    def last_sync_orders_ok(self) -> bool:
+        return self._last_sync_orders_ok
+
+    @property
+    def realized_pnl(self) -> float:
+        return self._realized_pnl
+
+    def resolve_symbol(self, root: str, as_of: Optional[date] = None) -> Tuple[str, str]:
+        from v4.adapters.ibkr.feed import resolve_kis_cme_symbol
+        return resolve_kis_cme_symbol(root, as_of=as_of)
+
+    def contract_spec(self, symbol: str) -> tuple[float, float]:
+        return self._spec_for_symbol(symbol)
+
+    def reconcile_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
+        return self.reconcile_remote_positions(position_store)
+
+    def query_remote_positions(self) -> RemotePositionSummary:
+        long_qty: Dict[str, int] = {}
+        short_qty: Dict[str, int] = {}
+        if self.dry_run:
+            with self._lock:
+                for p in self._positions.values():
+                    if p.quantity <= 0:
+                        continue
+                    if p.direction > 0:
+                        long_qty[p.symbol] = long_qty.get(p.symbol, 0) + int(p.quantity)
+                    else:
+                        short_qty[p.symbol] = short_qty.get(p.symbol, 0) + int(p.quantity)
+            return RemotePositionSummary(query_ok=True, long_qty=long_qty, short_qty=short_qty)
+
+        ok, rows = self.inquire_unpaid_positions_checked()
+        if not ok:
+            return RemotePositionSummary(query_ok=False)
+        with self._lock:
+            local_snapshot = dict(self._positions)
+        for r in rows:
+            sym = str(r.get("ovrs_futr_fx_pdno") or r.get("OVRS_FUTR_FX_PDNO") or "").strip()
+            qty = int(float(r.get("ustl_qty") or r.get("USTL_QTY") or 0))
+            if not sym or qty <= 0:
+                continue
+            sb = str(r.get("sll_buy_dvsn_cd") or r.get("SLL_BUY_DVSN_CD") or "").strip()
+            if sb == "02":
+                long_qty[sym] = long_qty.get(sym, 0) + qty
+            elif sb == "01":
+                short_qty[sym] = short_qty.get(sym, 0) + qty
+            else:
+                local_pos = local_snapshot.get(sym)
+                if local_pos is not None and local_pos.direction < 0:
+                    short_qty[sym] = short_qty.get(sym, 0) + qty
+                else:
+                    long_qty[sym] = long_qty.get(sym, 0) + qty
+        return RemotePositionSummary(query_ok=True, long_qty=long_qty, short_qty=short_qty)
+
+    def is_order_still_open(self, order_id: str) -> Tuple[bool, bool]:
+        if self.dry_run:
+            with self._lock:
+                return True, any(ev.order_id == order_id for ev in self._pending_orders.values())
+        ok_ord, open_rows = self.inquire_daily_orders_checked(open_only=True)
+        if not ok_ord:
+            return False, True
+        open_ids = {str(r.get("odno") or r.get("ODNO") or "").strip() for r in open_rows}
+        return True, (order_id in open_ids)
+
+    def lookup_order_fill(self, order_id: str) -> Optional[Tuple[float, int]]:
+        return self._lookup_actual_fill(order_id)
+
+    def record_external_fill(
+        self, order_id: str, req: OrderRequest, fill_px: float, dt: datetime, fill_qty: Optional[int] = None
+    ) -> OrderEvent:
+        return self._apply_local_fill(order_id, req, fill_px, dt, fill_qty=fill_qty)
+
+    async def settle_delay(self, seconds: float) -> None:
+        if seconds > 0:
+            await self.clock.sleep(seconds)
+
+    def check_connectivity(self) -> Tuple[bool, str]:
+        res = self.inquire_margin_detail()
+        ok = str(res.get("rt_cd", "")) == "0"
+        return ok, f"OTFM1411R rt_cd={res.get('rt_cd')} msg={res.get('msg1', '')}"
 
     def on_execution_event(self, cb: ExecutionCallback) -> None:
         self._callbacks.append(cb)

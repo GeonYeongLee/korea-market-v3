@@ -62,20 +62,29 @@ def cmd_nq_audit(console: Console) -> None:
 
 def cmd_nq_check_live(args: argparse.Namespace) -> None:
     from check_nq_live_readiness import run_nq_preflight_checks
-    ok = run_nq_preflight_checks(skip_tws=bool(args.skip_tws), skip_kis=bool(args.skip_kis))
+    broker_type = str(getattr(args, "broker", "mock") or "mock").strip().lower()
+    ok = run_nq_preflight_checks(broker_type=broker_type, skip_tws=bool(args.skip_tws), skip_kis=bool(args.skip_kis))
     sys.exit(0 if ok else 1)
 
 
 def cmd_nq_live(args: argparse.Namespace, console: Console) -> None:
-    if not args.dry_run and not args.yes:
+    broker_type = "mock" if args.dry_run else str(getattr(args, "broker", "mock") or "mock").strip().lower()
+    if broker_type == "kis" and not args.yes:
         console.print(Panel(
-            "[bold red]🚨 Safety Guard: Real KIS Overseas Futures execution requires '--yes' (or use '--dry-run').[/bold red]",
+            "[bold red]🚨 Safety Guard: Real KIS Overseas Futures execution requires '--yes' (or use default '--broker mock').[/bold red]",
+            title="Live Trading Refused", border_style="red",
+        ))
+        sys.exit(1)
+    if broker_type == "ibkr" and int(args.port) != 7497 and not args.yes:
+        console.print(Panel(
+            f"[bold red]🚨 Safety Guard: IBKR live execution on port {args.port} requires '--yes' (use '--port 7497' for IBKR Paper or default '--broker mock').[/bold red]",
             title="Live Trading Refused", border_style="red",
         ))
         sys.exit(1)
     from v4.nq.live_runner import run_nq_live_async
     asyncio.run(run_nq_live_async(
-        dry_run=bool(args.dry_run),
+        broker_type=broker_type,
+        dry_run=(broker_type == "mock"),
         mnq_only=bool(args.mnq_only),
         moc_variant=str(args.moc_mode),
         capital=float(args.capital),
