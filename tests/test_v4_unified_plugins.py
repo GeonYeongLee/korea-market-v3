@@ -480,3 +480,47 @@ def test_architectural_isolation_invariants() -> None:
     for py in spot_files:
         imps = _collect_imports(py)
         assert not any(m.startswith(forbidden) for m in imps), f"Spot isolation violation in {py}: {imps}"
+
+
+def test_parquet_replay_feed_warmup_and_end_date_partitioning() -> None:
+    """Ensure warmup_bars_count and end_date never overlap or leak future bars."""
+    et = ZoneInfo("US/Eastern")
+    idx = pd.date_range("2026-11-23 09:30", periods=100, freq="1min", tz=et)
+    idx = idx.append(pd.date_range("2026-11-24 09:30", periods=100, freq="1min", tz=et))
+    df = pd.DataFrame(
+        {
+            "open": [21000.0] * len(idx),
+            "high": [21001.0] * len(idx),
+            "low": [20999.0] * len(idx),
+            "close": [21000.5] * len(idx),
+            "volume": [10] * len(idx),
+        },
+        index=idx,
+    )
+
+    async def _collect(feed: ParquetReplayFeed):
+        warm = await feed.fetch_warmup_bars()
+        live = [ev.bar async for ev in feed.stream_events()]
+        return warm, live
+
+    # 1) end_date without start_date + warmup_bars_count=50 -> zero overlap, bounded by end_date
+    f1 = ParquetReplayFeed(df, end_date=date(2026, 11, 23), warmup_bars_count=50)
+    w1, l1 = asyncio.run(_collect(f1))
+    assert len(w1) == 50 and len(l1) == 50
+    assert max(b.dt for b in w1) < min(b.dt for b in l1)
+    assert all(b.dt.date() == date(2026, 11, 23) for b in w1 + l1)
+
+    # 2) Fewer bounded bars than warmup_bars_count -> 0 live bars emitted
+    f2 = ParquetReplayFeed(df, end_date=date(2026, 11, 23), warmup_bars_count=120)
+    w2, l2 = asyncio.run(_collect(f2))
+    assert len(w2) == 100 and len(l2) == 0
+
+    # 3) Explicit stream_events(start_date=...) after start_date=None warmup=50 -> still zero overlap
+    f3 = ParquetReplayFeed(df, warmup_bars_count=50)
+    w3 = asyncio.run(f3.fetch_warmup_bars())
+    async def _collect_range():
+        return [ev.bar async for ev in f3.stream_events(start_date=date(2026, 11, 23), end_date=date(2026, 11, 24))]
+    l3 = asyncio.run(_collect_range())
+    assert len(w3) == 50 and len(l3) == 150
+    assert max(b.dt for b in w3) < min(b.dt for b in l3)
+

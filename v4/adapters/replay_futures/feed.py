@@ -127,19 +127,24 @@ class ParquetReplayFeed(IFuturesFeedPort):
             )
         return bars
 
+    def _bounded_end_df(self, end_date: Optional[date]) -> pd.DataFrame:
+        if end_date is None or self._df.empty:
+            return self._df
+        return self._df[self._df.index.date <= end_date]
+
     async def fetch_warmup_bars(
         self, duration_str: str = "35 D", max_chunk_days: int = 2
     ) -> List[MinuteBar]:
-        if self._df.empty:
+        base = self._bounded_end_df(self.end_date)
+        if base.empty:
             return []
         if self.start_date is not None:
-            local_dates = self._df.index.date
-            warm_df = self._df[local_dates < self.start_date]
+            warm_df = base[base.index.date < self.start_date]
             if self.warmup_bars_count > 0:
                 warm_df = warm_df.tail(self.warmup_bars_count)
             return self._rows_to_bars(warm_df)
         if self.warmup_bars_count > 0:
-            return self._rows_to_bars(self._df.iloc[: self.warmup_bars_count])
+            return self._rows_to_bars(base.iloc[: self.warmup_bars_count])
         return []
 
     async def stream_events(
@@ -150,17 +155,11 @@ class ParquetReplayFeed(IFuturesFeedPort):
         eff_start = start_date if start_date is not None else self.start_date
         eff_end = end_date if end_date is not None else self.end_date
 
-        frame = self._df
-        if eff_start is not None or eff_end is not None:
-            local_dates = frame.index.date
-            mask = pd.Series(True, index=frame.index)
-            if eff_start is not None:
-                mask &= local_dates >= eff_start
-            if eff_end is not None:
-                mask &= local_dates <= eff_end
-            frame = frame[mask.values]
-        elif self.warmup_bars_count > 0:
+        frame = self._bounded_end_df(eff_end)
+        if self.start_date is None and self.warmup_bars_count > 0:
             frame = frame.iloc[self.warmup_bars_count :]
+        if eff_start is not None and not frame.empty:
+            frame = frame[frame.index.date >= eff_start]
 
         bars = self._rows_to_bars(frame)
         for i, bar in enumerate(bars):
