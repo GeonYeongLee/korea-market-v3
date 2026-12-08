@@ -127,7 +127,7 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
             await _sync_and_drain(runner)
             if runner.position_store is not None:
                 runner.position_store.save(getattr(runner.broker, "inner", runner.broker).get_positions())
-        if ev.time >= time(15, 30, 15) and runner.broker.get_pending_orders():
+        if ev.time >= time(15, 31) and runner.broker.get_pending_orders():
             await runner.broker.cancel_pending(); await runner.executor.drain_order_events()
 
     scanner = runner.strategy.scanner
