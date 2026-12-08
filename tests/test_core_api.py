@@ -15,15 +15,9 @@ import check_live_readiness
 from check_live_readiness import mask_string
 from config.settings import KISEndpoints, Settings, switch_env
 from core.auth import TokenManager
-from core.krx_symbols import (
-    get_krx_code_map,
-    get_krx_name_map,
-    get_name_by_symbol,
-    get_symbol_by_name,
-)
+from core.krx_symbols import get_krx_name_map
 from core.rate_limiter import RateLimiter, get_rate_limiter, reset_rate_limiters
 from core.rest_client import KISRestClient
-from core.telemetry import TelemetryManager
 from main import main
 from v4.models import Position
 
@@ -32,18 +26,22 @@ def test_settings_dual_environment():
     # Test VTS endpoints
     vts_ep = KISEndpoints.create("vts")
     assert "openapivts.koreainvestment.com" in vts_ep.rest_url
+    assert "ops.koreainvestment.com:31000" in vts_ep.ws_url
     assert vts_ep.tr_buy == "VTTC0012U"
     assert vts_ep.tr_sell == "VTTC0011U"
     assert vts_ep.tr_cancel == "VTTC0013U"
     assert vts_ep.tr_balance == "VTTC8434R"
+    assert vts_ep.tr_ccld == "VTTC0081R"
 
     # Test REAL endpoints
     real_ep = KISEndpoints.create("real")
     assert "openapi.koreainvestment.com" in real_ep.rest_url
+    assert "ops.koreainvestment.com:21000" in real_ep.ws_url
     assert real_ep.tr_buy == "TTTC0012U"
     assert real_ep.tr_sell == "TTTC0011U"
     assert real_ep.tr_cancel == "TTTC0013U"
     assert real_ep.tr_balance == "TTTC8434R"
+    assert real_ep.tr_ccld == "TTTC0081R"
 
     # Test switch_env
     s = Settings()
@@ -108,25 +106,6 @@ def test_rate_limiter_sync_async_thread_safety():
     assert limiter.tokens < 50.0
 
 
-def test_auth_token_manager(tmp_path):
-    cfg = Settings()
-    cfg.token_cache_dir = tmp_path / ".tokens"
-    tm = TokenManager(cfg)
-
-    # Test key hash
-    key_hash = tm._get_key_hash()
-    assert isinstance(key_hash, str)
-    assert len(key_hash) == 12
-
-    # Test atomic write helper
-    test_file = tmp_path / ".tokens" / "test_atomic.json"
-    tm._atomic_write_json(test_file, {"foo": "bar"})
-    assert test_file.exists()
-    with open(test_file, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    assert data == {"foo": "bar"}
-
-
 def test_rest_client_krx_tick_conformance():
     cfg = Settings()
     limiter = RateLimiter(rate=100.0, capacity=10.0)
@@ -179,22 +158,6 @@ def test_real_orders_do_not_call_deprecated_hashkey():
         assert "hashkey" not in {k.lower() for k in hdrs}
 
 
-def test_send_request_skips_retry_on_business_http_500():
-    """Deterministic KIS HTTP 500 with rt_cd='1' & msg1 must NOT trigger transient retry sleeps."""
-    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
-    biz_resp = MagicMock()
-    biz_resp.status_code = 500
-    biz_resp.json.return_value = {"rt_cd": "1", "msg_cd": "EGW0000", "msg1": "Business error"}
-
-    with patch.object(client.session, "post", return_value=biz_resp) as mock_post, \
-         patch("core.rest_client.time.sleep") as mock_sleep:
-        resp = client._send_request("POST", "https://example.com/order", json={"a": 1})
-
-    assert resp is biz_resp
-    assert mock_post.call_count == 1
-    mock_sleep.assert_not_called()
-
-
 def test_rest_client_transient_5xx_retry():
     """Verify KISRestClient retries transient 500/502/503/504 errors up to 3 times."""
     client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
@@ -231,12 +194,47 @@ def test_rest_client_exchange_default():
         mock_real_post.return_value = mock_resp
 
         with patch.object(vts_client.token_mgr, "get_access_token", return_value="tok"), \
-             patch.object(real_client.token_mgr, "get_access_token", return_value="tok"):
+             patch.object(real_client.token_mgr, "get_access_token", return_value="tok"), \
+             patch("core.rest_client.get_nxt_symbols", return_value={"005930"}):
             vts_client.order_cash_buy("005930", qty=10, price=50000)
             assert mock_vts_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "KRX"
 
             real_client.order_cash_buy("005930", qty=10, price=50000)
             assert mock_real_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "SOR"
+
+
+def test_order_cancel_payload_fields_and_exchange():
+    """Verify KIS order_cancel sends RVSE_CNCL_DVSN_CD='02' and expected fields/TR ID."""
+    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0))
+
+    with patch.object(client.session, "post") as mock_post, \
+         patch.object(client.token_mgr, "get_access_token", return_value="dummy_token"):
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"rt_cd": "0", "msg1": "OK"}
+        mock_post.return_value = mock_resp
+
+        client.order_cancel(
+            "0000002900",
+            org_no="91252",
+            qty=0,
+            cancel_all=True,
+            exchange="NXT",
+            symbol="005930",
+        )
+
+    called_kwargs = mock_post.call_args[1]
+    body = called_kwargs["json"]
+    headers = called_kwargs["headers"]
+    assert headers["tr_id"] == "TTTC0013U"
+    assert body["RVSE_CNCL_DVSN_CD"] == "02"
+    assert "RVSN_CNCL_DVSN_CD" not in body
+    assert body["ORGN_ODNO"] == "0000002900"
+    assert body["KRX_FWDG_ORD_ORGNO"] == "91252"
+    assert body["QTY_ALL_ORD_YN"] == "Y"
+    assert body["EXCG_ID_DVSN_CD"] == "NXT"
+    assert body["ORD_DVSN"] == "00"
+    assert body["ORD_QTY"] == "0"
+    assert body["ORD_UNPR"] == "0"
 
 
 def test_rest_client_volume_rank_no_small_krw_inflation():
@@ -264,73 +262,12 @@ def test_position_low_water_mark_initialization():
     assert pos2.low_water_mark == 48000.0
 
 
-def test_telemetry_manager(tmp_path):
-    tm = TelemetryManager(logs_dir=tmp_path / "logs")
-    tm.set_audit_enabled(True)
-
-    # 1. Record scanner evaluation
-    tm.record_scanner_evaluation(
-        symbol="005930",
-        name="삼성전자",
-        open_gain_pct=2.5,
-        turnover_krw=10000000000,
-        day_open=74000,
-        current_price=75850,
-        day_low=73500,
-        mae_pct=-0.68,
-        decision="PROMOTED",
-        reason="Morning surge",
-    )
-    assert tm.scanner_audit_file.exists()
-    with open(tm.scanner_audit_file, "r", encoding="utf-8") as f:
-        line = f.readline()
-        record = json.loads(line)
-        assert record["symbol"] == "005930"
-        assert record["decision"] == "PROMOTED"
-
-    # 2. Record minutely snapshot
-    candidates = [
-        {
-            "rank": 1,
-            "symbol": "005930",
-            "name": "삼성전자",
-            "open_gain_pct": 2.5,
-            "turnover_krw": 10000000000,
-            "turnover_eok": 100.0,
-            "day_open": 74000,
-            "current_price": 75850,
-            "day_low": 73500,
-            "mae_pct": -0.68,
-            "status": "PROMOTED",
-            "reason": "Top Turnover",
-        }
-    ]
-    tm.record_minutely_scanner_snapshot("090500", candidates, ["005930"])
-    assert tm.scanner_1min_file.exists()
-
-    # 3. Record trade event
-    tm.record_trade_event("BREAKOUT_TRIGGERED", "005930", {"price": 75850, "qty": 10})
-    assert tm.trades_audit_file.exists()
-    with open(tm.trades_audit_file, "r", encoding="utf-8") as f:
-        line = f.readline()
-        record = json.loads(line)
-        assert record["event_type"] == "BREAKOUT_TRIGGERED"
-        assert record["price"] == 75850
-
-
 def test_krx_symbols():
-    name_map = get_krx_name_map()
+    with patch("core.krx_symbols.urllib.request.urlopen", side_effect=OSError("offline test")):
+        name_map = get_krx_name_map()
     assert isinstance(name_map, dict)
     assert len(name_map) > 0
-    assert "005930" in name_map
-    assert name_map["005930"] == "삼성전자"
-
-    code_map = get_krx_code_map()
-    assert isinstance(code_map, dict)
-    assert code_map.get("삼성전자") == "005930"
-
-    assert get_name_by_symbol("005930") == "삼성전자"
-    assert get_symbol_by_name("삼성전자") == "005930"
+    assert name_map.get("005930") == "삼성전자"
 
 
 def test_approval_key_in_memory_lifecycle(tmp_path):

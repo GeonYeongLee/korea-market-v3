@@ -165,7 +165,7 @@ class KisLiveBrokerAdapter(IBrokerPort):
             return self._make_reject(oid, req, float(req.price or 0.0), now_dt, "BUY_LOCKOUT_CONSECUTIVE_REJECTIONS")
 
         rounded_price = resolve_order_price(req)
-        exchange = req.exchange or ("KRX" if req.order_type == OrderType.MARKET else self.venue.order_exchange(req.symbol))
+        exchange = req.exchange or ("KRX" if req.is_auction else self.venue.order_exchange(req.symbol))
         key = (req.symbol, req.side)
         with self._lock:
             known_oids = set(self._order_symbols.keys())
@@ -191,12 +191,13 @@ class KisLiveBrokerAdapter(IBrokerPort):
                 self._consecutive_buy_rejections = 0
 
             odno, org_no, p2_qty, p2_px = extract_order_ack(resp, oid)
-            if odno and (req.strategy_id or exchange):
+            resolved_exch = str(resp.get("_resolved_exchange") or exchange or "")
+            if odno and (req.strategy_id or resolved_exch):
                 with self._lock:
                     if req.strategy_id:
                         self._order_strategy_ids[odno] = req.strategy_id
-                    if exchange:
-                        self._order_exchanges[odno] = exchange
+                    if resolved_exch:
+                        self._order_exchanges[odno] = resolved_exch
             ev, should_emit = reconcile_submit_ack(
                 self, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0),
                 str(resp.get("msg1") or ""), now_dt,

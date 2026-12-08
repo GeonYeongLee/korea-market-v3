@@ -101,6 +101,7 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
     """Processes 1-minute pulse: stale buy cleanup, scheduled/timeout exits, screener & HTS polling."""
     runner.clock.sync_time(ev.dt)
     await runner.executor.cancel_stale_buy_orders(ev.dt)
+    await runner.executor.fallback_due_limit_exits(runner.clock.now())
 
     if (
         runner.screener is None
@@ -164,10 +165,12 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
     sym = tick.symbol
     pos = runner.broker.get_position(sym)
     if pos and pos.quantity > 0:
-        if sym not in runner.strategy._pending_sell_symbols:
-            sig = runner.strategy.exit_policy.evaluate_exit(pos, tick=tick)
-            if sig:
-                await _submit_exit_signal(runner, sym, pos, sig, tick.price, tick.dt)
+        if sym in runner.strategy._pending_sell_symbols:
+            await runner.executor.fallback_due_limit_exits(runner.clock.now(), symbol=sym, tick_price=tick.price)
+            return
+        sig = runner.strategy.exit_policy.evaluate_exit(pos, tick=tick)
+        if sig:
+            await _submit_exit_signal(runner, sym, pos, sig, tick.price, tick.dt)
         return
 
     if is_premarket_tick or runner.screener is not None or entry_blocked(runner, sym):

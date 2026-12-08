@@ -11,16 +11,10 @@ from datetime import datetime, time
 from typing import Callable, Dict, List, Optional, Set
 
 from v4.audit_sink import NullAuditSink
+from v4.exit_execution import LimitExitTracker
 from v4.interfaces import IAuditSink, IBrokerPort, IClock, IPositionStore, IRiskGuard
 from v4.models import (
-    EntrySignal,
-    MinuteBar,
-    OrderEvent,
-    OrderRequest,
-    OrderSide,
-    OrderStatus,
-    OrderType,
-    Position,
+    EntrySignal, MinuteBar, OrderEvent, OrderRequest, OrderSide, OrderStatus, OrderType, Position,
 )
 from v4.strategy.composite import CompositeStrategyV4
 
@@ -42,6 +36,7 @@ class OrderExecutor:
         unsubscribe_if_idle: Optional[Callable[[str], object]] = None,
         audit_sink: Optional[IAuditSink] = None,
         position_store: Optional[IPositionStore] = None,
+        limit_exit_tracker: Optional[LimitExitTracker] = None,
     ) -> None:
         self.strategy = strategy
         self.broker = broker
@@ -51,6 +46,7 @@ class OrderExecutor:
         self._unsubscribe_if_idle = unsubscribe_if_idle
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
         self.position_store: Optional[IPositionStore] = position_store
+        self._limit_exits: LimitExitTracker = limit_exit_tracker or LimitExitTracker(enabled=False)
 
         self._order_queue: asyncio.Queue[OrderEvent] = asyncio.Queue()
         self._buy_submit_times: Dict[str, datetime] = {}
@@ -64,6 +60,7 @@ class OrderExecutor:
         self._auction_order_ids.clear()
         self._reserved_buy_notional.clear()
         self._terminal_order_ids.clear()
+        self._limit_exits.reset_day()
 
     def _enqueue_order_event(self, event: OrderEvent) -> None:
         self._order_queue.put_nowait(event)
@@ -117,16 +114,9 @@ class OrderExecutor:
             self._terminal_order_ids.add(ev.order_id)
 
         self.audit_sink.emit(
-            "ORDER_EVENT",
-            ev.dt or self.clock.now(),
-            symbol=ev.symbol,
-            side=ev.side.value,
-            status=ev.status.value,
-            requested_price=ev.requested_price,
-            filled_price=ev.filled_price,
-            filled_quantity=ev.filled_quantity,
-            net_pnl=ev.net_pnl,
-            tag=ev.tag,
+            "ORDER_EVENT", ev.dt or self.clock.now(), symbol=ev.symbol, side=ev.side.value,
+            status=ev.status.value, requested_price=ev.requested_price, filled_price=ev.filled_price,
+            filled_quantity=ev.filled_quantity, net_pnl=ev.net_pnl, tag=ev.tag,
             strategy_id=ev.strategy_id or self.strategy.strategy_id,
         )
         if ev.side == OrderSide.SELL and ev.status == OrderStatus.FILLED:
@@ -135,6 +125,7 @@ class OrderExecutor:
             self._buy_submit_times.pop(ev.order_id, None)
             self._auction_order_ids.discard(ev.order_id)
             self._reserved_buy_notional.pop(ev.order_id, None)
+            self._limit_exits.discard(ev.order_id)
         pos = self.broker.get_position(ev.symbol)
         self.strategy.handle_order_event(ev, pos)
         if self.position_store is not None and ev.status == OrderStatus.FILLED:
@@ -175,13 +166,8 @@ class OrderExecutor:
             signal.collar_cap_price, avail_cash, target_notional=override_notional
         )
         self.audit_sink.emit(
-            "ENTRY_SIGNAL",
-            self.clock.now(),
-            symbol=symbol,
-            trigger_price=signal.trigger_price,
-            qty=qty,
-            reason=signal.reason,
-            strategy_id=signal.strategy_id or self.strategy.strategy_id,
+            "ENTRY_SIGNAL", self.clock.now(), symbol=symbol, trigger_price=signal.trigger_price,
+            qty=qty, reason=signal.reason, strategy_id=signal.strategy_id or self.strategy.strategy_id,
         )
         if qty <= 0:
             self.strategy.entry.rollback_entered_symbol(symbol)
@@ -245,6 +231,24 @@ class OrderExecutor:
         self._reconcile_submit_result(ret, drained)
         return self.broker.get_position(symbol)
 
+    async def fallback_due_limit_exits(
+        self, now_dt: datetime, *, symbol: Optional[str] = None, tick_price: Optional[float] = None
+    ) -> None:
+        for entry in self._limit_exits.pop_due(now_dt, symbol=symbol, tick_price=tick_price):
+            await self.broker.cancel_order(entry.order_id, symbol=entry.symbol)
+            await self.drain_order_events()
+            pos = self.broker.get_position(entry.symbol)
+            if pos is None or pos.quantity <= 0:
+                continue
+            if entry.symbol in self.strategy._pending_sell_symbols:
+                self._limit_exits.retrack(entry)
+                continue
+            fb_px = tick_price if (tick_price and tick_price > 0.0) else (pos.current_price or entry.limit_price)
+            await self.submit_exit_order(
+                entry.symbol, pos.quantity, fb_px, f"{entry.tag}_MKT_FB",
+                now_dt, order_type=OrderType.MARKET, allow_limit_upgrade=False,
+            )
+
     async def submit_exit_order(
         self,
         symbol: str,
@@ -256,20 +260,18 @@ class OrderExecutor:
         order_type: OrderType = OrderType.MARKET,
         exchange: Optional[str] = None,
         is_auction: bool = False,
+        allow_limit_upgrade: bool = True,
     ) -> Optional[OrderEvent]:
+        eff_type, eff_price, upgraded = (
+            self._limit_exits.plan(order_type, price, tag, is_auction)
+            if allow_limit_upgrade
+            else (order_type, price, False)
+        )
         bal = self.broker.get_balance()
         req = OrderRequest(
-            symbol=symbol,
-            side=OrderSide.SELL,
-            order_type=order_type,
-            quantity=quantity,
-            price=price,
-            tag=tag,
-            created_at=dt,
-            exchange=exchange,
-            is_auction=is_auction,
-            strategy_id=self.strategy.strategy_id,
-            asset_class=self.strategy.market_rules.asset_class.value,
+            symbol=symbol, side=OrderSide.SELL, order_type=eff_type, quantity=quantity,
+            price=eff_price, tag=tag, created_at=dt, exchange=exchange, is_auction=is_auction,
+            strategy_id=self.strategy.strategy_id, asset_class=self.strategy.market_rules.asset_class.value,
         )
         if not self.risk_guard.validate_order(req, bal):
             return None
@@ -283,6 +285,12 @@ class OrderExecutor:
             await self.drain_order_events()
             return None
 
+        if (
+            upgraded and ret.order_id
+            and ret.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED)
+            and ret.order_id not in self._terminal_order_ids
+        ):
+            self._limit_exits.track(ret.order_id, symbol, float(eff_price or 0.0), tag, ret.submitted_at or self.clock.now())
         drained = await self.drain_order_events()
         already_handled = self._reconcile_submit_result(ret, drained)
         if ret.status not in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED):

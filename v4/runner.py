@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 
 from v4.audit_sink import NullAuditSink
 from v4.candidate_gate import process_condition_candidates
+from v4.exit_execution import LimitExitTracker
 from v4.event_handlers import (
     can_poll_conditions,
     handle_bar_close,
@@ -94,6 +95,7 @@ class UnifiedTradingRunner:
             unsubscribe_if_idle=self._unsubscribe_if_idle,
             audit_sink=self.audit_sink,
             position_store=self.position_store,
+            limit_exit_tracker=LimitExitTracker(enabled=is_live_tick_driven),
         )
 
         self._current_date: Optional[date] = None

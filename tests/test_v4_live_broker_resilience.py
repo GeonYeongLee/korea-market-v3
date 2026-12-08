@@ -22,7 +22,13 @@ import requests
 from config.settings import Settings
 from tests.fakes_v4 import FakeBroker, FakeClock, make_v4_strategy
 from v4.adapters.kis.broker import KisLiveBrokerAdapter
-from v4.adapters.kis.broker_orders import _find_ccld_match, inspect_ccld_order, parse_ccld_pending_events
+from v4.adapters.kis.broker_orders import (
+    _find_ccld_match,
+    cancel_rest_order,
+    inspect_ccld_order,
+    is_already_cancelled_response,
+    parse_ccld_pending_events,
+)
 from v4.adapters.kis.broker_state import reconcile_balance_state
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.interfaces import IAuditSink
@@ -67,7 +73,7 @@ def test_broker_tick_rounding_no_retry_and_lockout() -> None:
 def test_broker_sor_krx_routing_market_exit_and_balance_no_fallback() -> None:
     venue = KisVenueResolver({"005930"})
 
-    # 1. MARKET exit routes directly to KRX even for NXT symbol
+    # 1. Regular-session MARKET exit on NXT symbol routes to SOR; auction/non-NXT routes to KRX
     c_mkt = MagicMock()
     c_mkt.order_cash_sell.return_value = {"rt_cd": "0", "output": {"ODNO": "MKT1", "KRX_FWDG_ORD_ORGNO": "91252"}}
     b_mkt = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=c_mkt, venue=venue)
@@ -75,20 +81,38 @@ def test_broker_sor_krx_routing_market_exit_and_balance_no_fallback() -> None:
         OrderRequest(symbol="005930", side=OrderSide.SELL, order_type=OrderType.MARKET, quantity=5, price=50000.0)
     ))
     assert ev_mkt.status == OrderStatus.PENDING and c_mkt.order_cash_sell.call_count == 1
-    assert c_mkt.order_cash_sell.call_args[0][3] == "01" and c_mkt.order_cash_sell.call_args[0][4] == "KRX"
+    assert c_mkt.order_cash_sell.call_args[0][3] == "01" and c_mkt.order_cash_sell.call_args[0][4] == "SOR"
+    assert b_mkt._order_exchanges["MKT1"] == "SOR"
 
-    # 2. Korean exchange/SOR rejection falls back from SOR to KRX once
+    ev_auc = asyncio.run(b_mkt.submit_order(
+        OrderRequest(symbol="005930", side=OrderSide.SELL, order_type=OrderType.MARKET, quantity=5, price=50000.0, is_auction=True)
+    ))
+    assert ev_auc.status == OrderStatus.PENDING and c_mkt.order_cash_sell.call_args[0][4] == "KRX"
+
+    # 2. Korean exchange/SOR rejection (both HTTP 200 and HTTP 500 JSON) falls back from SOR to KRX once
     c_fb = MagicMock()
+    http_500 = requests.exceptions.HTTPError("500 Server Error", response=MagicMock(
+        status_code=500, json=MagicMock(return_value={"rt_cd": "1", "msg_cd": "APBK0999", "msg1": "최선집행 거래소 주문불가 종목입니다"})
+    ))
     c_fb.order_cash_buy.side_effect = [
         {"rt_cd": "1", "msg_cd": "APBK0999", "msg1": "최선집행 거래소 주문불가 종목입니다"},
         {"rt_cd": "0", "output": {"ODNO": "KRX_FB1"}},
+    ]
+    c_fb.order_cash_sell.side_effect = [
+        http_500,
+        {"rt_cd": "0", "output": {"ODNO": "KRX_FB2"}},
     ]
     b_fb = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=c_fb, venue=venue)
     ev_fb = asyncio.run(b_fb.submit_order(
         OrderRequest(symbol="005930", side=OrderSide.BUY, order_type=OrderType.LIMIT, quantity=2, price=50000.0)
     ))
-    assert ev_fb.status == OrderStatus.PENDING and ev_fb.order_id == "KRX_FB1"
+    ev_fb2 = asyncio.run(b_fb.submit_order(
+        OrderRequest(symbol="005930", side=OrderSide.SELL, order_type=OrderType.MARKET, quantity=2, price=50000.0)
+    ))
+    assert ev_fb.status == OrderStatus.PENDING and ev_fb.order_id == "KRX_FB1" and b_fb._order_exchanges["KRX_FB1"] == "KRX"
     assert [c[0][4] for c in c_fb.order_cash_buy.call_args_list] == ["SOR", "KRX"]
+    assert ev_fb2.status == OrderStatus.PENDING and ev_fb2.order_id == "KRX_FB2" and b_fb._order_exchanges["KRX_FB2"] == "KRX"
+    assert [c[0][4] for c in c_fb.order_cash_sell.call_args_list] == ["SOR", "KRX"]
 
     # 3. Balance error MUST NOT retry on KRX even if message mentions SOR
     c_bal = MagicMock()
@@ -345,3 +369,30 @@ def test_order_executor_terminal_event_deduplication() -> None:
     assert risk_guard._consecutive_losses == 1 and risk_guard.is_circuit_broken is False
     order_audits = [e for e in audit.events if e["event"] == "ORDER_EVENT"]
     assert len(order_audits) == 1 and order_audits[0]["status"] == "FILLED"
+
+
+def test_cancel_rest_order_surfaces_http_500_json_body(caplog: pytest.LogCaptureFixture) -> None:
+    """Verify HTTP 500 JSON error details (msg_cd/msg1) are logged and returned in resp."""
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "rt_cd": "1",
+        "msg_cd": "APBK0341",
+        "msg1": "정정취소 가능수량이 없습니다.",
+    }
+    http_err = requests.exceptions.HTTPError("500 Server Error: Internal Server Error", response=mock_resp)
+
+    client = MagicMock()
+    client.order_cancel.side_effect = http_err
+    client.inquire_daily_ccld.return_value = []
+
+    with caplog.at_level("WARNING"):
+        ok, resp, ccld_ok, info = asyncio.run(
+            cancel_rest_order(client, "0000002900", "91252", "005930", exchange="NXT")
+        )
+
+    assert ok is False
+    assert ccld_ok is True
+    assert info is None
+    assert resp["msg_cd"] == "APBK0341"
+    assert is_already_cancelled_response(resp) is True
+    assert "APBK0341" in caplog.text

@@ -88,15 +88,18 @@ def resolve_order_price(req: OrderRequest) -> int:
     return int(round_to_krx_tick(float(req.price), side=req.side.value))
 
 
+def _parse_http_error(resp: Any, err: Exception) -> Tuple[Dict[str, Any], str]:
+    try:
+        body = resp.json() if resp is not None and hasattr(resp, "json") else None
+    except Exception:
+        body = None
+    if isinstance(body, dict) and any(k in body for k in ("rt_cd", "msg_cd", "msg1")):
+        return body, f"rt_cd={body.get('rt_cd')} msg_cd={body.get('msg_cd')} msg1={body.get('msg1')}"
+    return (body if isinstance(body, dict) else {}), str(err)
+
+
 def _format_http_error(resp: Any, err: Exception) -> str:
-    if resp is not None and hasattr(resp, "json"):
-        try:
-            body = resp.json()
-            if isinstance(body, dict) and any(k in body for k in ("rt_cd", "msg_cd", "msg1")):
-                return f"rt_cd={body.get('rt_cd')} msg_cd={body.get('msg_cd')} msg1={body.get('msg1')}"
-        except Exception:
-            pass
-    return str(err)
+    return _parse_http_error(resp, err)[1]
 
 
 def _extract_ccld_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
@@ -166,33 +169,32 @@ async def submit_rest_order(
     if eff_exchange == "NXT" and req.order_type != OrderType.LIMIT:
         return {"rt_cd": "1", "msg1": "NXT_REQUIRES_LIMIT_ORDER"}
     fn = client.order_cash_buy if req.side == OrderSide.BUY else client.order_cash_sell
-    if req.order_type == OrderType.MARKET and req.exchange is None:
-        eff_exchange = "KRX"
 
     try:
-        resp = await asyncio.to_thread(
-            fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange
-        )
+        resp = await asyncio.to_thread(fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange)
         if req.exchange is None and eff_exchange == "SOR" and should_fallback_sor_to_krx(resp):
-            logger.warning(
-                "%s order SOR rejected for %s (msg_cd=%s msg1=%s); retrying on KRX...",
-                req.side.value, req.symbol, resp.get("msg_cd", ""), resp.get("msg1", ""),
-            )
-            resp = await asyncio.to_thread(
-                fn, req.symbol, req.quantity, rounded_price, ord_dvsn, "KRX"
-            )
+            logger.warning("%s SOR rejected for %s (%s); retrying on KRX...", req.side.value, req.symbol, resp.get("msg1", ""))
+            eff_exchange = "KRX"
+            resp = await asyncio.to_thread(fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange)
         if str(resp.get("rt_cd", "")) == "1":
-            logger.error(
-                "Business rejection rt_cd=1 for %s %s: %s",
-                req.side.value, req.symbol, resp.get("msg1", ""),
-            )
+            logger.error("Business rejection rt_cd=1 for %s %s: %s", req.side.value, req.symbol, resp.get("msg1", ""))
+        elif eff_exchange and isinstance(resp, dict):
+            return dict(resp, _resolved_exchange=eff_exchange)
         return resp
     except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.RequestException) as net_err:
         if isinstance(net_err, requests.exceptions.HTTPError):
             resp_obj = getattr(net_err, "response", None)
             status = getattr(resp_obj, "status_code", 0)
             if status not in (502, 503, 504):
-                detail = _format_http_error(resp_obj, net_err)
+                body, detail = _parse_http_error(resp_obj, net_err)
+                if req.exchange is None and eff_exchange == "SOR" and should_fallback_sor_to_krx(body):
+                    logger.warning("%s HTTP %s SOR rejected for %s (%s); retrying on KRX...", req.side.value, status, req.symbol, detail)
+                    eff_exchange = "KRX"
+                    try:
+                        fb = await asyncio.to_thread(fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange)
+                        return dict(fb, _resolved_exchange=eff_exchange) if (isinstance(fb, dict) and str(fb.get("rt_cd", "")) == "0") else fb
+                    except requests.exceptions.HTTPError as fb_err:
+                        detail = _format_http_error(getattr(fb_err, "response", None), fb_err)
                 logger.error("Order HTTP %s rejected for %s: %s", status, req.symbol, detail)
                 return {"rt_cd": "1", "msg1": detail}
 
@@ -284,8 +286,8 @@ async def cancel_rest_order(
         kw = {"symbol": symbol, **({"exchange": exchange} if exchange else {})}
         resp = await asyncio.to_thread(client.order_cancel, order_id, org_no, 0, True, **kw)
     except Exception as exc:
-        logger.warning("order_cancel failed for %s (%s): %s", order_id, symbol, exc)
-        resp = {}
+        resp, msg = _parse_http_error(getattr(exc, "response", None), exc)
+        logger.warning("order_cancel failed for %s (%s): %s", order_id, symbol, msg)
     ok = isinstance(resp, dict) and str(resp.get("rt_cd", "")) == "0"
     if ok or not symbol:
         return ok, resp, True, None

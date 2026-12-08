@@ -27,6 +27,7 @@ from v4.adapters.kis import (
     KisMarketDataAdapter,
     KisRealtimeFeed,
     KisScreenerAdapter,
+    ThrottledConditionSearchAdapter,
 )
 from v4.audit_sink import JsonlAuditSink
 from v4.models import SessionSchedule
@@ -104,7 +105,12 @@ async def run_v4_live_async(
     broker = KisLiveBrokerAdapter(
         cfg=cfg, client=rest_client, clock=clock, initial_capital=capital, venue=market_data.venue,
     )
-    cond = KisConditionSearchAdapter(client=rest_client, venue=market_data.venue)
+    intraday_strat = next((s for s in strategies if not s.allow_overnight), strategies[0])
+    raw_cond = KisConditionSearchAdapter(client=rest_client, venue=market_data.venue)
+    cond = ThrottledConditionSearchAdapter(
+        inner=raw_cond,
+        min_turnover_fn=intraday_strat.scanner.effective_min_turnover,
+    )
     screener = KisScreenerAdapter(client=rest_client, market_data=market_data, venue=market_data.venue) if has_overnight else None
     position_store = JsonPositionStore(Path(cfg.logs_dir) / "positions_ledger.json")
     feed = KisRealtimeFeed(

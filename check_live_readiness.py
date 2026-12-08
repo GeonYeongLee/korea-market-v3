@@ -8,9 +8,9 @@ Conducts 7 pre-flight tests:
   1. OAuth 2.0 Bearer Access Token
   2. WebSocket Approval Key
   3. Account Balance & Stock Holdings
-  4. Current Market Price Quote (e.g. 005930)
-  5. Market Volume & Turnover Ranking (TR FHPST01710000)
-  6. HTS Condition Search API (TR HHKST03900400)
+  4. Current Market Price Quote (`J` and `UN`)
+  5. Market Volume & Turnover Ranking (`FHPST01710000`) & Daily Bars (`FHKST03010100`)
+  6. Today Minute Bars (`FHKST03010200`) & HTS Condition Search (`HHKST03900400`, `seq=0/1`)
   7. WebSocket Connection & Handshake
 
 Usage:
@@ -51,6 +51,18 @@ from core.rest_client import KISRestClient
 console = Console(force_terminal=True, legacy_windows=False)
 logger = logging.getLogger("kis.preflight")
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
+
+CHECKED_READ_ONLY_APIS = frozenset({
+    "get_access_token",
+    "get_approval_key",
+    "get_balance",
+    "get_current_price",
+    "get_volume_rank",
+    "get_daily_bars",
+    "get_today_minute_bars",
+    "get_condition_search_result",
+    "inquire_daily_ccld",
+})
 
 
 def mask_string(val: str, show_prefix: int = 4, show_suffix: int = 2) -> str:
@@ -129,14 +141,15 @@ def test_balance(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
 
 
 def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
-    """Test 4 & 5 & 6: Current Price, Volume Rank, Fluctuation Rank, and HTS Condition Search."""
+    """Test 4, 5, 6: Current Price (J/UN), Volume Rank, Daily Bars, Minute Bars, and HTS Search (seq 0/1)."""
     results: Dict[str, Any] = {}
     all_ok = True
 
-    # 4. Current Price (005930 Samsung Electronics)
+    # 4. Current Price (005930 Samsung Electronics: J & UN)
     t0 = time.time()
     try:
         px_res = client.get_current_price("005930", market_div="J")
+        px_un = client.get_current_price("005930", market_div="UN")
         t_el = (time.time() - t0) * 1000
         prpr = float(px_res.get("stck_prpr", 0.0))
         oprc = float(px_res.get("stck_oprc", 0.0))
@@ -147,6 +160,7 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
             "latency_ms": round(t_el, 1),
             "symbol": "005930 (삼성전자)",
             "price": prpr,
+            "un_price": float(px_un.get("stck_prpr", 0.0)),
             "open": oprc,
             "high": hgpr,
             "low": lwpr,
@@ -155,10 +169,10 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
         all_ok = False
         results["current_price"] = {"status": "FAIL", "error": str(e)}
 
-    # 5. Volume Rank (Integrated UN: KRX + NXT)
+    # 5. Volume Rank (Integrated UN: KRX + NXT, aligned with KisScreenerAdapter exclude_target)
     t0 = time.time()
     try:
-        v_items = client.get_volume_rank(market="0000", rank_sort="3", market_div="UN", exclude_target="1111111101")
+        v_items = client.get_volume_rank(market="0000", rank_sort="3", market_div="UN", exclude_target="0000101101")
         t_el = (time.time() - t0) * 1000
         results["volume_rank"] = {
             "status": "PASS",
@@ -178,38 +192,50 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
         all_ok = False
         results["volume_rank"] = {"status": "FAIL", "error": str(e)}
 
-    # Fluctuation Rank (KRX J, Open gain rank_sort="2")
+    # 5b. Daily Bars (FHKST03010100 — 60d-high live fallback for anchor_overnight)
     t0 = time.time()
     try:
-        f_items = client.get_fluctuation_rank(market="0000", market_div="J", rank_sort="2", exclude_target="1111111101")
+        d_bars = client.get_daily_bars("005930", days=90, market_div="J")
         t_el = (time.time() - t0) * 1000
-        results["fluctuation_rank"] = {
+        if not d_bars or "stck_hgpr" not in d_bars[0]:
+            raise RuntimeError("Empty or missing stck_hgpr in daily bars response")
+        results["daily_bars"] = {
             "status": "PASS",
             "latency_ms": round(t_el, 1),
-            "count": len(f_items),
-            "top5": [
-                {
-                    "code": it.get("stck_shrn_iscd"),
-                    "name": it.get("hts_kor_isnm"),
-                    "price": float(it.get("stck_prpr", 0)),
-                    "rate": float(it.get("oprc_vrss_prpr_rate", 0)),
-                }
-                for it in f_items[:5]
-            ],
+            "count": len(d_bars),
+            "latest_date": d_bars[0].get("stck_bsop_date"),
         }
     except Exception as e:
         all_ok = False
-        results["fluctuation_rank"] = {"status": "FAIL", "error": str(e)}
+        results["daily_bars"] = {"status": "FAIL", "error": str(e)}
 
-    # 6. HTS Condition Search (TR: HHKST03900400, seq="0": 모닝_돌파주)
+    # 5c. Today Minute Bars (FHKST03010200 — all_weather same-bar & splice verification)
     t0 = time.time()
     try:
-        cond_items = client.get_condition_search_result(seq="0")
+        m_bars = client.get_today_minute_bars("005930", market_div="J")
+        t_el = (time.time() - t0) * 1000
+        if not isinstance(m_bars, list):
+            raise RuntimeError("Unexpected minute bars response type")
+        results["today_minute_bars"] = {
+            "status": "PASS",
+            "latency_ms": round(t_el, 1),
+            "count": len(m_bars),
+        }
+    except Exception as e:
+        all_ok = False
+        results["today_minute_bars"] = {"status": "FAIL", "error": str(e)}
+
+    # 6. HTS Condition Search (TR: HHKST03900400, seq="0" & seq="1")
+    t0 = time.time()
+    try:
+        cond0 = client.get_condition_search_result(seq="0")
+        cond1 = client.get_condition_search_result(seq="1")
         t_el = (time.time() - t0) * 1000
         results["condition_search"] = {
             "status": "PASS",
             "latency_ms": round(t_el, 1),
-            "count": len(cond_items),
+            "count": len(cond0),
+            "seq1_count": len(cond1),
             "top5": [
                 {
                     "code": it.get("code"),
@@ -218,7 +244,7 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
                     "open": float(it.get("open", 0)),
                     "turnover_krw": float(it.get("trade_amt", 0)) * 1000.0,
                 }
-                for it in cond_items[:5]
+                for it in cond0[:5]
             ],
         }
     except Exception as e:
@@ -438,10 +464,10 @@ def run_preflight_checks(env_override: Optional[str] = None, skip_ws: bool = Fal
 
     px_data = mkt_res.get("current_price", {})
     if px_data.get("status") == "PASS":
-        checklist.append(("현재가 시세 API (KRX)", "PASS", f"{px_data.get('latency_ms')}ms ({px_data.get('symbol')} {px_data.get('price'):,.0f}원)"))
-        console.print(f"  [green]✓[/green] 현재가 시세 API 수신 성공 ({px_data.get('latency_ms')}ms) | {px_data.get('symbol')}: 현재가 {px_data.get('price'):,.0f}원")
+        checklist.append(("현재가 시세 API (J/UN)", "PASS", f"{px_data.get('latency_ms')}ms ({px_data.get('symbol')} J:{px_data.get('price'):,.0f} / UN:{px_data.get('un_price', 0):,.0f}원)"))
+        console.print(f"  [green]✓[/green] 현재가 시세 API (J/UN) 수신 성공 ({px_data.get('latency_ms')}ms) | {px_data.get('symbol')}: J {px_data.get('price'):,.0f}원 / UN {px_data.get('un_price', 0):,.0f}원")
     else:
-        checklist.append(("현재가 시세 API (KRX)", "FAIL", px_data.get("error", "오류")))
+        checklist.append(("현재가 시세 API (J/UN)", "FAIL", px_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 현재가 시세 API 실패: {px_data.get('error')}")
 
     v_data = mkt_res.get("volume_rank", {})
@@ -452,20 +478,28 @@ def run_preflight_checks(env_override: Optional[str] = None, skip_ws: bool = Fal
         checklist.append(("통합 거래대금 순위 API (UN)", "FAIL", v_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 통합 거래대금 순위 API 실패: {v_data.get('error')}")
 
-    f_data = mkt_res.get("fluctuation_rank", {})
-    if f_data.get("status") == "PASS":
-        checklist.append(("시초가 대비 상승률 순위 (KRX)", "PASS", f"{f_data.get('latency_ms')}ms ({f_data.get('count')}개 종목 수신)"))
-        console.print(f"  [green]✓[/green] KRX 시초가 대비 상승률 순위 API 수신 성공 ({f_data.get('latency_ms')}ms, {f_data.get('count')}개)")
+    d_data = mkt_res.get("daily_bars", {})
+    if d_data.get("status") == "PASS":
+        checklist.append(("기간별 일봉 조회 API (J)", "PASS", f"{d_data.get('latency_ms')}ms ({d_data.get('count')}일, 최신: {d_data.get('latest_date')})"))
+        console.print(f"  [green]✓[/green] 기간별 일봉 조회 API 수신 성공 ({d_data.get('latency_ms')}ms, {d_data.get('count')}일)")
     else:
-        checklist.append(("시초가 대비 상승률 순위 (KRX)", "FAIL", f_data.get("error", "오류")))
-        console.print(f"  [red]✗[/red] 시초가 대비 상승률 순위 API 실패: {f_data.get('error')}")
+        checklist.append(("기간별 일봉 조회 API (J)", "FAIL", d_data.get("error", "오류")))
+        console.print(f"  [red]✗[/red] 기간별 일봉 조회 API 실패: {d_data.get('error')}")
+
+    m_data = mkt_res.get("today_minute_bars", {})
+    if m_data.get("status") == "PASS":
+        checklist.append(("당일 분봉 조회 API (J)", "PASS", f"{m_data.get('latency_ms')}ms ({m_data.get('count')}봉 수신)"))
+        console.print(f"  [green]✓[/green] 당일 분봉 조회 API 수신 성공 ({m_data.get('latency_ms')}ms, {m_data.get('count')}봉)")
+    else:
+        checklist.append(("당일 분봉 조회 API (J)", "FAIL", m_data.get("error", "오류")))
+        console.print(f"  [red]✗[/red] 당일 분봉 조회 API 실패: {m_data.get('error')}")
 
     cs_data = mkt_res.get("condition_search", {})
     if cs_data.get("status") == "PASS":
-        checklist.append(("HTS 조건검색 API (모닝_돌파주도주)", "PASS", f"{cs_data.get('latency_ms')}ms ({cs_data.get('count')}개 종목 수신)"))
-        console.print(f"  [green]✓[/green] HTS 조건검색 API (seq='0', 모닝_돌파주도주) 수신 성공 ({cs_data.get('latency_ms')}ms, {cs_data.get('count')}개)")
+        checklist.append(("HTS 조건검색 API (seq=0/1)", "PASS", f"{cs_data.get('latency_ms')}ms (seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)"))
+        console.print(f"  [green]✓[/green] HTS 조건검색 API (seq='0'/'1') 수신 성공 ({cs_data.get('latency_ms')}ms, seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)")
     else:
-        checklist.append(("HTS 조건검색 API (모닝_돌파주도주)", "FAIL", cs_data.get("error", "오류")))
+        checklist.append(("HTS 조건검색 API (seq=0/1)", "FAIL", cs_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] HTS 조건검색 API 실패: {cs_data.get('error')}")
     console.print()
 

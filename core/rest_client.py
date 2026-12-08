@@ -740,7 +740,7 @@ class KISRestClient:
             "KRX_FWDG_ORD_ORGNO": org_no,
             "ORGN_ODNO": order_no,
             "ORD_DVSN": "00",
-            "RVSN_CNCL_DVSN_CD": "02",  # 02: 취소
+            "RVSE_CNCL_DVSN_CD": "02",  # 02: 취소
             "ORD_QTY": str(qty),
             "ORD_UNPR": "0",
             "QTY_ALL_ORD_YN": "Y" if cancel_all else "N",
@@ -748,7 +748,7 @@ class KISRestClient:
         }
         headers = self._get_headers(tr_id)
 
-        logger.info(f"Submitting CANCEL order: ODNO={order_no}, ALL={cancel_all}")
+        logger.info(f"Submitting CANCEL order ({exchange}): ODNO={order_no}, ALL={cancel_all}")
         resp = self._send_request("POST", url, headers=headers, json=body, timeout=5)
         resp.raise_for_status()
         return resp.json()
@@ -760,7 +760,7 @@ class KISRestClient:
         ccld_dvsn: str = "00",  # "00": 전체, "01": 체결, "02": 미체결
     ) -> List[Dict[str, Any]]:
         """
-        주식 일별 주문 체결/미체결 조회 (TR: VTTC8001R for VTS, TTTC8001R for REAL).
+        주식 일별 주문 체결/미체결 조회 (TR: VTTC0081R for VTS, TTTC0081R for REAL).
         Returns real fill details: order ID, symbol, executed shares, avg price, unfilled shares.
         """
         self.limiter.acquire_sync()

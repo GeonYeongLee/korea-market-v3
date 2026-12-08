@@ -22,6 +22,7 @@
 - **Single CLI & Clean Workspace**: 모든 실행은 `python main.py <subcommand>`로만 수행. 루트 디렉토리에 임시 스크립트(`test_*.py`, `audit_*.py`, `scratch_*.py`) 생성 절대 금지.
 - **Fixed Notional & Risk Guard**: 단리 1,000만 원 고정 운용 (복리 베팅 절대 금지, MDD < 12.0% 사수).
 - **Deterministic Reproducibility**: 동일 데이터셋 및 설정에 대해 항상 100% 일치하는 백테스트 결과 재현.
+- **KIS API Contract Gate**: 신규 KIS REST/WS API 추가 또는 기존 호출부 수정 시 반드시 [core/kis_api_contracts.py](core/kis_api_contracts.py) 등록 → [tests/test_kis_api_contracts.py](tests/test_kis_api_contracts.py) 트랜스포트 계약 테스트 추가 → [check_live_readiness.py](check_live_readiness.py) 사전점검(`read_only` 시) 동기화를 완료하고 `pytest` + `check-live` 통과 필수 ([docs/09_KIS_API_TESTING_GUIDE.md](docs/09_KIS_API_TESTING_GUIDE.md)).
 
 ## 2. Topic References (상세 내용 필요 시 상대 경로 파일 참조)
 - **장애 회고 및 필수 체크리스트**: [docs/00_FAILURES_AND_LESSONS.md](docs/00_FAILURES_AND_LESSONS.md) — 과거 장애 아카이브(Issue 1~5), AI 5대 체크리스트
@@ -29,3 +30,4 @@
 - **아키텍처 의사결정 기록 (ADR)**: [docs/02_DECISION_LOG.md](docs/02_DECISION_LOG.md) — 모듈화 및 체결 모호성 정책
 - **전략 조립 및 컴포넌트 레지스트리**: [strategy/registry.py](strategy/registry.py) & [strategy/composite.py](strategy/composite.py)
 - **범용 전략 계약 감사 하네스**: [docs/06_UNIVERSAL_STRATEGY_AUDIT.md](docs/06_UNIVERSAL_STRATEGY_AUDIT.md) — 14대 불변량 자동 검증 (0줄 테스트 체계)
+- **KIS Open API 계약 테스트 가이드**: [docs/09_KIS_API_TESTING_GUIDE.md](docs/09_KIS_API_TESTING_GUIDE.md) — 3계층 API 스키마·파싱·사전점검 자동 강제 규칙

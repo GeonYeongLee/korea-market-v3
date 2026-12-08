@@ -11,6 +11,10 @@ from v4.adapters.kis.condition_search import KisConditionSearchAdapter
 from v4.adapters.kis.feed import KisRealtimeFeed
 from v4.adapters.kis.market_data import KisMarketDataAdapter
 from v4.adapters.kis.screener import KisScreenerAdapter
+from v4.adapters.kis.throttled_condition_search import (
+    ThrottledConditionSearchAdapter,
+    TurnoverDeficitCooldownPolicy,
+)
 from v4.adapters.kis.venue import KisVenueResolver
 
 __all__ = [
@@ -21,4 +25,6 @@ __all__ = [
     "KisRealtimeFeed",
     "KisScreenerAdapter",
     "KisVenueResolver",
+    "ThrottledConditionSearchAdapter",
+    "TurnoverDeficitCooldownPolicy",
 ]
