@@ -3,15 +3,23 @@ Candidate Qualification & Realtime Subscription Gate for Korea Market v4.
 Enforces `curr_bar_surge_ok` Fast-Pass safety, REST bar splice verification,
 NXT WS TR routing resolution, and immediate disqualification unsubscription.
 """
+
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING
 
 from v4.forming_bar import _seed_forming_or_mid_promoted, update_forming_bar
 from v4.interfaces import IAuditSink, IConditionSearchPort, IRealtimeFeedPort
-from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar, MinutePulseEvent, SymbolFeatures
+from v4.models import (
+    ConditionCandidate,
+    IntradaySnapshot,
+    MinuteBar,
+    MinutePulseEvent,
+    SymbolFeatures,
+)
 from v4.strategy.composite import CompositeStrategyV4
 
 if TYPE_CHECKING:
@@ -19,15 +27,20 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("korea_market.v4.candidate_gate")
 
-__all__ = ["process_condition_candidates", "resolve_is_nxt", "run_screener_window", "update_forming_bar"]
+__all__ = [
+    "process_condition_candidates",
+    "resolve_is_nxt",
+    "run_screener_window",
+    "update_forming_bar",
+]
 
 
 def resolve_is_nxt(
     symbol: str,
-    cand: Optional[ConditionCandidate],
-    snapshot: Optional[IntradaySnapshot],
-    features: Dict[str, SymbolFeatures],
-) -> Optional[bool]:
+    cand: ConditionCandidate | None,
+    snapshot: IntradaySnapshot | None,
+    features: dict[str, SymbolFeatures],
+) -> bool | None:
     """Resolves NXT eligibility before WS subscription without blind H0UNCNT0 routing."""
     if cand is not None and cand.is_nxt_eligible is not None:
         return cand.is_nxt_eligible
@@ -40,10 +53,19 @@ def resolve_is_nxt(
 
 
 def _emit_gate(
-    audit_sink: Optional[IAuditSink], as_of: datetime, symbol: str, seq: str,
-    passed: bool, reason: str, day_open: float, krx_day_low: float,
-    cum_turnover: float, eff_min_to: float, is_nxt: Optional[bool],
-    strategy: Optional[CompositeStrategyV4] = None,
+    audit_sink: IAuditSink | None,
+    as_of: datetime,
+    symbol: str,
+    *,
+    seq: str,
+    passed: bool,
+    reason: str,
+    day_open: float,
+    krx_day_low: float,
+    cum_turnover: float,
+    eff_min_to: float,
+    is_nxt: bool | None,
+    strategy: CompositeStrategyV4 | None = None,
 ) -> None:
     if audit_sink is None:
         return
@@ -54,26 +76,34 @@ def _emit_gate(
         suppressed = getattr(strategy, "_suppressed_gate_count", None)
         if cache is None:
             cache = {}
-            setattr(strategy, "_last_audit_gate_sig", cache)
+            strategy._last_audit_gate_sig = cache
         if suppressed is None:
             suppressed = {}
-            setattr(strategy, "_suppressed_gate_count", suppressed)
+            strategy._suppressed_gate_count = suppressed
         if not passed and cache.get(symbol) == sig:
             suppressed[symbol] = int(suppressed.get(symbol, 0)) + 1
             return
         suppressed_count = int(suppressed.pop(symbol, 0))
         cache[symbol] = sig
     audit_sink.emit(
-        "CANDIDATE_GATE", as_of, symbol=symbol, seq=seq, passed=passed, reason=reason,
-        day_open=round(float(day_open), 2), krx_day_low=round(float(krx_day_low), 2),
-        cum_turnover=round(float(cum_turnover), 2), eff_min_turnover=round(float(eff_min_to), 2),
-        is_nxt=is_nxt, **({"suppressed_count": suppressed_count} if suppressed_count else {}),
+        "CANDIDATE_GATE",
+        as_of,
+        symbol=symbol,
+        seq=seq,
+        passed=passed,
+        reason=reason,
+        day_open=round(float(day_open), 2),
+        krx_day_low=round(float(krx_day_low), 2),
+        cum_turnover=round(float(cum_turnover), 2),
+        eff_min_turnover=round(float(eff_min_to), 2),
+        is_nxt=is_nxt,
+        **({"suppressed_count": suppressed_count} if suppressed_count else {}),
     )
 
 
 def _is_poll_aborted(
     strategy: CompositeStrategyV4,
-    should_abort: Optional[Callable[[], bool]],
+    should_abort: Callable[[], bool] | None,
 ) -> bool:
     return strategy.is_daily_trading_completed or bool(should_abort is not None and should_abort())
 
@@ -94,12 +124,12 @@ async def process_condition_candidates(
     strategy: CompositeStrategyV4,
     condition_search: IConditionSearchPort,
     feed: IRealtimeFeedPort,
-    features: Dict[str, SymbolFeatures],
-    prev_closes: Dict[str, float],
+    features: dict[str, SymbolFeatures],
+    prev_closes: dict[str, float],
     as_of: datetime,
     seq: str,
-    audit_sink: Optional[IAuditSink] = None,
-    should_abort: Optional[Callable[[], bool]] = None,
+    audit_sink: IAuditSink | None = None,
+    should_abort: Callable[[], bool] | None = None,
 ) -> None:
     """
     Polls HTS condition search (`HHKST03900400`) and enforces:
@@ -116,8 +146,10 @@ async def process_condition_candidates(
     if audit_sink is not None:
         poll_sig = (eval_min, seq, tuple(c.symbol for c in candidates))
         if getattr(strategy, "_last_audit_poll_sig", None) != poll_sig:
-            setattr(strategy, "_last_audit_poll_sig", poll_sig)
-            audit_sink.emit("CANDIDATE_POLL", as_of, seq=seq, count=len(candidates), symbols=list(poll_sig[2]))
+            strategy._last_audit_poll_sig = poll_sig
+            audit_sink.emit(
+                "CANDIDATE_POLL", as_of, seq=seq, count=len(candidates), symbols=list(poll_sig[2])
+            )
 
     for cand in candidates:
         if _is_poll_aborted(strategy, should_abort):
@@ -136,11 +168,11 @@ async def process_condition_candidates(
         )
 
         eff_seq = cand.seq or seq
-        fast_pass = (cand.curr_bar_surge_ok is True)
+        fast_pass = cand.curr_bar_surge_ok is True
         eff_min_to = strategy.scanner.effective_min_turnover(sym)
 
-        snapshot: Optional[IntradaySnapshot] = None
-        recent_bars: Optional[List[MinuteBar]] = None
+        snapshot: IntradaySnapshot | None = None
+        recent_bars: list[MinuteBar] | None = None
 
         need_snapshot = (
             cand.day_open <= 0.0
@@ -171,15 +203,22 @@ async def process_condition_candidates(
         )
         known_day_low = cand.krx_day_low or (snapshot.day_low if snapshot is not None else 0.0)
 
-        if (
-            (not has_prev_close and (snapshot is None or snapshot.prev_close <= 0.0))
-            or (need_snapshot and snapshot is None and (known_day_open <= 0.0 or known_day_low <= 0.0))
+        if (not has_prev_close and (snapshot is None or snapshot.prev_close <= 0.0)) or (
+            need_snapshot and snapshot is None and (known_day_open <= 0.0 or known_day_low <= 0.0)
         ):
             _emit_gate(
-                audit_sink, as_of, sym, eff_seq, False, "SNAPSHOT_UNAVAILABLE",
-                known_day_open,
-                known_day_low,
-                cum_turnover, eff_min_to, is_nxt, strategy,
+                audit_sink,
+                as_of,
+                sym,
+                seq=eff_seq,
+                passed=False,
+                reason="SNAPSHOT_UNAVAILABLE",
+                day_open=known_day_open,
+                krx_day_low=known_day_low,
+                cum_turnover=cum_turnover,
+                eff_min_to=eff_min_to,
+                is_nxt=is_nxt,
+                strategy=strategy,
             )
             continue
 
@@ -197,17 +236,34 @@ async def process_condition_candidates(
             if _is_symbol_ineligible(strategy, sym):
                 continue
 
-        passed_eval = strategy.scanner.evaluate_candidate(cand, snapshot=snapshot, recent_bars=recent_bars)
+        passed_eval = strategy.scanner.evaluate_candidate(
+            cand, snapshot=snapshot, recent_bars=recent_bars
+        )
         was_disqualified = strategy.scanner.is_disqualified(sym)
         day_open = strategy.scanner.get_day_open(sym) or known_day_open
         krx_day_low = known_day_low
 
         if passed_eval:
             if not await feed.subscribe(sym, is_nxt=is_nxt):
-                _emit_gate(audit_sink, as_of, sym, eff_seq, False, "WS_CAP_FULL", day_open, krx_day_low, cum_turnover, eff_min_to, is_nxt, strategy)
+                _emit_gate(
+                    audit_sink,
+                    as_of,
+                    sym,
+                    seq=eff_seq,
+                    passed=False,
+                    reason="WS_CAP_FULL",
+                    day_open=day_open,
+                    krx_day_low=krx_day_low,
+                    cum_turnover=cum_turnover,
+                    eff_min_to=eff_min_to,
+                    is_nxt=is_nxt,
+                    strategy=strategy,
+                )
                 continue
             aborted = _is_poll_aborted(strategy, should_abort)
-            if aborted or _is_symbol_ineligible(strategy, sym, ignore_disqualified=was_disqualified):
+            if aborted or _is_symbol_ineligible(
+                strategy, sym, ignore_disqualified=was_disqualified
+            ):
                 if (
                     sym not in strategy._active_positions
                     and sym not in strategy._pending_buy_symbols
@@ -217,7 +273,20 @@ async def process_condition_candidates(
                 if aborted:
                     return
                 continue
-            _emit_gate(audit_sink, as_of, sym, eff_seq, True, "PASSED", day_open, krx_day_low, cum_turnover, eff_min_to, is_nxt, strategy)
+            _emit_gate(
+                audit_sink,
+                as_of,
+                sym,
+                seq=eff_seq,
+                passed=True,
+                reason="PASSED",
+                day_open=day_open,
+                krx_day_low=krx_day_low,
+                cum_turnover=cum_turnover,
+                eff_min_to=eff_min_to,
+                is_nxt=is_nxt,
+                strategy=strategy,
+            )
             if day_open > 0.0:
                 strategy.entry.register_day_open(sym, day_open)
             strategy._active_candidates.add(sym)
@@ -227,7 +296,20 @@ async def process_condition_candidates(
             reason = strategy.scanner.get_reject_reason(sym) or "REJECTED"
             if turnover_certain_fail and reason == "SAME_BAR_MISS":
                 reason = "TURNOVER_LOW"
-            _emit_gate(audit_sink, as_of, sym, eff_seq, False, reason, day_open, krx_day_low, cum_turnover, eff_min_to, is_nxt, strategy)
+            _emit_gate(
+                audit_sink,
+                as_of,
+                sym,
+                seq=eff_seq,
+                passed=False,
+                reason=reason,
+                day_open=day_open,
+                krx_day_low=krx_day_low,
+                cum_turnover=cum_turnover,
+                eff_min_to=eff_min_to,
+                is_nxt=is_nxt,
+                strategy=strategy,
+            )
             if (
                 strategy.scanner.is_disqualified(sym)
                 and sym in feed.active_symbols()
@@ -239,12 +321,19 @@ async def process_condition_candidates(
 
 async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> None:
     """Runs cross-sectional screener scan and submits auction EntrySignals (retries up to 3x)."""
-    assert runner.screener is not None
+    if runner.screener is None:
+        raise RuntimeError("run_screener_window requires runner.screener to be configured")
     runner._screener_attempts += 1
     try:
         raw_candidates = await runner.screener.scan_universe(as_of=ev.dt, max_candidates=30)
     except Exception as exc:
-        logger.warning("scan_universe attempt %d failed at %s: %s", runner._screener_attempts, ev.dt, exc)
+        logger.warning(
+            "scan_universe attempt %d failed at %s: %s",
+            runner._screener_attempts,
+            ev.dt,
+            exc,
+            exc_info=True,
+        )
         if runner._screener_attempts >= 3:
             runner._screener_ran_today = True
         return
@@ -264,13 +353,26 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         if runner.strategy.is_daily_trading_completed or runner.risk_guard.is_circuit_broken:
             break
         existing = runner.broker.get_position(cand.symbol)
-        if cand.symbol in runner.strategy._pending_buy_symbols or (existing and existing.quantity > 0):
+        if cand.symbol in runner.strategy._pending_buy_symbols or (
+            existing and existing.quantity > 0
+        ):
             continue
         feat = runner._day_features.get(cand.symbol)
-        is_nxt = cand.is_nxt_eligible if cand.is_nxt_eligible is not None else (feat.is_nxt_eligible if feat else None)
+        is_nxt = (
+            cand.is_nxt_eligible
+            if cand.is_nxt_eligible is not None
+            else (feat.is_nxt_eligible if feat else None)
+        )
         await runner.feed.subscribe(cand.symbol, is_nxt=is_nxt)
         ref_bar = MinuteBar(
-            symbol=cand.symbol, dt=ev.dt, open=cand.day_open, high=cand.day_high, low=cand.day_low,
-            close=cand.current_price, volume=1, turnover=cand.turnover, cum_turnover=cand.turnover,
+            symbol=cand.symbol,
+            dt=ev.dt,
+            open=cand.day_open,
+            high=cand.day_high,
+            low=cand.day_low,
+            close=cand.current_price,
+            volume=1,
+            turnover=cand.turnover,
+            cum_turnover=cand.turnover,
         )
         await runner.executor.submit_entry_order(cand.symbol, ref_bar, sig)

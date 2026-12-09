@@ -4,13 +4,13 @@ Provides causal stock-level volatility (ATR20) and liquidity (ADTO20) features.
 Strict Causal Invariant (Lookahead 0%): All indicators for day t strictly
 originate from day t-1 or earlier.
 """
+
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from typing import Dict, Optional
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -45,15 +45,15 @@ class DynamicFeatureProvider:
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
         default_atr20_pct: float = 0.080,
         default_adto20: float = 10_000_000_000.0,
-    ):
+    ) -> None:
         self.daily_file = daily_file
         self.default_atr20_pct = default_atr20_pct
         self.default_adto20 = default_adto20
 
-        self._stock_features_by_date: Dict[str, Dict[str, SymbolDynamicFeatures]] = {}
+        self._stock_features_by_date: dict[str, dict[str, SymbolDynamicFeatures]] = {}
         self._sorted_stock_dates: list[str] = []
-        self._latest_settled_stock_date: Optional[str] = None
-        self._latest_settled_features: Dict[str, SymbolDynamicFeatures] = {}
+        self._latest_settled_stock_date: str | None = None
+        self._latest_settled_features: dict[str, SymbolDynamicFeatures] = {}
         self._is_loaded: bool = False
         self._loaded_live_only: bool = False
 
@@ -78,13 +78,18 @@ class DynamicFeatureProvider:
 
     def _read_recent_daily_parquet(self, cols: list[str], lookback_days: int) -> pd.DataFrame:
         """Reads only the trailing `lookback_days` window via pyarrow predicate pushdown."""
+        pyarrow = None  # guard for the second except clause if the import fails
         try:
+            import pyarrow
             import pyarrow.dataset as ds
             import pyarrow.types as patypes
 
             dataset = ds.dataset(self.daily_file, format="parquet")
             date_type = dataset.schema.field("date").type
-            cutoff_date = (datetime.now() - timedelta(days=lookback_days)).date()
+            # KRX market dates are KST; a host-local "today" would shift the window near midnight.
+            cutoff_date = (
+                datetime.now(timezone(timedelta(hours=9))) - timedelta(days=lookback_days)
+            ).date()
 
             if patypes.is_date(date_type):
                 filt = ds.field("date") >= cutoff_date
@@ -96,12 +101,34 @@ class DynamicFeatureProvider:
             df = dataset.to_table(columns=cols, filter=filt).to_pandas()
             if not df.empty:
                 return df
-        except Exception as e:
-            logger.debug(f"Predicate pushdown fallback to full read for {self.daily_file}: {e}")
+        except (
+            ImportError,
+            OSError,
+            ValueError,
+            KeyError,
+            AttributeError,
+            TypeError,
+            RuntimeError,
+            NotImplementedError,
+        ) as e:
+            logger.debug(
+                f"Predicate pushdown fallback to full read for {self.daily_file}: {e}",
+                exc_info=True,
+            )
+        except pyarrow.lib.ArrowException as e:
+            # Second clause so `pyarrow` is only referenced when its import
+            # succeeded (a single tuple referencing `pyarrow.lib` would raise
+            # NameError if the import itself failed). Covers bare
+            # ArrowException subclasses (ArrowCapacityError etc.) that are
+            # not covered by the widened builtins above.
+            logger.debug(
+                f"Predicate pushdown fallback to full read for {self.daily_file}: {e}",
+                exc_info=True,
+            )
         return pd.read_parquet(self.daily_file, columns=cols)
 
     def _load_stock_features(self, live_only: bool = False, lookback_days: int = 60) -> None:
-        if not os.path.exists(self.daily_file):
+        if not Path(self.daily_file).exists():
             logger.warning(f"Daily file not found: {self.daily_file}")
             return
 
@@ -116,7 +143,9 @@ class DynamicFeatureProvider:
 
             # True Range: max(H-L, |H-PC|, |L-PC|)
             pc = df["prev_close"].fillna(df["close"])
-            tr = np.maximum(df["high"] - df["low"], np.maximum(np.abs(df["high"] - pc), np.abs(df["low"] - pc)))
+            tr = np.maximum(
+                df["high"] - df["low"], np.maximum(np.abs(df["high"] - pc), np.abs(df["low"] - pc))
+            )
             df["tr"] = tr
 
             # Groupby rolling 20 days
@@ -130,7 +159,9 @@ class DynamicFeatureProvider:
                 df["prior_atr20_pct"] = (prior_atr / prior_close).replace([np.inf, -np.inf], np.nan)
                 df["prior_adto20"] = g["adto20"].shift(1)
                 recent_dates = sorted(df["date_str"].unique())[-2:]
-                clean = df[df["date_str"].isin(recent_dates)].dropna(subset=["prior_atr20_pct", "prior_adto20"])
+                clean = df[df["date_str"].isin(recent_dates)].dropna(
+                    subset=["prior_atr20_pct", "prior_adto20"]
+                )
             else:
                 # Strict Lookahead 0%: shift(1) relative to day t
                 prior_atr = g["atr20"].shift(1)
@@ -143,10 +174,12 @@ class DynamicFeatureProvider:
                 syms = sub["symbol"].values
                 atrs = sub["prior_atr20_pct"].values
                 adtos = sub["prior_adto20"].values
-                day_dict: Dict[str, SymbolDynamicFeatures] = {}
-                for s, a, ad in zip(syms, atrs, adtos):
+                day_dict: dict[str, SymbolDynamicFeatures] = {}
+                for s, a, ad in zip(syms, atrs, adtos, strict=True):
                     if np.isfinite(a) and a > 0.0 and np.isfinite(ad) and ad > 0.0:
-                        day_dict[s] = SymbolDynamicFeatures(prior_atr20_pct=float(a), prior_adto20=float(ad))
+                        day_dict[s] = SymbolDynamicFeatures(
+                            prior_atr20_pct=float(a), prior_adto20=float(ad)
+                        )
                 self._stock_features_by_date[d_str] = day_dict
 
             self._sorted_stock_dates = sorted(self._stock_features_by_date.keys())
@@ -178,7 +211,9 @@ class DynamicFeatureProvider:
                 f"Latest settled EOD date: {self._latest_settled_stock_date} ({len(self._latest_settled_features)} symbols)."
             )
         except Exception as e:
-            logger.warning(f"Failed to load stock features from {self.daily_file}: {e}")
+            logger.warning(
+                f"Failed to load stock features from {self.daily_file}: {e}", exc_info=True
+            )
 
     def get_stock_features(self, current_date: date | str, symbol: str) -> SymbolDynamicFeatures:
         """
@@ -194,22 +229,31 @@ class DynamicFeatureProvider:
             return day_dict[symbol]
 
         # Point-in-Time Forward Lookup: If querying day T > latest completed date in file
-        if self._latest_settled_stock_date and d_str > self._latest_settled_stock_date:
-            if symbol in self._latest_settled_features:
-                return self._latest_settled_features[symbol]
+        if (
+            self._latest_settled_stock_date
+            and d_str > self._latest_settled_stock_date
+            and symbol in self._latest_settled_features
+        ):
+            return self._latest_settled_features[symbol]
 
         # Point-in-Time Historical Lookup: If querying a weekend/holiday or date between historical dates
         if self._sorted_stock_dates:
             import bisect
+
             idx = bisect.bisect_left(self._sorted_stock_dates, d_str)
             if idx > 0:
                 prior_d = self._sorted_stock_dates[idx - 1]
-                if prior_d in self._stock_features_by_date and symbol in self._stock_features_by_date[prior_d]:
+                if (
+                    prior_d in self._stock_features_by_date
+                    and symbol in self._stock_features_by_date[prior_d]
+                ):
                     return self._stock_features_by_date[prior_d][symbol]
 
-        return SymbolDynamicFeatures(prior_atr20_pct=self.default_atr20_pct, prior_adto20=self.default_adto20)
+        return SymbolDynamicFeatures(
+            prior_atr20_pct=self.default_atr20_pct, prior_adto20=self.default_adto20
+        )
 
-    def get_day_stock_features(self, current_date: date | str) -> Dict[str, SymbolDynamicFeatures]:
+    def get_day_stock_features(self, current_date: date | str) -> dict[str, SymbolDynamicFeatures]:
         """Returns full dictionary of symbol dynamic features for current_date with Point-in-Time support."""
         if not self._is_loaded:
             self.load()
@@ -223,6 +267,7 @@ class DynamicFeatureProvider:
 
         if self._sorted_stock_dates:
             import bisect
+
             idx = bisect.bisect_left(self._sorted_stock_dates, d_str)
             if idx > 0:
                 prior_d = self._sorted_stock_dates[idx - 1]

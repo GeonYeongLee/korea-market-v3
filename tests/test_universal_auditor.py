@@ -2,11 +2,12 @@
 Unit and Contract Verification Tests for UniversalStrategyAuditor (Korea Market v4).
 Verifies both production CompositeStrategyV4 compliance and fault-injection detection power.
 """
+
 from __future__ import annotations
 
 import argparse
 from datetime import date, time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
@@ -28,30 +29,31 @@ from v4.models import (
 from v4.strategy.composite import CompositeStrategyV4
 from v4.strategy.factory import build_v4_strategy
 
-
 # ============================================================================
 # 1. Faulty Mock Components (for Verifier Defect Detection Verification)
 # ============================================================================
 
+
 class BuggyLookaheadScanner(IScannerComponent):
     """Buggy Scanner that alters past candidate decision based on future bars."""
+
     name = "buggy_lookahead_scanner"
 
     def __init__(self) -> None:
-        self._history: List[MinuteBar] = []
+        self._history: list[MinuteBar] = []
 
     def on_day_open(
         self,
         current_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         self._history.clear()
 
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         self._history.append(bar)
         # Violates lookahead by returning candidate only if future extreme spike seen
         if any(b.turnover > 1e10 for b in self._history):
@@ -61,28 +63,29 @@ class BuggyLookaheadScanner(IScannerComponent):
     def evaluate_candidate(
         self,
         cand: ConditionCandidate,
-        snapshot: Optional[IntradaySnapshot] = None,
-        recent_bars: Optional[List[MinuteBar]] = None,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
     ) -> bool:
         return False
 
 
 class BuggyZeroDivScanner(IScannerComponent):
     """Buggy Scanner that unhandledly crashes on zero open price."""
+
     name = "buggy_zero_div_scanner"
 
     def on_day_open(
         self,
         current_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         pass
 
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         # Unconditionally divides by open price without checking for 0.0
         pct = (bar.close - bar.open) / bar.open
         return [bar.symbol] if pct > 0.01 else None
@@ -90,20 +93,21 @@ class BuggyZeroDivScanner(IScannerComponent):
     def evaluate_candidate(
         self,
         cand: ConditionCandidate,
-        snapshot: Optional[IntradaySnapshot] = None,
-        recent_bars: Optional[List[MinuteBar]] = None,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
     ) -> bool:
         return False
 
 
 class BuggyGhostBarEntry(IEntryComponent):
     """Buggy Entry that peeks at Bar 0 future close to cancel entry."""
+
     name = "buggy_ghost_bar_entry"
 
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -112,10 +116,10 @@ class BuggyGhostBarEntry(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         # Breaches Lookahead: Refuses to enter if in-flight candle dumps before close
         if bar is not None and bar.high >= 52000.0 and bar.close >= 50000.0:
             return EntrySignal(symbol, bar.dt, trigger_price=52000.0, collar_cap_price=52200.0)
@@ -124,12 +128,13 @@ class BuggyGhostBarEntry(IEntryComponent):
 
 class BuggyTickEntry(IEntryComponent):
     """Buggy Entry that generates invalid KRX tick increments (e.g. 10 KRW on 50,000+ KRW)."""
+
     name = "buggy_tick_entry"
 
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -138,10 +143,10 @@ class BuggyTickEntry(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         if bar is None:
             return None
         # 52,345 KRW is invalid on KRX (must be 100 KRW tick -> 52,300 or 52,400)
@@ -150,12 +155,13 @@ class BuggyTickEntry(IEntryComponent):
 
 class BuggyMultiFireEntry(IEntryComponent):
     """Buggy Entry that repeatedly fires on every single bar."""
+
     name = "buggy_multi_fire_entry"
 
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -164,10 +170,10 @@ class BuggyMultiFireEntry(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         if bar is None:
             return None
         return EntrySignal(symbol, bar.dt, trigger_price=52000.0, collar_cap_price=52200.0)
@@ -175,6 +181,7 @@ class BuggyMultiFireEntry(IEntryComponent):
 
 class BuggyRegressingSlExit(IExitComponent):
     """Buggy Exit whose stop-loss regresses downwards when price pulls back."""
+
     name = "buggy_regressing_sl_exit"
 
     def on_day_open(
@@ -182,7 +189,7 @@ class BuggyRegressingSlExit(IExitComponent):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         pass
 
@@ -192,9 +199,9 @@ class BuggyRegressingSlExit(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         # Fatal flaw: sets SL relative to current lower close, allowing SL to drop!
         if bar is not None:
             position.stop_loss_price = bar.close * 0.98
@@ -203,6 +210,7 @@ class BuggyRegressingSlExit(IExitComponent):
 
 class BuggyOptimisticAmbiguityExit(IExitComponent):
     """Buggy Exit that awards Take-Profit on ambiguous bars under pessimistic mode."""
+
     name = "buggy_optimistic_ambiguity_exit"
 
     def __init__(self, execution_mode: ExecutionMode = "pessimistic") -> None:
@@ -213,7 +221,7 @@ class BuggyOptimisticAmbiguityExit(IExitComponent):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         if execution_mode is not None:
             self.execution_mode = execution_mode
@@ -225,19 +233,24 @@ class BuggyOptimisticAmbiguityExit(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         # Always evaluates TP first regardless of pessimism
         if bar is not None and bar.high >= position.take_profit_price:
-            return ExitSignal(position.symbol, bar.dt, OrderType.LIMIT, position.take_profit_price, "TAKE_PROFIT")
+            return ExitSignal(
+                position.symbol, bar.dt, OrderType.LIMIT, position.take_profit_price, "TAKE_PROFIT"
+            )
         if bar is not None and bar.low <= position.stop_loss_price:
-            return ExitSignal(position.symbol, bar.dt, OrderType.MARKET, position.stop_loss_price, "STOP_LOSS")
+            return ExitSignal(
+                position.symbol, bar.dt, OrderType.MARKET, position.stop_loss_price, "STOP_LOSS"
+            )
         return None
 
 
 class BuggyNoTimeoutExit(IExitComponent):
     """Buggy Exit that ignores 15:21 hard timeout."""
+
     name = "buggy_no_timeout_exit"
 
     def on_day_open(
@@ -245,7 +258,7 @@ class BuggyNoTimeoutExit(IExitComponent):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         pass
 
@@ -255,9 +268,9 @@ class BuggyNoTimeoutExit(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         # Completely omits timeout check, exposing positions to overnight risk
         return None
 
@@ -265,6 +278,7 @@ class BuggyNoTimeoutExit(IExitComponent):
 # ============================================================================
 # 2. Production Strategy Compliance Tests (100% PASS Expected)
 # ============================================================================
+
 
 def test_production_composite_strategies_audit_pass():
     """Validates that v4 All-Weather CompositeStrategyV4 passes 100% of audit contracts in both modes."""
@@ -295,6 +309,7 @@ def test_production_composite_strategies_audit_pass():
 # ============================================================================
 # 3. Defect Detection Power Tests (Auditor Must Catch Invariant Breaches)
 # ============================================================================
+
 
 def test_scanner_verifier_catches_lookahead_bug():
     verifier = ScannerContractVerifier()
@@ -340,7 +355,9 @@ def test_exit_verifier_catches_sl_regression():
 
 def test_exit_verifier_catches_ambiguous_bar_optimism():
     verifier = ExitContractVerifier()
-    res = verifier.verify_ambiguous_bar_defense(BuggyOptimisticAmbiguityExit(execution_mode="pessimistic"))
+    res = verifier.verify_ambiguous_bar_defense(
+        BuggyOptimisticAmbiguityExit(execution_mode="pessimistic")
+    )
     assert res.passed is False
     assert "Pessimistic failure" in res.message
 

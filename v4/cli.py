@@ -2,13 +2,13 @@
 Unified CLI Backtest Orchestrator & Coordinator Builder for Korea Market v4.
 Handles N >= 1 strategies (`all_weather`, `anchor_overnight`, `combined`) via one PortfolioCoordinator loop.
 """
+
 from __future__ import annotations
 
 import argparse
 import asyncio
 from datetime import time
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 from rich.console import Console
 
@@ -41,9 +41,9 @@ def build_v4_coordinator(
     data_dir: str,
     day_store: CurrentDayStore,
     market_data: BacktestMarketDataAdapter,
-    audit_sink: Optional[IAuditSink] = None,
-    shared_screener: Optional[BacktestScreenerAdapter] = None,
-) -> Tuple[PortfolioCoordinator, BacktestRealtimeFeed, IBrokerPort]:
+    audit_sink: IAuditSink | None = None,
+    shared_screener: BacktestScreenerAdapter | None = None,
+) -> tuple[PortfolioCoordinator, BacktestRealtimeFeed, IBrokerPort]:
     """Wires N >= 1 strategies onto a shared feed, broker, and `PortfolioCoordinator`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
@@ -71,7 +71,7 @@ def build_v4_coordinator(
         else None
     )
 
-    coord_ref: List[PortfolioCoordinator] = []
+    coord_ref: list[PortfolioCoordinator] = []
     feed = BacktestRealtimeFeed(
         data_dir=data_dir,
         start_date=getattr(args, "start", None),
@@ -79,7 +79,9 @@ def build_v4_coordinator(
         condition_emulator=cond if has_intraday else None,
         day_store=day_store,
         protected_symbols_fn=lambda: coord_ref[0].protected_symbols() if coord_ref else set(),
-        should_continue_day_fn=lambda dt: coord_ref[0].should_continue_day(dt) if coord_ref else True,
+        should_continue_day_fn=lambda dt: (
+            coord_ref[0].should_continue_day(dt) if coord_ref else True
+        ),
         scan_cutoff_time=time(9, 20),
         shift_scan_cutoff=not strict_parity,
         enable_premarket=any(s.enable_premarket for s in strategies),
@@ -94,7 +96,9 @@ def build_v4_coordinator(
             market_data=market_data,
             condition_search=cond,
             feed=feed,
-            broker=broker if len(strategies) == 1 else ScopedBrokerAdapter(broker, strategy_id=strat.strategy_id, drive_mtm=(idx == 0)),
+            broker=broker
+            if len(strategies) == 1
+            else ScopedBrokerAdapter(broker, strategy_id=strat.strategy_id, drive_mtm=(idx == 0)),
             risk_guard=DailyRiskGuard.for_strategy(strat),
             execution_mode=execution_mode,
             audit_sink=audit_sink,
@@ -111,9 +115,9 @@ async def run_v4_backtest_async(
     args: argparse.Namespace,
     execution_mode: ExecutionMode,
     data_dir: str,
-    day_store: Optional[CurrentDayStore] = None,
-    market_data: Optional[BacktestMarketDataAdapter] = None,
-    audit_sink: Optional[IAuditSink] = None,
+    day_store: CurrentDayStore | None = None,
+    market_data: BacktestMarketDataAdapter | None = None,
+    audit_sink: IAuditSink | None = None,
 ) -> PerformanceSummary:
     """Executes one deterministic async backtest pass."""
     capital = float(getattr(args, "capital", 10_000_000.0))
@@ -125,8 +129,13 @@ async def run_v4_backtest_async(
         day_store=store,
         use_krx_regular_close=bool(getattr(args, "use_krx_regular_close", True)),
     )
-    coord, _, _ = build_v4_coordinator(args, execution_mode, data_dir, store, mdata, audit_sink=audit_sink)
-    trades = await coord.run(start_date=parse_date_arg(getattr(args, "start", None)), end_date=parse_date_arg(getattr(args, "end", None)))
+    coord, _, _ = build_v4_coordinator(
+        args, execution_mode, data_dir, store, mdata, audit_sink=audit_sink
+    )
+    trades = await coord.run(
+        start_date=parse_date_arg(getattr(args, "start", None)),
+        end_date=parse_date_arg(getattr(args, "end", None)),
+    )
     return calculate_performance(trades, initial_capital=capital)
 
 
@@ -135,19 +144,35 @@ async def run_v4_dual_backtest_async(
     data_dir: str,
     day_store: CurrentDayStore,
     market_data: BacktestMarketDataAdapter,
-    pess_audit_sink: Optional[IAuditSink] = None,
-    opti_audit_sink: Optional[IAuditSink] = None,
+    pess_audit_sink: IAuditSink | None = None,
+    opti_audit_sink: IAuditSink | None = None,
 ) -> tuple[PerformanceSummary, PerformanceSummary]:
     """Executes 1-pass day-by-day dual-bounds backtest sharing each day's `DayBarIndex`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
-    dates = list_trading_dates(data_dir, parse_date_arg(getattr(args, "start", None)), parse_date_arg(getattr(args, "end", None)))
+    dates = list_trading_dates(
+        data_dir,
+        parse_date_arg(getattr(args, "start", None)),
+        parse_date_arg(getattr(args, "end", None)),
+    )
     shared_screener = BacktestScreenerAdapter(day_store, market_data, data_dir=data_dir)
 
     p_coord, p_feed, p_broker = build_v4_coordinator(
-        args, "pessimistic", data_dir, day_store, market_data, audit_sink=pess_audit_sink, shared_screener=shared_screener
+        args,
+        "pessimistic",
+        data_dir,
+        day_store,
+        market_data,
+        audit_sink=pess_audit_sink,
+        shared_screener=shared_screener,
     )
     o_coord, o_feed, o_broker = build_v4_coordinator(
-        args, "optimistic", data_dir, day_store, market_data, audit_sink=opti_audit_sink, shared_screener=shared_screener
+        args,
+        "optimistic",
+        data_dir,
+        day_store,
+        market_data,
+        audit_sink=opti_audit_sink,
+        shared_screener=shared_screener,
     )
 
     await p_feed.start()
@@ -174,16 +199,23 @@ def run_v4_backtest(
     args: argparse.Namespace,
     execution_mode: ExecutionMode,
     data_dir: str,
-    day_store: Optional[CurrentDayStore] = None,
-    market_data: Optional[BacktestMarketDataAdapter] = None,
-    audit_sink: Optional[IAuditSink] = None,
+    day_store: CurrentDayStore | None = None,
+    market_data: BacktestMarketDataAdapter | None = None,
+    audit_sink: IAuditSink | None = None,
 ) -> PerformanceSummary:
     return asyncio.run(
-        run_v4_backtest_async(args, execution_mode=execution_mode, data_dir=data_dir, day_store=day_store, market_data=market_data, audit_sink=audit_sink)
+        run_v4_backtest_async(
+            args,
+            execution_mode=execution_mode,
+            data_dir=data_dir,
+            day_store=day_store,
+            market_data=market_data,
+            audit_sink=audit_sink,
+        )
     )
 
 
-def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None) -> None:
+def cmd_v4_backtest(args: argparse.Namespace, console: Console | None = None) -> None:
     """Runs unified v4 backtest (pessimistic | optimistic | dual) with Rich & CSV output."""
     out = console or Console()
     data_dir = resolve_data_dir(getattr(args, "data_dir", None))
@@ -210,7 +242,9 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None)
     if args.mode in ("pessimistic", "optimistic"):
         sink = _make_sink(args.mode)
         try:
-            summary = run_v4_backtest(args, args.mode, data_dir, shared_store, shared_market_data, audit_sink=sink)
+            summary = run_v4_backtest(
+                args, args.mode, data_dir, shared_store, shared_market_data, audit_sink=sink
+            )
             render_single_report(out, args, summary, capital=capital)
         finally:
             sink.close()
@@ -219,7 +253,14 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None)
     p_sink, o_sink = _make_sink("pessimistic"), _make_sink("optimistic")
     try:
         pess, opti = asyncio.run(
-            run_v4_dual_backtest_async(args, data_dir, shared_store, shared_market_data, pess_audit_sink=p_sink, opti_audit_sink=o_sink)
+            run_v4_dual_backtest_async(
+                args,
+                data_dir,
+                shared_store,
+                shared_market_data,
+                pess_audit_sink=p_sink,
+                opti_audit_sink=o_sink,
+            )
         )
         render_dual_report(out, args, pess, opti, capital)
     finally:

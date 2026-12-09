@@ -2,16 +2,16 @@
 Structured Audit Trail Sinks for Korea Market v4 (Live & Backtest).
 Provides `NullAuditSink` (zero-overhead no-op) and `JsonlAuditSink` (compact JSONL).
 """
+
 from __future__ import annotations
 
 import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, IO, Optional
+from typing import IO, Any
 
 from core.telemetry_writer import _compact_value
-
 from v4.interfaces import IAuditSink
 
 logger = logging.getLogger("korea_market.v4.audit_sink")
@@ -33,7 +33,7 @@ class JsonlAuditSink(IAuditSink):
     def __init__(self, file_path: Path) -> None:
         self.file_path = Path(file_path)
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        self._fp: Optional[IO[str]] = self.file_path.open("a", encoding="utf-8", buffering=65536)
+        self._fp: IO[str] | None = self.file_path.open("a", encoding="utf-8", buffering=65536)
         self._error_logged: bool = False
 
     def _warn_once(self, action: str, exc: Exception) -> None:
@@ -49,7 +49,12 @@ class JsonlAuditSink(IAuditSink):
             if symbol:
                 payload["symbol"] = symbol
             payload.update(data)
-            self._fp.write(json.dumps(_compact_value(payload), ensure_ascii=False, separators=(",", ":"), default=str) + "\n")
+            self._fp.write(
+                json.dumps(
+                    _compact_value(payload), ensure_ascii=False, separators=(",", ":"), default=str
+                )
+                + "\n"
+            )
             if event_type in ("ENTRY_SIGNAL", "ORDER_EVENT"):
                 self._fp.flush()
         except Exception as exc:

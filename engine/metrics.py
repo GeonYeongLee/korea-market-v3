@@ -2,12 +2,13 @@
 Performance Metrics and Reporting Engine.
 Calculates key quant metrics: Net PnL, Win Rate, Profit Factor, MDD, and Expectancy.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional
-from rich.table import Table
+
 from rich.panel import Panel
+from rich.table import Table
 
 from v4.models import TradeRecord
 
@@ -25,8 +26,8 @@ class PerformanceSummary:
     max_drawdown_pct: float
     avg_trade_pnl: float
     avg_holding_minutes: float
-    exit_reasons: Dict[str, int] = field(default_factory=dict)
-    trades: List[TradeRecord] = field(default_factory=list)
+    exit_reasons: dict[str, int] = field(default_factory=dict)
+    trades: list[TradeRecord] = field(default_factory=list)
 
     def render_rich_table(self) -> Panel:
         table = Table(show_header=True, header_style="bold cyan", border_style="dim")
@@ -35,21 +36,30 @@ class PerformanceSummary:
 
         table.add_row("Total Trades", f"{self.total_trades}")
         win_color = "green" if self.win_rate >= 0.5 else "yellow"
-        table.add_row("Win Rate", f"[{win_color}]{self.win_rate * 100:.1f}%[/{win_color}] ({self.winning_trades}W / {self.losing_trades}L)")
+        table.add_row(
+            "Win Rate",
+            f"[{win_color}]{self.win_rate * 100:.1f}%[/{win_color}] ({self.winning_trades}W / {self.losing_trades}L)",
+        )
         pnl_color = "green" if self.total_net_pnl >= 0 else "red"
         table.add_row("Total Net PnL", f"[{pnl_color}]{self.total_net_pnl:+,.0f} KRW[/{pnl_color}]")
         table.add_row("Profit Factor", f"{self.profit_factor:.2f}")
-        table.add_row("Max Drawdown (MDD)", f"[red]-{self.max_drawdown_amount:,.0f} KRW ({self.max_drawdown_pct * 100:.2f}%)[/red]")
+        table.add_row(
+            "Max Drawdown (MDD)",
+            f"[red]-{self.max_drawdown_amount:,.0f} KRW ({self.max_drawdown_pct * 100:.2f}%)[/red]",
+        )
         table.add_row("Avg Trade PnL", f"{self.avg_trade_pnl:+,.0f} KRW")
         table.add_row("Avg Holding Time", f"{self.avg_holding_minutes:.1f} min")
 
-        return Panel(table, title="[bold green]📊 Quantitative Performance Summary[/bold green]", expand=False)
+        return Panel(
+            table,
+            title="[bold green]📊 Quantitative Performance Summary[/bold green]",
+            expand=False,
+        )
 
 
 def render_dual_bounds_table(
     pess: PerformanceSummary,
     opti: PerformanceSummary,
-    initial_capital: float,
 ) -> Table:
     """Renders a side-by-side comparison table between Pessimistic and Optimistic runs."""
     table = Table(
@@ -110,7 +120,7 @@ def render_dual_bounds_table(
 
 def render_exit_distribution_table(
     pess: PerformanceSummary,
-    opti: Optional[PerformanceSummary] = None,
+    opti: PerformanceSummary | None = None,
 ) -> Table:
     """Renders a breakdown table of exit reasons and their proportions."""
     table = Table(
@@ -142,14 +152,24 @@ def render_exit_distribution_table(
     return table
 
 
-def calculate_performance(trades: List[TradeRecord], initial_capital: float = 10_000_000.0) -> PerformanceSummary:
+def calculate_performance(
+    trades: list[TradeRecord], initial_capital: float = 10_000_000.0
+) -> PerformanceSummary:
     if not trades:
         return PerformanceSummary(
-            total_trades=0, winning_trades=0, losing_trades=0,
-            win_rate=0.0, profit_factor=0.0, total_gross_pnl=0.0,
-            total_net_pnl=0.0, max_drawdown_amount=0.0, max_drawdown_pct=0.0,
-            avg_trade_pnl=0.0, avg_holding_minutes=0.0,
-            exit_reasons={}, trades=[],
+            total_trades=0,
+            winning_trades=0,
+            losing_trades=0,
+            win_rate=0.0,
+            profit_factor=0.0,
+            total_gross_pnl=0.0,
+            total_net_pnl=0.0,
+            max_drawdown_amount=0.0,
+            max_drawdown_pct=0.0,
+            avg_trade_pnl=0.0,
+            avg_holding_minutes=0.0,
+            exit_reasons={},
+            trades=[],
         )
 
     wins = [t for t in trades if t.net_pnl > 0]
@@ -166,21 +186,18 @@ def calculate_performance(trades: List[TradeRecord], initial_capital: float = 10
 
     for t in trades:
         equity += t.net_pnl
-        if equity > peak:
-            peak = equity
+        peak = max(peak, equity)
         dd_amt = peak - equity
         dd_pct = dd_amt / peak if peak > 0 else 0.0
-        if dd_amt > max_dd_amt:
-            max_dd_amt = dd_amt
-        if dd_pct > max_dd_pct:
-            max_dd_pct = dd_pct
+        max_dd_amt = max(max_dd_amt, dd_amt)
+        max_dd_pct = max(max_dd_pct, dd_pct)
 
     total_net = sum(t.net_pnl for t in trades)
     total_gross = sum(t.gross_pnl for t in trades)
     avg_pnl = total_net / len(trades)
     avg_hold = sum(t.holding_seconds for t in trades) / (len(trades) * 60.0)
 
-    exit_reasons: Dict[str, int] = {}
+    exit_reasons: dict[str, int] = {}
     for t in trades:
         exit_reasons[t.exit_reason] = exit_reasons.get(t.exit_reason, 0) + 1
 

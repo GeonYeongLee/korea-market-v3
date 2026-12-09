@@ -2,22 +2,29 @@
 KIS Open API Authentication & Token Management
 Handles OAuth 2.0 Access Token & WebSocket Approval Key with atomic file caching.
 """
+
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import hashlib
 import os
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
+
 import requests
 
 from config.settings import Settings, settings
 
 logger = logging.getLogger("kis.auth")
+
+# KIS returns the token expiry string in KST market time; token-expiry
+# comparisons are monotonic durations, so both sides are kept timezone-aware
+# UTC to stay correct regardless of the host local timezone.
+_KST = timezone(timedelta(hours=9))
 
 
 class TokenManager:
@@ -27,13 +34,13 @@ class TokenManager:
     Includes atomic writes and in-process lock synchronization to prevent file corruption.
     """
 
-    def __init__(self, cfg: Optional[Settings] = None):
+    def __init__(self, cfg: Settings | None = None) -> None:
         self.cfg = cfg or settings
         self.cache_dir = self.cfg.token_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._cached_token: Optional[str] = None
-        self._cached_token_expires_at: Optional[datetime] = None
-        self._cached_approval_key: Optional[str] = None
+        self._cached_token: str | None = None
+        self._cached_token_expires_at: datetime | None = None
+        self._cached_approval_key: str | None = None
         self._lock = threading.Lock()
 
     def _get_key_hash(self) -> str:
@@ -44,23 +51,25 @@ class TokenManager:
     def _token_cache_file(self) -> Path:
         return self.cache_dir / f"token_{self.cfg.env}_{self._get_key_hash()}.json"
 
-    def _atomic_write_json(self, file_path: Path, data: Dict[str, Any]) -> None:
+    def _atomic_write_json(self, file_path: Path, data: dict[str, Any]) -> None:
         """Atomically writes JSON payload using temporary file replacement."""
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         temp_file = file_path.with_suffix(f".tmp.{os.getpid()}_{time.time_ns()}")
         try:
-            with open(temp_file, "w", encoding="utf-8") as f:
+            with temp_file.open("w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
             temp_file.replace(file_path)
         except Exception as e:
-            logger.warning(f"Failed to persist cache atomically to {file_path}: {e}")
+            logger.warning(f"Failed to persist cache atomically to {file_path}: {e}", exc_info=True)
             if temp_file.exists():
                 try:
                     temp_file.unlink()
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Failed to remove stale temp cache file %s", temp_file, exc_info=True
+                    )
 
     def get_access_token(self, force_refresh: bool = False) -> str:
         """
@@ -95,7 +104,7 @@ class TokenManager:
                     try:
                         err_json = resp.json()
                         err_desc = err_json.get("error_description") or err_json.get("msg1") or ""
-                    except Exception:
+                    except (ValueError, AttributeError):
                         pass
                     msg = f"HTTP {resp.status_code}" + (f" ({err_desc})" if err_desc else "")
                     raise RuntimeError(f"KIS Token acquisition failed: {msg}")
@@ -109,28 +118,33 @@ class TokenManager:
                 raise RuntimeError(f"KIS Token response did not contain access_token: {data}")
 
             expires_in = data.get("expires_in", 86400)
-            
+
             # Parse expiration string if provided, else compute from expires_in
             expired_str = data.get("access_token_token_expired")
             if expired_str:
                 try:
-                    expires_at = datetime.strptime(expired_str, "%Y-%m-%d %H:%M:%S")
+                    # KIS expiry strings carry no offset; they are KST market time.
+                    expires_at = datetime.strptime(expired_str, "%Y-%m-%d %H:%M:%S").replace(
+                        tzinfo=_KST
+                    )
                 except ValueError:
-                    expires_at = datetime.now() + timedelta(seconds=int(expires_in))
+                    expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
             else:
-                expires_at = datetime.now() + timedelta(seconds=int(expires_in))
+                expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
 
             self._save_token(access_token, expires_at)
-            logger.info(f"[{self.cfg.env.upper()}] Successfully issued new token, expires at {expires_at}")
+            logger.info(
+                f"[{self.cfg.env.upper()}] Successfully issued new token, expires at {expires_at}"
+            )
             return access_token
 
-    def _load_cached_token(self) -> Optional[str]:
+    def _load_cached_token(self) -> str | None:
         cache_path = self._token_cache_file
         if not cache_path.exists():
             return None
 
         try:
-            with open(cache_path, "r", encoding="utf-8") as f:
+            with cache_path.open(encoding="utf-8") as f:
                 data = json.load(f)
 
             expires_at_str = data.get("expires_at")
@@ -138,15 +152,18 @@ class TokenManager:
                 return None
 
             expires_at = datetime.fromisoformat(expires_at_str)
+            if expires_at.tzinfo is None:
+                # Legacy cache entries were written naive; they are KST market time.
+                expires_at = expires_at.replace(tzinfo=_KST)
             # Renew if remaining time is less than 60 minutes
-            if datetime.now() + timedelta(minutes=60) >= expires_at:
+            if datetime.now(UTC) + timedelta(minutes=60) >= expires_at:
                 logger.info("Cached token is near expiration (under 60 min), refreshing.")
                 return None
 
             self._cached_token = data.get("access_token")
             self._cached_token_expires_at = expires_at
             return self._cached_token
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"Error reading token cache: {e}")
             return None
 
@@ -157,7 +174,7 @@ class TokenManager:
             "access_token": token,
             "expires_at": expires_at.isoformat(),
             "env": self.cfg.env,
-            "saved_at": datetime.now().isoformat(),
+            "saved_at": datetime.now(UTC).isoformat(),
         }
         self._atomic_write_json(self._token_cache_file, data)
 
@@ -176,7 +193,9 @@ class TokenManager:
                     f"[{self.cfg.env.upper()}] KIS AppKey or AppSecret is missing for WebSocket Approval."
                 )
 
-            logger.info(f"[{self.cfg.env.upper()}] Requesting fresh in-memory WebSocket approval key...")
+            logger.info(
+                f"[{self.cfg.env.upper()}] Requesting fresh in-memory WebSocket approval key..."
+            )
             url = f"{self.cfg.endpoints.rest_url}/oauth2/Approval"
             headers = {"content-type": "application/json"}
             payload = {
@@ -192,7 +211,7 @@ class TokenManager:
                     try:
                         err_json = resp.json()
                         err_desc = err_json.get("error_description") or err_json.get("msg1") or ""
-                    except Exception:
+                    except (ValueError, AttributeError):
                         pass
                     msg = f"HTTP {resp.status_code}" + (f" ({err_desc})" if err_desc else "")
                     raise RuntimeError(f"WebSocket Approval failed: {msg}")
@@ -203,10 +222,14 @@ class TokenManager:
 
             approval_key = data.get("approval_key")
             if not approval_key:
-                raise RuntimeError(f"WebSocket Approval response did not contain approval_key: {data}")
+                raise RuntimeError(
+                    f"WebSocket Approval response did not contain approval_key: {data}"
+                )
 
             self._cached_approval_key = approval_key
-            logger.info(f"[{self.cfg.env.upper()}] In-memory WebSocket approval key acquired successfully.")
+            logger.info(
+                f"[{self.cfg.env.upper()}] In-memory WebSocket approval key acquired successfully."
+            )
             return approval_key
 
     def invalidate_approval_key(self) -> None:

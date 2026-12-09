@@ -3,10 +3,11 @@ Intra-Minute Forming Bar Maintenance & Seeding for Korea Market v4.
 Handles live tick accumulation, REST/candidate bar merging, and mid-minute promotion tracking
 while preventing out-of-order minute regressions.
 """
+
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Dict, List, Optional, Set
+from typing import TYPE_CHECKING
 
 from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar, TickEvent
 
@@ -15,9 +16,9 @@ if TYPE_CHECKING:
 
 
 def update_forming_bar(
-    forming_bars: Dict[str, MinuteBar],
+    forming_bars: dict[str, MinuteBar],
     tick: TickEvent,
-    mid_promoted: Optional[Set[str]] = None,
+    mid_promoted: set[str] | None = None,
 ) -> MinuteBar:
     """Maintains an intra-minute forming bar from live TickEvent updates."""
     sym = tick.symbol
@@ -28,7 +29,11 @@ def update_forming_bar(
     if prev is None or prev.dt != floor_dt:
         if prev is not None and mid_promoted is not None:
             mid_promoted.discard(sym)
-        cum_to = tick.cum_turnover if tick.cum_turnover > 0.0 else (prev.cum_turnover if prev is not None else 0.0)
+        cum_to = (
+            tick.cum_turnover
+            if tick.cum_turnover > 0.0
+            else (prev.cum_turnover if prev is not None else 0.0)
+        )
         bar = MinuteBar(
             symbol=sym,
             dt=floor_dt,
@@ -48,12 +53,11 @@ def update_forming_bar(
     prev.close = tick.price
     prev.volume += max(0, int(tick.volume))
     prev.turnover += max(0.0, float(tick.turnover))
-    if tick.cum_turnover > prev.cum_turnover:
-        prev.cum_turnover = tick.cum_turnover
+    prev.cum_turnover = max(prev.cum_turnover, tick.cum_turnover)
     return prev
 
 
-def _merge_seeded_bar(existing: Optional[MinuteBar], seeded: MinuteBar) -> MinuteBar:
+def _merge_seeded_bar(existing: MinuteBar | None, seeded: MinuteBar) -> MinuteBar:
     """Merges a REST/candidate seeded bar with an existing same-minute live forming bar."""
     if existing is None or existing.dt < seeded.dt:
         return seeded
@@ -78,32 +82,48 @@ def _seed_forming_or_mid_promoted(
     symbol: str,
     eval_min: datetime,
     cand: ConditionCandidate,
-    snapshot: Optional[IntradaySnapshot],
-    recent_bars: Optional[List[MinuteBar]],
+    snapshot: IntradaySnapshot | None,
+    recent_bars: list[MinuteBar] | None,
 ) -> None:
     """Seeds forming bar from current-minute REST bar or flags mid-minute promotion."""
     snap_px = snapshot.current_price if snapshot else 0.0
     snap_to = snapshot.cum_turnover if snapshot else 0.0
     existing = strategy._forming_bars.get(symbol)
-    if recent_bars and recent_bars[-1].open > 0.0 and recent_bars[-1].dt.replace(second=0, microsecond=0) == eval_min:
+    if (
+        recent_bars
+        and recent_bars[-1].open > 0.0
+        and recent_bars[-1].dt.replace(second=0, microsecond=0) == eval_min
+    ):
         b = recent_bars[-1]
         seeded = MinuteBar(
-            symbol=symbol, dt=eval_min, open=b.open,
+            symbol=symbol,
+            dt=eval_min,
+            open=b.open,
             high=max(b.high, snap_px) if snap_px > 0.0 else b.high,
             low=min(b.low, snap_px) if (snap_px > 0.0 and b.low > 0.0) else b.low,
             close=snap_px if snap_px > 0.0 else b.close,
-            volume=b.volume, turnover=b.turnover, cum_turnover=max(b.cum_turnover, snap_to, cand.krx_cum_turnover),
+            volume=b.volume,
+            turnover=b.turnover,
+            cum_turnover=max(b.cum_turnover, snap_to, cand.krx_cum_turnover),
         )
         strategy._forming_bars[symbol] = _merge_seeded_bar(existing, seeded)
         strategy._mid_minute_promoted.discard(symbol)
         return
-    if cand.bar_open > 0.0 and (cand.bar_dt is None or cand.bar_dt.replace(second=0, microsecond=0) == eval_min):
+    if cand.bar_open > 0.0 and (
+        cand.bar_dt is None or cand.bar_dt.replace(second=0, microsecond=0) == eval_min
+    ):
         high_p = max(cand.bar_high, cand.bar_open, snap_px)
         low_p = min(x for x in (cand.bar_low, cand.bar_open, snap_px) if x > 0.0)
         close_p = snap_px if snap_px > 0.0 else (cand.bar_close if cand.bar_close > 0.0 else high_p)
         seeded = MinuteBar(
-            symbol=symbol, dt=eval_min, open=cand.bar_open, high=high_p, low=low_p, close=close_p,
-            volume=max(0, int(cand.bar_volume)), turnover=max(0.0, float(cand.bar_turnover)),
+            symbol=symbol,
+            dt=eval_min,
+            open=cand.bar_open,
+            high=high_p,
+            low=low_p,
+            close=close_p,
+            volume=max(0, int(cand.bar_volume)),
+            turnover=max(0.0, float(cand.bar_turnover)),
             cum_turnover=max(cand.krx_cum_turnover, snap_to),
         )
         strategy._forming_bars[symbol] = _merge_seeded_bar(existing, seeded)

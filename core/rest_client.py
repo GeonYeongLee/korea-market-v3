@@ -2,22 +2,23 @@
 Korea Investment & Securities (KIS) REST API Client
 Provides domestic stock ranking, minute quotes, account balance, and order execution.
 """
+
 from __future__ import annotations
 
 import logging
 import random
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional
+from typing import Any
+
 import requests
 from requests.adapters import HTTPAdapter
-import numpy as np
 
 from config.settings import Settings, settings
 from core.auth import TokenManager
-from core.rate_limiter import RateLimiter, get_rate_limiter
-from core.krx_ticks import round_to_krx_tick
 from core.krx_symbols import get_nxt_symbols
+from core.krx_ticks import round_to_krx_tick
+from core.rate_limiter import RateLimiter, get_rate_limiter
 from core.telemetry import telemetry
 
 logger = logging.getLogger("kis.rest")
@@ -29,10 +30,10 @@ class KISRestClient:
 
     def __init__(
         self,
-        cfg: Optional[Settings] = None,
-        token_mgr: Optional[TokenManager] = None,
-        limiter: Optional[RateLimiter] = None,
-    ):
+        cfg: Settings | None = None,
+        token_mgr: TokenManager | None = None,
+        limiter: RateLimiter | None = None,
+    ) -> None:
         self.cfg = cfg or settings
         self.token_mgr = token_mgr or TokenManager(self.cfg)
         # Automatically select 1.8 TPS for VTS or 12.0 TPS for REAL
@@ -43,14 +44,14 @@ class KISRestClient:
         adapter = HTTPAdapter(pool_connections=15, pool_maxsize=20, max_retries=1)
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
-        self._order_exchanges: Dict[str, str] = {}
-        self._last_psearch_warn_ts: Dict[str, float] = {}
+        self._order_exchanges: dict[str, str] = {}
+        self._last_psearch_warn_ts: dict[str, float] = {}
 
     @property
     def base_url(self) -> str:
         return self.cfg.endpoints.rest_url
 
-    def _get_headers(self, tr_id: str, hashkey: Optional[str] = None) -> Dict[str, str]:
+    def _get_headers(self, tr_id: str, hashkey: str | None = None) -> dict[str, str]:
         token = self.token_mgr.get_access_token()
         headers = {
             "content-type": "application/json; charset=utf-8",
@@ -68,9 +69,9 @@ class KISRestClient:
         self,
         method: str,
         url: str,
-        headers: Optional[Dict[str, str]] = None,
-        params: Optional[Dict[str, Any]] = None,
-        json: Optional[Dict[str, Any]] = None,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
         timeout: int = 10,
     ) -> requests.Response:
         t0 = time.perf_counter()
@@ -98,13 +99,14 @@ class KISRestClient:
                         msg_cd = str(data.get("msg_cd", ""))
                         msg1 = str(data.get("msg1", ""))
                 except Exception:
+                    logger.debug(
+                        "Failed to parse KIS response JSON for telemetry fields", exc_info=True
+                    )
                     rt_cd, msg_cd, msg1 = "", "", ""
 
                 # Explicitly classify KIS rate-limit rejections (HTTP 429 / EGW00201) as retryable
                 is_rate_limited = (
-                    status_code == 429
-                    or msg_cd == "EGW00201"
-                    or "초당 거래건수를 초과" in msg1
+                    status_code == 429 or msg_cd == "EGW00201" or "초당 거래건수를 초과" in msg1
                 )
 
                 if is_rate_limited and attempt < max_attempts:
@@ -117,10 +119,14 @@ class KISRestClient:
                     continue
 
                 # Do not retry deterministic KIS API business rejections (e.g., HTTP 500 with rt_cd='1' & msg1)
-                is_business_error = (rt_cd == "1" and bool(msg1) and not is_rate_limited)
+                is_business_error = rt_cd == "1" and bool(msg1) and not is_rate_limited
 
                 # Transient 5xx retry defense
-                if status_code in (500, 502, 503, 504) and not is_business_error and attempt < max_attempts:
+                if (
+                    status_code in (500, 502, 503, 504)
+                    and not is_business_error
+                    and attempt < max_attempts
+                ):
                     delay = backoffs[attempt - 1] if (attempt - 1) < len(backoffs) else 0.5
                     logger.warning(
                         f"Transient HTTP {status_code} on {method} {url} (attempt {attempt}/{max_attempts}). "
@@ -156,7 +162,7 @@ class KISRestClient:
         market: str = "0000",
         rank_sort: str = "3",
         exclude_target: str = "0000001000",  # 9번째 비트 0: 신용주문불가(증거금 100%) 종목 허용
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """단일 시장(KRX: 'J', NXT: 'NX') 거래량/거래대금 순위 조회."""
         self.limiter.acquire_sync()
         url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/volume-rank"
@@ -165,10 +171,10 @@ class KISRestClient:
         params = {
             "FID_COND_MRKT_DIV_CODE": market_div,
             "FID_COND_SCR_DIV_CODE": "20171",
-            "FID_INPUT_ISCD": market,               # 0000: 전체, 0001: 코스피, 1001: 코스닥
-            "FID_DIV_CLS_CODE": "0",                # 0: 전체
-            "FID_BLNG_CLS_CODE": rank_sort,         # 3: 거래대금순
-            "FID_TRGT_CLS_CODE": "111111111",       # 증거금률 100% 포함 등 전체
+            "FID_INPUT_ISCD": market,  # 0000: 전체, 0001: 코스피, 1001: 코스닥
+            "FID_DIV_CLS_CODE": "0",  # 0: 전체
+            "FID_BLNG_CLS_CODE": rank_sort,  # 3: 거래대금순
+            "FID_TRGT_CLS_CODE": "111111111",  # 증거금률 100% 포함 등 전체
             "FID_TRGT_EXLS_CLS_CODE": exclude_target,  # ETF/ETN만 제외 (우선주/스팩/위험종목 등 다른 필터 모두 해제)
             "FID_INPUT_PRICE_1": "",
             "FID_INPUT_PRICE_2": "",
@@ -181,7 +187,9 @@ class KISRestClient:
         data = resp.json()
 
         if data.get("rt_cd") != "0":
-            logger.warning(f"get_volume_rank({market_div}) returned code {data.get('rt_cd')}: {data.get('msg1')}")
+            logger.warning(
+                f"get_volume_rank({market_div}) returned code {data.get('rt_cd')}: {data.get('msg1')}"
+            )
             return []
 
         return data.get("output") or []
@@ -192,7 +200,7 @@ class KISRestClient:
         rank_sort: str = "3",  # '3': 거래대금순, '0': 거래량순
         market_div: str = "UN",  # 'UN': KRX+NXT 통합, 'J': KRX 단독, 'NX': NXT 단독
         exclude_target: str = "0000001000",  # 9번째 비트 0: 신용주문불가(증거금 100%) 종목 허용
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         주식 거래대금/거래량 순위 조회 (TR: FHPST01710000).
         09:00 개장 직후 수급이 가장 많이 몰리는 종목들을 추출하는 핵심 API입니다.
@@ -220,7 +228,7 @@ class KISRestClient:
             exclude_target=exclude_target,
         )
 
-        merged: Dict[str, Dict[str, Any]] = {}
+        merged: dict[str, dict[str, Any]] = {}
 
         for it in krx_items:
             code = it.get("mksc_shrn_iscd") or it.get("stck_shrn_iscd")
@@ -271,7 +279,7 @@ class KISRestClient:
         exclude_target: str = "0000001000",
         min_rate: str = "",
         max_rate: str = "",
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         self.limiter.acquire_sync()
         url = f"{self.base_url}/uapi/domestic-stock/v1/ranking/fluctuation"
         tr_id = "FHPST01700000"
@@ -296,7 +304,9 @@ class KISRestClient:
         resp.raise_for_status()
         data = resp.json()
         if data.get("rt_cd") != "0":
-            logger.warning(f"get_fluctuation_rank({market_div}) returned code {data.get('rt_cd')}: {data.get('msg1')}")
+            logger.warning(
+                f"get_fluctuation_rank({market_div}) returned code {data.get('rt_cd')}: {data.get('msg1')}"
+            )
             return []
         return data.get("output") or []
 
@@ -304,11 +314,11 @@ class KISRestClient:
         self,
         market: str = "0000",
         market_div: str = "UN",  # 'UN': KRX+NXT 통합 모드 (기본값)
-        rank_sort: str = "2",   # '2': 시가대비상승율순, '0': 전일대비상승율순
+        rank_sort: str = "2",  # '2': 시가대비상승율순, '0': 전일대비상승율순
         exclude_target: str = "0000001000",  # 9번째 비트 0: 신용주문불가(증거금 100%) 종목 허용
         min_rate: str = "",
         max_rate: str = "",
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         국내주식 등락율 순위 조회 (TR: FHPST01700000).
         market_div='UN'인 경우 KRX('J')와 NXT('NX') 양쪽의 시가대비 상승율 리더를
@@ -342,7 +352,7 @@ class KISRestClient:
             max_rate=max_rate,
         )
 
-        merged: Dict[str, Dict[str, Any]] = {}
+        merged: dict[str, dict[str, Any]] = {}
         for it in krx_items:
             code = it.get("stck_shrn_iscd")
             if code:
@@ -365,10 +375,10 @@ class KISRestClient:
                 if nxt_rate > krx_rate:
                     merged[code]["oprc_vrss_prpr_rate"] = str(nxt_rate)
 
-        def _get_rate(x: Dict[str, Any]) -> float:
+        def _get_rate(x: dict[str, Any]) -> float:
             try:
-                return float(x.get("oprc_vrss_prpr_rate", 0.0))
-            except Exception:
+                return float(x.get("oprc_vrss_prpr_rate", 0.0) or 0.0)
+            except (TypeError, ValueError):
                 return 0.0
 
         sorted_list = sorted(merged.values(), key=_get_rate, reverse=True)
@@ -376,7 +386,7 @@ class KISRestClient:
             item["data_rank"] = str(idx)
         return sorted_list
 
-    def get_current_price(self, symbol: str, market_div: str = "UN") -> Dict[str, Any]:
+    def get_current_price(self, symbol: str, market_div: str = "UN") -> dict[str, Any]:
         """주식 현재가 시세 조회 (TR: FHKST01010100). market_div='UN'으로 통합 시세 조회."""
         self.limiter.acquire_sync()
         url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/inquire-price"
@@ -393,7 +403,7 @@ class KISRestClient:
 
     def get_daily_bars(
         self, symbol: str, days: int = 90, market_div: str = "J"
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """주식 기간별 일봉 조회 (TR: FHKST03010100) — 60일 신고가 폴백 계산용."""
         from datetime import timedelta
 
@@ -419,10 +429,10 @@ class KISRestClient:
     def get_today_minute_bars(
         self,
         symbol: str,
-        to_hour: Optional[str] = None,
+        to_hour: str | None = None,
         market_div: str = "J",  # 'J': KRX 정규장 분봉 우선 (UN 0거래량 더미·NXT 프리마켓 오염 방지)
         allow_fallback: bool = True,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         주식 당일 분봉 조회 (TR: FHKST03010200).
         장중 실시간 주도주 발굴 시(구독 시점) 09:00부터 현재까지의 공인 1분봉 데이터를
@@ -435,7 +445,7 @@ class KISRestClient:
         raw_hour = to_hour or datetime.now(_KST).strftime("%H%M%S")
         hour_str = min(raw_hour, "153000") if raw_hour > "153000" else raw_hour
 
-        def _fetch_valid_bars(m_div: str) -> List[Dict[str, Any]]:
+        def _fetch_valid_bars(m_div: str) -> list[dict[str, Any]]:
             self.limiter.acquire_sync()
             headers = self._get_headers(tr_id)
             params = {
@@ -451,9 +461,13 @@ class KISRestClient:
                 data = resp.json()
                 if data.get("rt_cd") == "0":
                     raw_out = data.get("output2") or []
-                    return [b for b in raw_out if float(b.get("cntg_vol") or b.get("volume") or 0) > 0]
+                    return [
+                        b for b in raw_out if float(b.get("cntg_vol") or b.get("volume") or 0) > 0
+                    ]
             except Exception as e:
-                logger.warning(f"get_today_minute_bars({symbol}, {m_div}) failed: {e}")
+                logger.warning(
+                    f"get_today_minute_bars({symbol}, {m_div}) failed: {e}", exc_info=True
+                )
             return []
 
         bars = _fetch_valid_bars(market_div)
@@ -467,7 +481,7 @@ class KISRestClient:
     # 1b. HTS Condition Search APIs (종목조건검색)
     # =========================================================================
 
-    def get_condition_search_title(self) -> List[Dict[str, Any]]:
+    def get_condition_search_title(self) -> list[dict[str, Any]]:
         """
         HTS 서버 저장 사용자 조건검색 목록 조회 (TR: HHKST03900300).
         등록된 조건식의 seq 및 condition_nm 목록을 반환합니다.
@@ -481,11 +495,13 @@ class KISRestClient:
         resp.raise_for_status()
         data = resp.json()
         if data.get("rt_cd") != "0":
-            logger.warning(f"get_condition_search_title returned {data.get('rt_cd')}: {data.get('msg1')}")
+            logger.warning(
+                f"get_condition_search_title returned {data.get('rt_cd')}: {data.get('msg1')}"
+            )
             return []
         return data.get("output2") or data.get("output") or []
 
-    def get_condition_search_result(self, seq: str = "0") -> List[Dict[str, Any]]:
+    def get_condition_search_result(self, seq: str = "0") -> list[dict[str, Any]]:
         """
         HTS 서버 저장 종목조건검색 결과 실시간 조회 (TR: HHKST03900400).
         지정된 조건식(seq)에 부합하는 종목 리스트(최대 100건)를 반환합니다.
@@ -502,12 +518,16 @@ class KISRestClient:
         }
         resp = self._send_request("GET", url, headers=headers, params=params, timeout=10)
         status_code = getattr(resp, "status_code", 200)
-        data: Dict[str, Any] = {}
+        data: dict[str, Any] = {}
         try:
             parsed = resp.json() if hasattr(resp, "json") else {}
             if isinstance(parsed, dict):
                 data = parsed
         except Exception:
+            logger.debug(
+                "get_condition_search_result: non-JSON response body (treated as empty)",
+                exc_info=True,
+            )
             data = {}
 
         rt_cd = str(data.get("rt_cd", "")) if data else ""
@@ -555,7 +575,9 @@ class KISRestClient:
             return []
 
         if data.get("rt_cd") != "0":
-            logger.warning(f"get_condition_search_result(seq={seq}) returned unexpected payload: {data}")
+            logger.warning(
+                f"get_condition_search_result(seq={seq}) returned unexpected payload: {data}"
+            )
             return []
 
         rows = data.get("output2") or data.get("output") or []
@@ -574,7 +596,7 @@ class KISRestClient:
     # 2. Account & Balance APIs
     # =========================================================================
 
-    def get_balance(self) -> Dict[str, Any]:
+    def get_balance(self) -> dict[str, Any]:
         """
         주식 잔고 및 계좌 평가현황 조회 (TR: VTTC8434R for VTS, TTTC8434R for REAL).
         """
@@ -608,7 +630,7 @@ class KISRestClient:
         symbol: str = "005930",
         price: int = 0,
         order_type: str = "01",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """매수가능조회 (TR: VTTC8908R for VTS, TTTC8908R for REAL) — 실제 주문가능현금(ord_psbl_cash) 조회."""
         self.limiter.acquire_sync()
         url = f"{self.base_url}/uapi/domestic-stock/v1/trading/inquire-psbl-order"
@@ -632,7 +654,9 @@ class KISRestClient:
     # 3. Order Execution APIs
     # =========================================================================
 
-    def _resolve_order_exchange(self, symbol: Optional[str] = None, exchange: Optional[str] = None, order_no: str = "") -> str:
+    def _resolve_order_exchange(
+        self, symbol: str | None = None, exchange: str | None = None, order_no: str = ""
+    ) -> str:
         """Selects order exchange: KRX for VTS/non-NXT stocks, SOR for NXT-eligible REAL stocks."""
         if exchange is not None:
             return exchange
@@ -653,8 +677,8 @@ class KISRestClient:
         qty: int,
         price: int = 0,
         order_type: str = "01",
-        exchange: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        exchange: str | None = None,
+    ) -> dict[str, Any]:
         """Submits BUY/SELL order with KRX routing for non-NXT and automatic KRX fallback on SOR rejection."""
         if price > 0:
             price = round_to_krx_tick(float(price), side=side)
@@ -662,9 +686,13 @@ class KISRestClient:
         auto_exchange = exchange is None
         eff_exchange = self._resolve_order_exchange(symbol=symbol, exchange=exchange)
         url = f"{self.base_url}/uapi/domestic-stock/v1/trading/order-cash"
-        type_str = "MARKET" if order_type == "01" else ("BEST_LIMIT(03)" if order_type == "03" else f"LIMIT@{price}")
+        type_str = (
+            "MARKET"
+            if order_type == "01"
+            else ("BEST_LIMIT(03)" if order_type == "03" else f"LIMIT@{price}")
+        )
 
-        def _post(exch: str) -> Dict[str, Any]:
+        def _post(exch: str) -> dict[str, Any]:
             self.limiter.acquire_sync()
             body = {
                 "CANO": self.cfg.account_no,
@@ -688,7 +716,9 @@ class KISRestClient:
             and data.get("rt_cd") != "0"
             and "SOR" in str(data.get("msg1", "")).upper()
         ):
-            logger.warning(f"{side} order SOR rejected for {symbol} ({data.get('msg1')}); retrying on KRX...")
+            logger.warning(
+                f"{side} order SOR rejected for {symbol} ({data.get('msg1')}); retrying on KRX..."
+            )
             eff_exchange = "KRX"
             data = _post("KRX")
 
@@ -704,8 +734,8 @@ class KISRestClient:
         qty: int,
         price: int = 0,
         order_type: str = "01",  # "01": 시장가, "00": 지정가, "03": 최유리지정가
-        exchange: Optional[str] = None,  # Defaults: "KRX" for VTS/non-NXT, "SOR" for NXT REAL
-    ) -> Dict[str, Any]:
+        exchange: str | None = None,  # Defaults: "KRX" for VTS/non-NXT, "SOR" for NXT REAL
+    ) -> dict[str, Any]:
         """
         현금 매수 주문 (TR: VTTC0012U for VTS, TTTC0012U for REAL).
         Conforms strictly to KRX tick rules via round_to_krx_tick.
@@ -726,8 +756,8 @@ class KISRestClient:
         qty: int,
         price: int = 0,
         order_type: str = "01",  # "01": 시장가, "00": 지정가, "03": 최유리지정가
-        exchange: Optional[str] = None,  # Defaults: "KRX" for VTS/non-NXT, "SOR" for NXT REAL
-    ) -> Dict[str, Any]:
+        exchange: str | None = None,  # Defaults: "KRX" for VTS/non-NXT, "SOR" for NXT REAL
+    ) -> dict[str, Any]:
         """
         현금 매도 주문 (TR: VTTC0011U for VTS, TTTC0011U for REAL).
         Conforms strictly to KRX tick rules via round_to_krx_tick.
@@ -748,13 +778,15 @@ class KISRestClient:
         org_no: str = "00000",
         qty: int = 0,
         cancel_all: bool = True,
-        exchange: Optional[str] = None,
+        exchange: str | None = None,
         symbol: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         주문 취소 (TR: VTTC0013U for VTS, TTTC0013U for REAL).
         """
-        exchange = self._resolve_order_exchange(symbol=symbol or None, exchange=exchange, order_no=order_no)
+        exchange = self._resolve_order_exchange(
+            symbol=symbol or None, exchange=exchange, order_no=order_no
+        )
 
         self.limiter.acquire_sync()
         url = f"{self.base_url}/uapi/domestic-stock/v1/trading/order-rvsecncl"
@@ -780,10 +812,10 @@ class KISRestClient:
 
     def inquire_daily_ccld(
         self,
-        order_no: Optional[str] = None,
+        order_no: str | None = None,
         symbol: str = "",
         ccld_dvsn: str = "00",  # "00": 전체, "01": 체결, "02": 미체결
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         주식 일별 주문 체결/미체결 조회 (TR: VTTC0081R for VTS, TTTC0081R for REAL).
         Returns real fill details: order ID, symbol, executed shares, avg price, unfilled shares.
@@ -798,10 +830,10 @@ class KISRestClient:
             "ACNT_PRDT_CD": self.cfg.account_prdt_cd,
             "INQR_STRT_DT": today_str,
             "INQR_END_DT": today_str,
-            "SLL_BUY_DVSN_CD": "00",      # 00: 전체, 01: 매도, 02: 매수
-            "INQR_DVSN": "00",             # 00: 역순
+            "SLL_BUY_DVSN_CD": "00",  # 00: 전체, 01: 매도, 02: 매수
+            "INQR_DVSN": "00",  # 00: 역순
             "PDNO": symbol,
-            "CCLD_DVSN": ccld_dvsn,        # 00: 전체, 01: 체결, 02: 미체결
+            "CCLD_DVSN": ccld_dvsn,  # 00: 전체, 01: 체결, 02: 미체결
             "ORD_GNO_BRNO": "",
             "ODNO": order_no or "",
             "INQR_DVSN_3": "00",

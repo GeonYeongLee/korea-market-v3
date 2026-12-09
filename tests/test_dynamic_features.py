@@ -2,6 +2,7 @@
 Unit tests for DynamicFeatureProvider and Lookahead 0% Causal Audit.
 Verifies that all stock-level dynamic features for day t strictly originate from day t-1 or earlier.
 """
+
 from __future__ import annotations
 
 from datetime import date
@@ -26,20 +27,22 @@ def test_synthetic_lookahead_zero_audit(tmp_path):
     for i, d in enumerate(dates):
         o = base_price * (1.0 + np.random.uniform(-0.01, 0.01))
         h = o * 1.02
-        l = o * 0.98
+        lo = o * 0.98
         c = o * 1.01
         to = 1_000_000_000.0
-        data.append({
-            "date": d.date(),
-            "symbol": "005930",
-            "open": o,
-            "high": h,
-            "low": l,
-            "close": c,
-            "prev_close": base_price if i > 0 else o,
-            "turnover": to,
-            "adto20": to,
-        })
+        data.append(
+            {
+                "date": d.date(),
+                "symbol": "005930",
+                "open": o,
+                "high": h,
+                "low": lo,
+                "close": c,
+                "prev_close": base_price if i > 0 else o,
+                "turnover": to,
+                "adto20": to,
+            }
+        )
         base_price = c
 
     df_base = pd.DataFrame(data)
@@ -97,16 +100,18 @@ def test_inf_zero_division_defense(tmp_path):
     dates = pd.date_range("2024-01-01", periods=10, freq="B")
     data = []
     for d in dates:
-        data.append({
-            "date": d.date(),
-            "symbol": "999999",
-            "high": 1000.0,
-            "low": 1000.0,
-            "close": 0.0,  # Zero close leads to div by zero in prior_close
-            "prev_close": 0.0,
-            "turnover": 0.0,
-            "adto20": -50.0,  # Negative adto
-        })
+        data.append(
+            {
+                "date": d.date(),
+                "symbol": "999999",
+                "high": 1000.0,
+                "low": 1000.0,
+                "close": 0.0,  # Zero close leads to div by zero in prior_close
+                "prev_close": 0.0,
+                "turnover": 0.0,
+                "adto20": -50.0,  # Negative adto
+            }
+        )
     df = pd.DataFrame(data)
     f = str(tmp_path / "zero_div.parquet")
     df.to_parquet(f)
@@ -132,17 +137,19 @@ def test_point_in_time_forward_lookup_without_today_row(tmp_path):
     base_p = 50000.0
     for i, d in enumerate(dates):
         c = base_p + i * 100.0
-        data.append({
-            "date": d.date(),
-            "symbol": "005930",
-            "open": c - 50.0,
-            "high": c + 100.0,
-            "low": c - 100.0,
-            "close": c,
-            "prev_close": c - 100.0 if i > 0 else c,
-            "turnover": 10_000_000_000.0 + i * 100_000_000.0,
-            "adto20": 10_000_000_000.0 + i * 100_000_000.0,
-        })
+        data.append(
+            {
+                "date": d.date(),
+                "symbol": "005930",
+                "open": c - 50.0,
+                "high": c + 100.0,
+                "low": c - 100.0,
+                "close": c,
+                "prev_close": c - 100.0 if i > 0 else c,
+                "turnover": 10_000_000_000.0 + i * 100_000_000.0,
+                "adto20": 10_000_000_000.0 + i * 100_000_000.0,
+            }
+        )
     df = pd.DataFrame(data)
     f = str(tmp_path / "daily_test.parquet")
     df.to_parquet(f)
@@ -172,16 +179,18 @@ def test_dynamic_feature_provider_live_only_stock_parity(tmp_path):
     rows = []
     for i, d in enumerate(dates):
         c = 50000.0 + i * 150.0
-        rows.append({
-            "date": d.date(),
-            "symbol": "005930",
-            "high": c + 200.0,
-            "low": c - 200.0,
-            "close": c,
-            "prev_close": c - 150.0 if i > 0 else c,
-            "turnover": 50_000_000_000.0,
-            "adto20": 45_000_000_000.0 + i * 100_000_000.0,
-        })
+        rows.append(
+            {
+                "date": d.date(),
+                "symbol": "005930",
+                "high": c + 200.0,
+                "low": c - 200.0,
+                "close": c,
+                "prev_close": c - 150.0 if i > 0 else c,
+                "turnover": 50_000_000_000.0,
+                "adto20": 45_000_000_000.0 + i * 100_000_000.0,
+            }
+        )
     daily_file = str(tmp_path / "daily.parquet")
     pd.DataFrame(rows).to_parquet(daily_file)
 

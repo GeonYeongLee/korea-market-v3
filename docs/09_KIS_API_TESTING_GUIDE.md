@@ -22,30 +22,34 @@
 
 ### Step 1 — Register the Contract in `core/kis_api_contracts.py`
 ```python
-RestApiContract(
-    name="get_new_ranking",
-    owner="KISRestClient",
-    method_name="get_new_ranking",
-    http_method="GET",  # or "POST"
-    path="/uapi/domestic-stock/v1/quotations/new-ranking",
-    tr_id_real="FHPST00000000",
-    tr_id_vts="FHPST00000000",
-    required_request_keys=("FID_COND_MRKT_DIV_CODE", "FID_INPUT_ISCD"),
-    forbidden_request_keys=("hashkey",),
-    required_response_keys=("rt_cd", "output"),
-    used_in_live=True,
-    live_probe_mode="read_only",  # or "mutating_no_live_probe" for order APIs
-),
+(
+    RestApiContract(
+        name="get_new_ranking",
+        owner="KISRestClient",
+        method_name="get_new_ranking",
+        http_method="GET",  # or "POST"
+        path="/uapi/domestic-stock/v1/quotations/new-ranking",
+        tr_id_real="FHPST00000000",
+        tr_id_vts="FHPST00000000",
+        required_request_keys=("FID_COND_MRKT_DIV_CODE", "FID_INPUT_ISCD"),
+        forbidden_request_keys=("hashkey",),
+        required_response_keys=("rt_cd", "output"),
+        used_in_live=True,
+        live_probe_mode="read_only",  # or "mutating_no_live_probe" for order APIs
+    ),
+)
 ```
 
 ### Step 2 — Add Executable Case to `REST_CONTRACT_CASES` in `tests/test_kis_api_contracts.py`
 ```python
-RestContractCase(
-    name="get_new_ranking",
-    invoke=lambda env, _: _invoke_client(env, lambda c: c.get_new_ranking("005930")),
-    mock_payload={"rt_cd": "0", "output": [{"stck_shrn_iscd": "005930"}]},
-    verify_result=lambda res: _assert(len(res) == 1),
-),
+(
+    RestContractCase(
+        name="get_new_ranking",
+        invoke=lambda env, _: _invoke_client(env, lambda c: c.get_new_ranking("005930")),
+        mock_payload={"rt_cd": "0", "output": [{"stck_shrn_iscd": "005930"}]},
+        verify_result=lambda res: _assert(len(res) == 1),
+    ),
+)
 ```
 *(Add an additional focused unit test for any edge cases: error `rt_cd != "0"`, empty rows, pagination, tick rounding, or fallback rules.)*
 

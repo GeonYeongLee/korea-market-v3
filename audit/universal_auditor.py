@@ -3,33 +3,32 @@ Universal Strategy Auditor & Contract Suite.
 Executes end-to-end 4-stage contract verification across Scanner, Entry, Exit,
 and Composite Orchestration Lifecycle.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Callable, List, Dict, Any, Optional
 
 from rich.table import Table
-from rich.panel import Panel
-from rich.console import Console
 
-from v4.models import AccountBalance, MinuteBar, Position, OrderEvent, OrderStatus, OrderSide
-from v4.strategy.composite import CompositeStrategyV4
-from audit.scanner_verifier import ScannerContractVerifier, ContractCheckResult
+from audit._audit_context import _AuditContext
 from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
 from audit.overnight_verifier import OvernightStrategyVerifier
-from audit._audit_context import _AuditContext
+from audit.scanner_verifier import ContractCheckResult, ScannerContractVerifier
+from v4.models import MinuteBar, OrderEvent, OrderSide, OrderStatus
+from v4.strategy.composite import CompositeStrategyV4
 
 
 @dataclass
 class AuditReport:
     """Comprehensive contract verification report for an assembled CompositeStrategyV4."""
+
     strategy_name: str
     scanner_name: str
     entry_name: str
     exit_name: str
-    results: List[ContractCheckResult] = field(default_factory=list)
+    results: list[ContractCheckResult] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -56,9 +55,13 @@ class AuditReport:
         table.add_column("Audit Message & Verification Details", style="dim", width=55)
 
         for r in self.results:
-            status_text = "[bold green]PASS[/bold green]" if r.passed else "[bold red]FAIL[/bold red]"
+            status_text = (
+                "[bold green]PASS[/bold green]" if r.passed else "[bold red]FAIL[/bold red]"
+            )
             msg_style = "green" if r.passed else "bold red"
-            table.add_row(r.category, r.name, status_text, f"[{msg_style}]{r.message}[/{msg_style}]")
+            table.add_row(
+                r.category, r.name, status_text, f"[{msg_style}]{r.message}[/{msg_style}]"
+            )
 
         return table
 
@@ -66,12 +69,14 @@ class AuditReport:
 class UniversalStrategyAuditor:
     """Universal Strategy Contract Auditor for Korea Market v4."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.scanner_verifier = ScannerContractVerifier()
         self.entry_verifier = EntryContractVerifier()
         self.exit_verifier = ExitContractVerifier()
 
-    def _audit_orchestration_lifecycle(self, strategy: CompositeStrategyV4) -> List[ContractCheckResult]:
+    def _audit_orchestration_lifecycle(
+        self, strategy: CompositeStrategyV4
+    ) -> list[ContractCheckResult]:
         """
         Validates CompositeStrategyV4 execution orchestration:
           - Daily position slot locking
@@ -79,7 +84,7 @@ class UniversalStrategyAuditor:
           - Reference bar data preservation into position metadata
           - Liquidation dispatch on exit policy signal
         """
-        results: List[ContractCheckResult] = []
+        results: list[ContractCheckResult] = []
 
         # 1. Slot Locking & Daily Count Limit
         ctx = _AuditContext(initial_capital=10_000_000.0)
@@ -113,12 +118,14 @@ class UniversalStrategyAuditor:
 
         first_count = strategy._daily_trade_count
         if first_count != 1:
-            results.append(ContractCheckResult(
-                category="Lifecycle",
-                name="Daily Slot Locking",
-                passed=False,
-                message=f"Slot locking failed: daily_trade_count expected 1, got {first_count}",
-            ))
+            results.append(
+                ContractCheckResult(
+                    category="Lifecycle",
+                    name="Daily Slot Locking",
+                    passed=False,
+                    message=f"Slot locking failed: daily_trade_count expected 1, got {first_count}",
+                )
+            )
         else:
             # Second qualifying stock on same day should be rejected due to slot lock (max_daily_positions=1)
             bar2 = MinuteBar(
@@ -137,19 +144,23 @@ class UniversalStrategyAuditor:
 
             pos2 = ctx.get_position("000660")
             if pos2 is not None:
-                results.append(ContractCheckResult(
-                    category="Lifecycle",
-                    name="Daily Slot Locking",
-                    passed=False,
-                    message="Slot lock breached: additional position opened despite max_daily_positions=1 limit.",
-                ))
+                results.append(
+                    ContractCheckResult(
+                        category="Lifecycle",
+                        name="Daily Slot Locking",
+                        passed=False,
+                        message="Slot lock breached: additional position opened despite max_daily_positions=1 limit.",
+                    )
+                )
             else:
-                results.append(ContractCheckResult(
-                    category="Lifecycle",
-                    name="Daily Slot Locking",
-                    passed=True,
-                    message="Daily trade slot locked strictly at max limit; over-allocation prevented.",
-                ))
+                results.append(
+                    ContractCheckResult(
+                        category="Lifecycle",
+                        name="Daily Slot Locking",
+                        passed=True,
+                        message="Daily trade slot locked strictly at max limit; over-allocation prevented.",
+                    )
+                )
 
         # 2. Rollback on Order Rejection / Cancellation
         strategy._daily_trade_count = 1
@@ -167,36 +178,44 @@ class UniversalStrategyAuditor:
         strategy.on_order_event(ctx, rej_event)
 
         if strategy._daily_trade_count == 0 and "REJ_SYM" not in strategy._pending_ref_bars:
-            results.append(ContractCheckResult(
-                category="Lifecycle",
-                name="Rejection Slot Rollback",
-                passed=True,
-                message="Daily trade count and pending ref_bar cleanly rolled back upon order rejection.",
-            ))
+            results.append(
+                ContractCheckResult(
+                    category="Lifecycle",
+                    name="Rejection Slot Rollback",
+                    passed=True,
+                    message="Daily trade count and pending ref_bar cleanly rolled back upon order rejection.",
+                )
+            )
         else:
-            results.append(ContractCheckResult(
-                category="Lifecycle",
-                name="Rejection Slot Rollback",
-                passed=False,
-                message=f"Rollback failed: daily_count={strategy._daily_trade_count}, pending={strategy._pending_ref_bars}",
-            ))
+            results.append(
+                ContractCheckResult(
+                    category="Lifecycle",
+                    name="Rejection Slot Rollback",
+                    passed=False,
+                    message=f"Rollback failed: daily_count={strategy._daily_trade_count}, pending={strategy._pending_ref_bars}",
+                )
+            )
 
         # 3. Reference Bar Preservation
         pos1 = ctx.get_position("005930")
         if pos1 and "ref_bar" in pos1.metadata and pos1.metadata["ref_bar"]["open"] == 50000.0:
-            results.append(ContractCheckResult(
-                category="Lifecycle",
-                name="Reference Bar Preservation",
-                passed=True,
-                message="Entry Bar 0 OHLC successfully preserved in position metadata for Phase 2 dynamic exit.",
-            ))
+            results.append(
+                ContractCheckResult(
+                    category="Lifecycle",
+                    name="Reference Bar Preservation",
+                    passed=True,
+                    message="Entry Bar 0 OHLC successfully preserved in position metadata for Phase 2 dynamic exit.",
+                )
+            )
         else:
-            results.append(ContractCheckResult(
-                category="Lifecycle",
-                name="Reference Bar Preservation",
-                passed=False,
-                message="Entry Bar 0 reference data missing or corrupted in position metadata.",
-            ))
+            results.append(
+                ContractCheckResult(
+                    category="Lifecycle",
+                    name="Reference Bar Preservation",
+                    passed=False,
+                    message="Entry Bar 0 reference data missing or corrupted in position metadata.",
+                )
+            )
 
         return results
 

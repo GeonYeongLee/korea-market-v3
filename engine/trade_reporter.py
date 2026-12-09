@@ -2,20 +2,22 @@
 Trade-by-Trade Reporting and CSV Export Engine for Korea Market v4.
 Provides Rich console visualization and BOM-encoded CSV export for Excel compatibility.
 """
+
 from __future__ import annotations
 
 import csv
-import os
-from typing import Dict, List, Optional
+from pathlib import Path
+
+from rich.console import Console
 from rich.table import Table
 
 from core.krx_symbols import load_market_map
 from v4.models import TradeRecord
 
-_SYMBOL_MAP_CACHE: Optional[Dict[str, str]] = None
+_SYMBOL_MAP_CACHE: dict[str, str] | None = None
 
 
-def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> Dict[str, str]:
+def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> dict[str, str]:
     """
     Loads ticker-to-name mapping from market_map.json via core.krx_symbols.load_market_map().
     Caches the dictionary in memory.
@@ -29,9 +31,9 @@ def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> Dic
 
 
 def export_trades_to_csv(
-    trades: List[TradeRecord],
+    trades: list[TradeRecord],
     output_path: str,
-    symbol_map: Optional[Dict[str, str]] = None,
+    symbol_map: dict[str, str] | None = None,
 ) -> str:
     """
     Exports a list of TradeRecords to a CSV file encoded in UTF-8 with BOM (utf-8-sig).
@@ -40,9 +42,9 @@ def export_trades_to_csv(
     if symbol_map is None:
         symbol_map = load_symbol_map()
 
-    output_dir = os.path.dirname(os.path.abspath(output_path))
-    if output_dir:
-        os.makedirs(output_dir, exist_ok=True)
+    output_file = Path(output_path)
+    output_dir = output_file.absolute().parent
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     fieldnames = [
         "trade_id",
@@ -62,7 +64,7 @@ def export_trades_to_csv(
         "mfe_pct",
     ]
 
-    with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
+    with output_file.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for t in trades:
@@ -72,14 +74,18 @@ def export_trades_to_csv(
                 "symbol": t.symbol,
                 "name": symbol_map.get(t.symbol, t.symbol),
                 "entry_dt": t.entry_dt.strftime("%Y-%m-%d %H:%M"),
-                "entry_price": int(round(t.entry_price)) if t.entry_price.is_integer() else round(t.entry_price, 2),
+                "entry_price": round(t.entry_price)
+                if t.entry_price.is_integer()
+                else round(t.entry_price, 2),
                 "exit_dt": t.exit_dt.strftime("%Y-%m-%d %H:%M"),
-                "exit_price": int(round(t.exit_price)) if t.exit_price.is_integer() else round(t.exit_price, 2),
+                "exit_price": round(t.exit_price)
+                if t.exit_price.is_integer()
+                else round(t.exit_price, 2),
                 "quantity": t.quantity,
                 "holding_min": holding_min,
                 "return_pct": round(t.return_pct * 100, 2),
-                "gross_pnl": int(round(t.gross_pnl)),
-                "net_pnl": int(round(t.net_pnl)),
+                "gross_pnl": round(t.gross_pnl),
+                "net_pnl": round(t.net_pnl),
                 "exit_reason": t.exit_reason,
                 "mae_pct": round(t.mae_pct * 100, 2),
                 "mfe_pct": round(t.mfe_pct * 100, 2),
@@ -90,8 +96,8 @@ def export_trades_to_csv(
 
 
 def render_trades_table(
-    trades: List[TradeRecord],
-    symbol_map: Optional[Dict[str, str]] = None,
+    trades: list[TradeRecord],
+    symbol_map: dict[str, str] | None = None,
     max_display: int = 50,
 ) -> Table:
     """
@@ -122,7 +128,6 @@ def render_trades_table(
     if not trades:
         table.caption = "[yellow]체결된 거래 내역이 없습니다.[/yellow]"
         return table
-
 
     total_count = len(trades)
     display_trades = trades[-max_display:] if total_count > max_display else trades
@@ -159,16 +164,16 @@ def render_trades_table(
 
 
 def save_backtest_reports(
-    trades: List[TradeRecord],
+    trades: list[TradeRecord],
     scanner: str,
     start: str,
     end: str,
     mode: str,
-    custom_path: Optional[str] = None,
-    console=None,
+    custom_path: str | None = None,
+    console: Console | None = None,
 ) -> str:
     """Saves backtest trades to CSV and prints notification."""
-    default_csv = os.path.join("reports", f"trades_{scanner}_{start}_{end}_{mode}.csv")
+    default_csv = str(Path("reports") / f"trades_{scanner}_{start}_{end}_{mode}.csv")
     csv_path = custom_path or default_csv
     export_trades_to_csv(trades, csv_path)
     if console:
@@ -177,4 +182,3 @@ def save_backtest_reports(
             f"[bold green]📁 {mode_label}체결 내역 저장 완료:[/] [cyan]{csv_path}[/] (총 {len(trades)}건)"
         )
     return csv_path
-

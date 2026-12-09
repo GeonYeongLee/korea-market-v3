@@ -3,12 +3,12 @@ Daily Single-File Parquet Packer for Korea Market v4 Backtesting.
 Consolidates thousands of per-symbol `.parquet` files into one presorted
 `daily_packed/YYYYMMDD.parquet` per trading day without touching raw `daily/`.
 """
+
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date
-from typing import Optional
+from pathlib import Path
 
 import pyarrow.parquet as pq
 
@@ -17,13 +17,24 @@ from v4.adapters.backtest.parquet_loader import _read_day_table, _sort_day_table
 
 logger = logging.getLogger("korea_market.v4.adapters.backtest.packer")
 
-PACK_COLS = ["symbol", "timestamp", "open", "high", "low", "close", "volume", "turnover", "vwap", "is_premarket"]
+PACK_COLS = [
+    "symbol",
+    "timestamp",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "turnover",
+    "vwap",
+    "is_premarket",
+]
 
 
 def pack_trading_days(
-    data_dir: Optional[str] = None,
-    start_date: Optional[date | str] = None,
-    end_date: Optional[date | str] = None,
+    data_dir: str | None = None,
+    start_date: date | str | None = None,
+    end_date: date | str | None = None,
     overwrite: bool = False,
 ) -> tuple[int, int]:
     """Packs per-symbol daily parquet files into presorted single-file caches. Returns `(packed, skipped)`."""
@@ -34,10 +45,10 @@ def pack_trading_days(
 
     for d in dates:
         out_path = packed_day_path(base_dir, d)
-        if not overwrite and os.path.isfile(out_path):
+        if not overwrite and Path(out_path).is_file():
             skipped += 1
             continue
-        day_dir = os.path.join(base_dir, d.strftime("%Y%m%d"))
+        day_dir = str(Path(base_dir) / d.strftime("%Y%m%d"))
         table = _read_day_table(day_dir, d, PACK_COLS, use_packed=False)
         if table is None or table.num_rows == 0:
             skipped += 1
@@ -49,10 +60,10 @@ def pack_trading_days(
         meta[b"v4_sorted"] = b"1"
         table = table.replace_schema_metadata(meta)
 
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         tmp_path = f"{out_path}.tmp"
         pq.write_table(table, tmp_path, compression="zstd")
-        os.replace(tmp_path, out_path)
+        Path(tmp_path).replace(out_path)
         packed += 1
 
     return packed, skipped

@@ -4,34 +4,55 @@ All strategy and unified runner code communicates solely through these interface
 Adapters (`v4/adapters/backtest/` and `v4/adapters/kis/`) implement the I/O ports.
 Strategy components (`v4/strategy/`) remain strictly synchronous & audit-compatible.
 """
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date, datetime, time
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from v4.models import (
-    AccountBalance, ConditionCandidate, EntrySignal, ExecutionMode, ExitSignal,
-    IntradaySnapshot, MarketEvent, MinuteBar, OrderEvent, OrderRequest,
-    Position, SessionSchedule, SymbolFeatures, TickEvent, TradeRecord,
+    AccountBalance,
+    ConditionCandidate,
+    EntrySignal,
+    ExecutionMode,
+    ExitSignal,
+    IntradaySnapshot,
+    MarketEvent,
+    MinuteBar,
+    OrderEvent,
+    OrderRequest,
+    Position,
+    SessionSchedule,
+    SymbolFeatures,
+    TickEvent,
+    TradeRecord,
 )
 
-ExecutionCallback = Callable[[OrderEvent], Union[None, Awaitable[None]]]
+ExecutionCallback = Callable[[OrderEvent], Awaitable[None] | None]
 
 
 class IClock(ABC):
     """Unified simulation/wall-clock abstraction."""
 
     @abstractmethod
-    def now(self) -> datetime: """Returns current simulated or live KST datetime."""
-    def today(self) -> date: return self.now().date()
-    def time(self) -> time: return self.now().time()
+    def now(self) -> datetime:
+        """Returns current simulated or live KST datetime."""
+
+    def today(self) -> date:
+        return self.now().date()
+
+    def time(self) -> time:
+        return self.now().time()
 
     @abstractmethod
-    def sync_time(self, dt: datetime) -> None: """Advances virtual clock in backtest; no-op in live."""
+    def sync_time(self, dt: datetime) -> None:
+        """Advances virtual clock in backtest; no-op in live."""
 
     @abstractmethod
-    async def sleep(self, seconds: float) -> None: """Awaits wall time in live; no-op in backtest."""
+    async def sleep(self, seconds: float) -> None:
+        """Awaits wall time in live; no-op in backtest."""
 
 
 class IMarketDataPort(ABC):
@@ -42,11 +63,11 @@ class IMarketDataPort(ABC):
         """Returns regular-session open/close schedule (e.g., 09:00 or 10:00 open)."""
 
     @abstractmethod
-    async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
+    async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
         """Returns causal t-1 ATR20/ADTO20/prev_close/NXT flags per symbol."""
 
     @abstractmethod
-    async def get_prev_closes(self, d: date) -> Dict[str, float]:
+    async def get_prev_closes(self, d: date) -> dict[str, float]:
         """Returns prior trading day settled close prices keyed by 6-digit symbol."""
 
 
@@ -58,11 +79,11 @@ class IConditionSearchPort(ABC):
     """
 
     @abstractmethod
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
         """Polls pure-price HTS candidates (`HHKST03900400` vs causal 1m emulator)."""
 
     @abstractmethod
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]:
+    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
         """
         Fetches causal snapshot as of `as_of` (`FHKST01010100` `UN` -> `J` fallback).
         For NXT-eligible stocks in live: `cum_turnover` & `cum_volume` come from `"UN"`,
@@ -71,7 +92,9 @@ class IConditionSearchPort(ABC):
         """
 
     @abstractmethod
-    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> List[MinuteBar]:
+    async def get_recent_minute_bars(
+        self, symbol: str, as_of: datetime, limit: int = 30
+    ) -> list[MinuteBar]:
         """Fetches regular-session (>= market_open_time, vol > 0) 1m bars up to `as_of`."""
 
 
@@ -82,13 +105,15 @@ class IRealtimeFeedPort(ABC):
     """
 
     @abstractmethod
-    async def start(self) -> None: """Initializes stream connections / dataset prep."""
+    async def start(self) -> None:
+        """Initializes stream connections / dataset prep."""
 
     @abstractmethod
-    async def stop(self) -> None: """Cleanly tears down stream connections and tasks."""
+    async def stop(self) -> None:
+        """Cleanly tears down stream connections and tasks."""
 
     @abstractmethod
-    async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
+    async def subscribe(self, symbol: str, is_nxt: bool | None = None) -> bool:
         """
         Idempotently subscribes symbol across shared 40-slot WS cap (`H0UNCNT0` + `H0STCNT0`).
         - If `is_nxt is None`, resolves via NXT master / features / snapshot before WS send
@@ -102,12 +127,12 @@ class IRealtimeFeedPort(ABC):
         """Immediately unsubscribes disqualified, expired, or closed symbols."""
 
     @abstractmethod
-    def active_symbols(self) -> List[str]:
+    def active_symbols(self) -> list[str]:
         """Returns currently subscribed symbols in subscription order."""
 
     @abstractmethod
     def stream_events(
-        self, start_date: Optional[date] = None, end_date: Optional[date] = None
+        self, start_date: date | None = None, end_date: date | None = None
     ) -> AsyncIterator[MarketEvent]:
         """
         Yields `MarketEvent` (`MinutePulseEvent`, `TickEvent`, `BarCloseEvent`) only;
@@ -126,13 +151,16 @@ class IBrokerPort(ABC):
     """
 
     @abstractmethod
-    def get_balance(self) -> AccountBalance: """Returns cash and mark-to-market equity."""
+    def get_balance(self) -> AccountBalance:
+        """Returns cash and mark-to-market equity."""
 
     @abstractmethod
-    def get_positions(self) -> Dict[str, Position]: """Returns shallow dict copy -> mutable `Position`."""
+    def get_positions(self) -> dict[str, Position]:
+        """Returns shallow dict copy -> mutable `Position`."""
 
     @abstractmethod
-    def get_position(self, symbol: str) -> Optional[Position]: """Returns mutable `Position`, or None."""
+    def get_position(self, symbol: str) -> Position | None:
+        """Returns mutable `Position`, or None."""
 
     @abstractmethod
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
@@ -143,11 +171,11 @@ class IBrokerPort(ABC):
         """Cancels an open order; reconciles exchange fills if cancel is rejected."""
 
     @abstractmethod
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
         """Cancels open pending orders (optionally filtered by symbol)."""
 
     @abstractmethod
-    async def sync_open_orders(self) -> List[OrderEvent]:
+    async def sync_open_orders(self) -> list[OrderEvent]:
         """Reconciles pending orders and holdings against exchange REST state."""
 
     @abstractmethod
@@ -159,13 +187,18 @@ class IBrokerPort(ABC):
         """Controls intra-bar ambiguity (`pessimistic` | `optimistic`) in backtest; no-op in live."""
 
     @abstractmethod
-    def on_bar(self, bar: MinuteBar) -> None: """Updates MTM price, HWM/LWM, and clock ref."""
+    def on_bar(self, bar: MinuteBar) -> None:
+        """Updates MTM price, HWM/LWM, and clock ref."""
 
     @abstractmethod
-    def on_tick(self, tick: TickEvent) -> None: """Updates MTM price and HWM/LWM from ticks."""
+    def on_tick(self, tick: TickEvent) -> None:
+        """Updates MTM price and HWM/LWM from ticks."""
 
-    def get_pending_orders(self) -> List[OrderEvent]: return []
-    def get_completed_trades(self) -> List[TradeRecord]: return []
+    def get_pending_orders(self) -> list[OrderEvent]:
+        return []
+
+    def get_completed_trades(self) -> list[TradeRecord]:
+        return []
 
 
 class IRiskGuard(ABC):
@@ -184,7 +217,8 @@ class IRiskGuard(ABC):
         """Rejects new `BUY` orders when circuit broken; always permits `SELL` exits."""
 
     @property
-    def is_circuit_broken(self) -> bool: return False
+    def is_circuit_broken(self) -> bool:
+        return False
 
 
 class IScannerComponent(ABC):
@@ -193,32 +227,53 @@ class IScannerComponent(ABC):
     name: str = "base_scanner"
     execution_mode: ExecutionMode = "pessimistic"
 
-    def set_execution_mode(self, mode: ExecutionMode) -> None: self.execution_mode = mode
+    def set_execution_mode(self, mode: ExecutionMode) -> None:
+        self.execution_mode = mode
 
     @abstractmethod
     def on_day_open(
-        self, current_date: date, prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
-        market_open_time: time = time(9, 0), market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
-    ) -> None: """Resets daily state and registers causal metadata & session schedule."""
+        self,
+        current_date: date,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: ExecutionMode | None = None,
+    ) -> None:
+        """Resets daily state and registers causal metadata & session schedule."""
 
     @abstractmethod
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         """Evaluates 1m bar stream and returns qualified symbols if updated."""
 
     @abstractmethod
     def evaluate_candidate(
-        self, cand: ConditionCandidate, snapshot: Optional[IntradaySnapshot] = None,
-        recent_bars: Optional[List[MinuteBar]] = None,
-    ) -> bool: """Validates gap, KRX MAE guard (`execution_mode`-aware), and same-bar surge+turnover."""
+        self,
+        cand: ConditionCandidate,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
+    ) -> bool:
+        """Validates gap, KRX MAE guard (`execution_mode`-aware), and same-bar surge+turnover."""
 
-    def filter_universe(self, current_date: date) -> Optional[List[str]]: return None
-    def is_disqualified(self, symbol: str) -> bool: return False
-    def get_day_open(self, symbol: str) -> Optional[float]: return None
-    def get_prev_close(self, symbol: str) -> Optional[float]: return None
-    def register_day_open(self, symbol: str, day_open: float, krx_day_low: float = 0.0, prev_close: float = 0.0) -> None: return None
-    def effective_min_turnover(self, symbol: str) -> float: return float(getattr(self, "min_cum_turnover", 0.0))
+    def filter_universe(self, current_date: date) -> list[str] | None:
+        return None
+
+    def is_disqualified(self, symbol: str) -> bool:
+        return False
+
+    def get_day_open(self, symbol: str) -> float | None:
+        return None
+
+    def get_prev_close(self, symbol: str) -> float | None:
+        return None
+
+    def register_day_open(
+        self, symbol: str, day_open: float, krx_day_low: float = 0.0, prev_close: float = 0.0
+    ) -> None:
+        return None
+
+    def effective_min_turnover(self, symbol: str) -> float:
+        return float(getattr(self, "min_cum_turnover", 0.0))
 
 
 class IEntryComponent(ABC):
@@ -228,18 +283,29 @@ class IEntryComponent(ABC):
 
     @abstractmethod
     def on_day_open(
-        self, current_date: date, features: Optional[Dict[str, SymbolFeatures]] = None,
-        market_open_time: time = time(9, 0), market_close_time: time = time(15, 30),
-    ) -> None: """Resets daily single-fire state, ATR20 features, and session schedule."""
+        self,
+        current_date: date,
+        features: dict[str, SymbolFeatures] | None = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+    ) -> None:
+        """Resets daily single-fire state, ATR20 features, and session schedule."""
 
     @abstractmethod
     def evaluate_entry(
-        self, symbol: str, bar: Optional[MinuteBar] = None, tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]: """Evaluates breakout without `bar.close` dependency; aligns to KRX ticks."""
+        self,
+        symbol: str,
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
+        """Evaluates breakout without `bar.close` dependency; aligns to KRX ticks."""
 
-    def register_day_open(self, symbol: str, price: float) -> None: return None
-    def rollback_entered_symbol(self, symbol: str) -> None: return None
+    def register_day_open(self, symbol: str, price: float) -> None:
+        return None
+
+    def rollback_entered_symbol(self, symbol: str) -> None:
+        return None
 
 
 class IExitComponent(ABC):
@@ -247,39 +313,49 @@ class IExitComponent(ABC):
 
     name: str = "base_exit"
     execution_mode: ExecutionMode = "pessimistic"
-    hard_timeout: Optional[time] = time(15, 21)
+    hard_timeout: time | None = time(15, 21)
 
     @property
-    def ambiguity_mode(self) -> ExecutionMode: return self.execution_mode
+    def ambiguity_mode(self) -> ExecutionMode:
+        return self.execution_mode
 
     @ambiguity_mode.setter
-    def ambiguity_mode(self, value: ExecutionMode) -> None: self.execution_mode = value
+    def ambiguity_mode(self, value: ExecutionMode) -> None:
+        self.execution_mode = value
 
-    def set_execution_mode(self, mode: ExecutionMode) -> None: self.execution_mode = mode
+    def set_execution_mode(self, mode: ExecutionMode) -> None:
+        self.execution_mode = mode
 
     @abstractmethod
     def on_day_open(
-        self, current_date: date, market_open_time: time = time(9, 0),
-        market_close_time: time = time(15, 30), execution_mode: Optional[ExecutionMode] = None,
-    ) -> None: """Resets per-day exit state and session schedule."""
+        self,
+        current_date: date,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: ExecutionMode | None = None,
+    ) -> None:
+        """Resets per-day exit state and session schedule."""
 
     @abstractmethod
     def on_position_opened(self, position: Position) -> None:
         """Initializes Phase 1 emergency SL and dynamic TP targets upon fill."""
 
-    def elevate_to_phase2(self, position: Position, ref_bar: Optional[MinuteBar] = None) -> None:
+    def elevate_to_phase2(self, position: Position, ref_bar: MinuteBar | None = None) -> None:
         """Syncs completed Bar 0 ref_bar metadata and elevates Phase 1 -> Phase 2 monotonically."""
-        return None
+        return
 
     @abstractmethod
     def evaluate_exit(
-        self, position: Position, bar: Optional[MinuteBar] = None, tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        self,
+        position: Position,
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         """Evaluates bar/tick exit rules (Phase 1 emergency SL vs Phase 2+ trailing/TP/timeout)."""
 
     def planned_live_exit_actions(
-        self, positions: Dict[str, Position], dt: datetime
-    ) -> List[Tuple[ExitSignal, bool]]:
+        self, positions: dict[str, Position], dt: datetime
+    ) -> list[tuple[ExitSignal, bool]]:
         """Returns scheduled `(ExitSignal, cancel_existing_sells)` actions for live wall-clock pulse `dt`."""
         return []
 
@@ -293,7 +369,7 @@ class IAuditSink(ABC):
 
     def close(self) -> None:
         """Flushes and closes any underlying sink resources."""
-        return None
+        return
 
 
 from v4.ports_ext import IPositionStore, IScreenerPort  # noqa: E402, F401

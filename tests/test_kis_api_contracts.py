@@ -13,6 +13,7 @@ Enforces 4 structural gates:
   4. Preflight Parity Gate: `check_live_readiness.CHECKED_READ_ONLY_APIS` MUST
      exactly match `live_read_only_api_names()`.
 """
+
 from __future__ import annotations
 
 import ast
@@ -21,11 +22,12 @@ import base64
 import json
 import re
 import time as pytime
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -69,7 +71,7 @@ _GUIDE_HINT = (
 )
 
 
-def _runtime_kis_files() -> List[Path]:
+def _runtime_kis_files() -> list[Path]:
     files = [
         REPO_ROOT / "core" / "auth.py",
         REPO_ROOT / "core" / "rest_client.py",
@@ -79,16 +81,23 @@ def _runtime_kis_files() -> List[Path]:
     return files
 
 
-def _collect_runtime_strings(path: Path) -> List[str]:
+def _collect_runtime_strings(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    doc_ids: Set[int] = set()
+    doc_ids: set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+        if (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body
+        ):
             first = node.body[0]
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
                 doc_ids.add(id(first.value))
 
-    strings: List[str] = []
+    strings: list[str] = []
     for node in ast.walk(tree):
         if id(node) in doc_ids:
             continue
@@ -96,16 +105,18 @@ def _collect_runtime_strings(path: Path) -> List[str]:
             strings.append(node.value)
         elif isinstance(node, ast.JoinedStr):
             joined = "".join(
-                v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                v.value
+                for v in node.values
+                if isinstance(v, ast.Constant) and isinstance(v.value, str)
             )
             if joined:
                 strings.append(joined)
     return strings
 
 
-def _discover_runtime_paths_and_trs() -> Tuple[Set[str], Set[str]]:
-    paths: Set[str] = set()
-    tr_ids: Set[str] = set()
+def _discover_runtime_paths_and_trs() -> tuple[set[str], set[str]]:
+    paths: set[str] = set()
+    tr_ids: set[str] = set()
     for file_path in _runtime_kis_files():
         for raw_str in _collect_runtime_strings(file_path):
             m_path = _PATH_RE.search(raw_str)
@@ -132,12 +143,15 @@ def _make_settings(env: str = "real") -> Settings:
 
 
 def _make_client(env: str = "real") -> KISRestClient:
-    return KISRestClient(cfg=_make_settings(env), limiter=RateLimiter(rate=10_000.0, capacity=1000.0))
+    return KISRestClient(
+        cfg=_make_settings(env), limiter=RateLimiter(rate=10_000.0, capacity=1000.0)
+    )
 
 
 # =============================================================================
 # Gate 1: AST Auto-Discovery & Registry Consistency
 # =============================================================================
+
 
 def test_ast_all_kis_endpoints_and_trs_are_registered() -> None:
     """Fails immediately if an AI adds a KIS URL path or TR_ID without registering its contract."""
@@ -147,24 +161,36 @@ def test_ast_all_kis_endpoints_and_trs_are_registered() -> None:
 
     unregistered_paths = sorted(discovered_paths - reg_paths)
     stale_paths = sorted(reg_paths - discovered_paths)
-    assert not unregistered_paths, f"Unregistered KIS REST paths detected: {unregistered_paths}\n{_GUIDE_HINT}"
-    assert not stale_paths, f"Stale REST paths in core/kis_api_contracts.py not found in code: {stale_paths}"
+    assert not unregistered_paths, (
+        f"Unregistered KIS REST paths detected: {unregistered_paths}\n{_GUIDE_HINT}"
+    )
+    assert not stale_paths, (
+        f"Stale REST paths in core/kis_api_contracts.py not found in code: {stale_paths}"
+    )
 
     unregistered_trs = sorted(discovered_tr_ids - reg_trs)
     stale_trs = sorted(reg_trs - discovered_tr_ids)
-    assert not unregistered_trs, f"Unregistered KIS TR_IDs detected: {unregistered_trs}\n{_GUIDE_HINT}"
-    assert not stale_trs, f"Stale TR_IDs in core/kis_api_contracts.py not found in code: {stale_trs}"
+    assert not unregistered_trs, (
+        f"Unregistered KIS TR_IDs detected: {unregistered_trs}\n{_GUIDE_HINT}"
+    )
+    assert not stale_trs, (
+        f"Stale TR_IDs in core/kis_api_contracts.py not found in code: {stale_trs}"
+    )
 
 
 def test_registered_methods_and_settings_trs_match_contracts() -> None:
     """Verifies every RestApiContract points to a real method and matches Settings TR definitions."""
     owners = {"TokenManager": TokenManager, "KISRestClient": KISRestClient}
     contracts_by_name = {c.name: c for c in REST_API_CONTRACTS}
-    assert len(contracts_by_name) == len(REST_API_CONTRACTS), "Duplicate contract name in REST_API_CONTRACTS"
+    assert len(contracts_by_name) == len(REST_API_CONTRACTS), (
+        "Duplicate contract name in REST_API_CONTRACTS"
+    )
 
     for c in REST_API_CONTRACTS:
         cls = owners[c.owner]
-        assert callable(getattr(cls, c.method_name, None)), f"{c.owner}.{c.method_name} missing for contract {c.name}"
+        assert callable(getattr(cls, c.method_name, None)), (
+            f"{c.owner}.{c.method_name} missing for contract {c.name}"
+        )
 
     ep_real = KISEndpoints.create("real")
     ep_vts = KISEndpoints.create("vts")
@@ -185,11 +211,12 @@ def test_registered_methods_and_settings_trs_match_contracts() -> None:
 # Gate 2: 100% Live REST Transport-Level Contract Verification
 # =============================================================================
 
+
 @dataclass(frozen=True)
 class RestContractCase:
     name: str
     invoke: Callable[[str, Path], Any]
-    mock_payload: Dict[str, Any]
+    mock_payload: dict[str, Any]
     verify_result: Callable[[Any], None]
 
 
@@ -207,12 +234,14 @@ def _invoke_auth_approval(env: str, tmp_path: Path) -> str:
 
 def _invoke_client(env: str, fn: Callable[[KISRestClient], Any]) -> Any:
     client = _make_client(env)
-    with patch.object(client.token_mgr, "get_access_token", return_value="dummy_token"), \
-         patch("core.rest_client.get_nxt_symbols", return_value={"005930"}):
+    with (
+        patch.object(client.token_mgr, "get_access_token", return_value="dummy_token"),
+        patch("core.rest_client.get_nxt_symbols", return_value={"005930"}),
+    ):
         return fn(client)
 
 
-REST_CONTRACT_CASES: Tuple[RestContractCase, ...] = (
+REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
     RestContractCase(
         name="get_access_token",
         invoke=_invoke_auth_token,
@@ -228,76 +257,117 @@ REST_CONTRACT_CASES: Tuple[RestContractCase, ...] = (
     RestContractCase(
         name="get_volume_rank",
         invoke=lambda env, _: _invoke_client(
-            env, lambda c: c.get_volume_rank(market="0000", rank_sort="3", market_div="UN", exclude_target="0000101101")
+            env,
+            lambda c: c.get_volume_rank(
+                market="0000", rank_sort="3", market_div="UN", exclude_target="0000101101"
+            ),
         ),
         mock_payload={
             "rt_cd": "0",
-            "output": [{"mksc_shrn_iscd": "005930", "acml_tr_pbmn": "200000000", "acml_vol": "1000"}],
+            "output": [
+                {"mksc_shrn_iscd": "005930", "acml_tr_pbmn": "200000000", "acml_vol": "1000"}
+            ],
         },
         verify_result=lambda res: _assert(len(res) == 1 and res[0]["_tot_to"] == 400_000_000.0),
     ),
     RestContractCase(
         name="get_current_price",
-        invoke=lambda env, _: _invoke_client(env, lambda c: c.get_current_price("005930", market_div="J")),
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.get_current_price("005930", market_div="J")
+        ),
         mock_payload={"rt_cd": "0", "output": {"stck_prpr": "75000", "stck_sdpr": "74000"}},
         verify_result=lambda res: _assert(res["stck_prpr"] == "75000"),
     ),
     RestContractCase(
         name="get_daily_bars",
-        invoke=lambda env, _: _invoke_client(env, lambda c: c.get_daily_bars("005930", days=90, market_div="J")),
-        mock_payload={"rt_cd": "0", "output2": [{"stck_bsop_date": "20261204", "stck_hgpr": "76000"}]},
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.get_daily_bars("005930", days=90, market_div="J")
+        ),
+        mock_payload={
+            "rt_cd": "0",
+            "output2": [{"stck_bsop_date": "20261204", "stck_hgpr": "76000"}],
+        },
         verify_result=lambda res: _assert(len(res) == 1 and res[0]["stck_hgpr"] == "76000"),
     ),
     RestContractCase(
         name="get_today_minute_bars",
         invoke=lambda env, _: _invoke_client(
-            env, lambda c: c.get_today_minute_bars("005930", to_hour="100000", market_div="J", allow_fallback=False)
+            env,
+            lambda c: c.get_today_minute_bars(
+                "005930", to_hour="100000", market_div="J", allow_fallback=False
+            ),
         ),
-        mock_payload={"rt_cd": "0", "output2": [{"stck_cntg_hour": "095900", "cntg_vol": "120", "stck_prpr": "75000"}]},
+        mock_payload={
+            "rt_cd": "0",
+            "output2": [{"stck_cntg_hour": "095900", "cntg_vol": "120", "stck_prpr": "75000"}],
+        },
         verify_result=lambda res: _assert(len(res) == 1 and res[0]["stck_cntg_hour"] == "095900"),
     ),
     RestContractCase(
         name="get_condition_search_result",
         invoke=lambda env, _: _invoke_client(env, lambda c: c.get_condition_search_result(seq="1")),
-        mock_payload={"rt_cd": "0", "output2": [{"code": "005930", "name": "삼성전자", "price": "75000"}]},
+        mock_payload={
+            "rt_cd": "0",
+            "output2": [{"code": "005930", "name": "삼성전자", "price": "75000"}],
+        },
         verify_result=lambda res: _assert(len(res) == 1 and res[0]["code"] == "005930"),
     ),
     RestContractCase(
         name="get_balance",
         invoke=lambda env, _: _invoke_client(env, lambda c: c.get_balance()),
-        mock_payload={"rt_cd": "0", "output1": [{"pdno": "005930"}], "output2": [{"dnca_tot_amt": "1000000"}]},
-        verify_result=lambda res: _assert(res["holdings"][0]["pdno"] == "005930" and res["summary"]["dnca_tot_amt"] == "1000000"),
+        mock_payload={
+            "rt_cd": "0",
+            "output1": [{"pdno": "005930"}],
+            "output2": [{"dnca_tot_amt": "1000000"}],
+        },
+        verify_result=lambda res: _assert(
+            res["holdings"][0]["pdno"] == "005930" and res["summary"]["dnca_tot_amt"] == "1000000"
+        ),
     ),
     RestContractCase(
         name="order_cash_buy",
-        invoke=lambda env, _: _invoke_client(env, lambda c: c.order_cash_buy("005930", qty=5, price=50000, order_type="00")),
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.order_cash_buy("005930", qty=5, price=50000, order_type="00")
+        ),
         mock_payload={"rt_cd": "0", "output": {"ODNO": "B001"}},
         verify_result=lambda res: _assert(res["output"]["ODNO"] == "B001"),
     ),
     RestContractCase(
         name="order_cash_sell",
-        invoke=lambda env, _: _invoke_client(env, lambda c: c.order_cash_sell("005930", qty=5, price=50500, order_type="00")),
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.order_cash_sell("005930", qty=5, price=50500, order_type="00")
+        ),
         mock_payload={"rt_cd": "0", "output": {"ODNO": "S001"}},
         verify_result=lambda res: _assert(res["output"]["ODNO"] == "S001"),
     ),
     RestContractCase(
         name="order_cancel",
         invoke=lambda env, _: _invoke_client(
-            env, lambda c: c.order_cancel("B001", org_no="91252", qty=0, cancel_all=True, exchange="KRX", symbol="005930")
+            env,
+            lambda c: c.order_cancel(
+                "B001", org_no="91252", qty=0, cancel_all=True, exchange="KRX", symbol="005930"
+            ),
         ),
         mock_payload={"rt_cd": "0", "msg1": "OK"},
         verify_result=lambda res: _assert(res["rt_cd"] == "0"),
     ),
     RestContractCase(
         name="inquire_daily_ccld",
-        invoke=lambda env, _: _invoke_client(env, lambda c: c.inquire_daily_ccld(order_no="B001", symbol="005930", ccld_dvsn="00")),
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.inquire_daily_ccld(order_no="B001", symbol="005930", ccld_dvsn="00")
+        ),
         mock_payload={"rt_cd": "0", "output1": [{"odno": "B001", "pdno": "005930"}]},
         verify_result=lambda res: _assert(len(res) == 1 and res[0]["odno"] == "B001"),
     ),
     RestContractCase(
         name="inquire_psbl_order",
-        invoke=lambda env, _: _invoke_client(env, lambda c: c.inquire_psbl_order(symbol="005930", price=0, order_type="01")),
-        mock_payload={"rt_cd": "0", "output": {"ord_psbl_cash": "4210663", "nrcvb_buy_amt": "4210663"}},
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.inquire_psbl_order(symbol="005930", price=0, order_type="01")
+        ),
+        mock_payload={
+            "rt_cd": "0",
+            "output": {"ord_psbl_cash": "4210663", "nrcvb_buy_amt": "4210663"},
+        },
         verify_result=lambda res: _assert(res["ord_psbl_cash"] == "4210663"),
     ),
 )
@@ -322,20 +392,37 @@ def test_every_live_rest_contract_has_transport_case() -> None:
 def test_live_rest_api_transport_contract(case: RestContractCase, env: str, tmp_path: Path) -> None:
     """Exercises real TokenManager/KISRestClient methods and validates exact URL, TR_ID, and payload keys."""
     contract: RestApiContract = next(c for c in REST_API_CONTRACTS if c.name == case.name)
-    captured: List[Dict[str, Any]] = []
+    captured: list[dict[str, Any]] = []
 
     def _fake_call(method: str):
-        def _inner(url: str, headers: Optional[Dict[str, str]] = None, params: Any = None, json: Any = None, timeout: int = 10):
-            captured.append({"method": method, "url": url, "headers": dict(headers or {}), "params": params, "json": json})
+        def _inner(
+            url: str,
+            headers: dict[str, str] | None = None,
+            params: Any = None,
+            json: Any = None,
+            timeout: int = 10,
+        ):
+            captured.append(
+                {
+                    "method": method,
+                    "url": url,
+                    "headers": dict(headers or {}),
+                    "params": params,
+                    "json": json,
+                }
+            )
             resp = MagicMock()
             resp.status_code = 200
             resp.json.return_value = case.mock_payload
             return resp
+
         return _inner
 
-    with patch("core.auth.requests.post", side_effect=_fake_call("POST")), \
-         patch("requests.Session.get", side_effect=_fake_call("GET")), \
-         patch("requests.Session.post", side_effect=_fake_call("POST")):
+    with (
+        patch("core.auth.requests.post", side_effect=_fake_call("POST")),
+        patch("requests.Session.get", side_effect=_fake_call("GET")),
+        patch("requests.Session.post", side_effect=_fake_call("POST")),
+    ):
         result = case.invoke(env, tmp_path)
 
     case.verify_result(result)
@@ -344,7 +431,9 @@ def test_live_rest_api_transport_contract(case: RestContractCase, env: str, tmp_
 
     for call in captured:
         assert call["method"] == contract.http_method
-        assert call["url"].endswith(contract.path), f"{call['url']} does not end with {contract.path}"
+        assert call["url"].endswith(contract.path), (
+            f"{call['url']} does not end with {contract.path}"
+        )
         hdr_lower = {k.lower(): v for k, v in call["headers"].items()}
         if expected_tr is not None:
             assert hdr_lower.get("tr_id") == expected_tr
@@ -356,7 +445,9 @@ def test_live_rest_api_transport_contract(case: RestContractCase, env: str, tmp_
         for rk in contract.required_request_keys:
             assert rk in payload, f"Missing required key {rk!r} in {case.name} payload: {payload}"
         for fk in contract.forbidden_request_keys:
-            assert fk not in payload, f"Forbidden key {fk!r} present in {case.name} payload: {payload}"
+            assert fk not in payload, (
+                f"Forbidden key {fk!r} present in {case.name} payload: {payload}"
+            )
 
 
 def test_token_manager_cache_expiry_and_error_contracts(tmp_path: Path) -> None:
@@ -402,30 +493,44 @@ def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
     client = _make_client("real")
 
     # 1. Minute bars: clamp >153000, filter cntg_vol==0, fallback J->UN when allow_fallback=True
-    calls: List[str] = []
+    calls: list[str] = []
 
     def _mock_min_get(url, headers=None, params=None, timeout=5):
         calls.append(f"{params['FID_COND_MRKT_DIV_CODE']}:{params['FID_INPUT_HOUR_1']}")
         resp = MagicMock(status_code=200)
         if params["FID_COND_MRKT_DIV_CODE"] == "J":
-            resp.json.return_value = {"rt_cd": "0", "output2": [{"stck_cntg_hour": "090100", "cntg_vol": "0"}]}
+            resp.json.return_value = {
+                "rt_cd": "0",
+                "output2": [{"stck_cntg_hour": "090100", "cntg_vol": "0"}],
+            }
         else:
-            resp.json.return_value = {"rt_cd": "0", "output2": [{"stck_cntg_hour": "090100", "cntg_vol": "50"}]}
+            resp.json.return_value = {
+                "rt_cd": "0",
+                "output2": [{"stck_cntg_hour": "090100", "cntg_vol": "50"}],
+            }
         return resp
 
-    with patch.object(client.token_mgr, "get_access_token", return_value="tok"), \
-         patch.object(client.session, "get", side_effect=_mock_min_get):
-        bars = client.get_today_minute_bars("005930", to_hour="160000", market_div="J", allow_fallback=True)
+    with (
+        patch.object(client.token_mgr, "get_access_token", return_value="tok"),
+        patch.object(client.session, "get", side_effect=_mock_min_get),
+    ):
+        bars = client.get_today_minute_bars(
+            "005930", to_hour="160000", market_div="J", allow_fallback=True
+        )
         assert len(bars) == 1 and calls == ["J:153000", "UN:153000"]
         calls.clear()
-        bars_no_fb = client.get_today_minute_bars("005930", to_hour="160000", market_div="J", allow_fallback=False)
+        bars_no_fb = client.get_today_minute_bars(
+            "005930", to_hour="160000", market_div="J", allow_fallback=False
+        )
         assert bars_no_fb == [] and calls == ["J:153000"]
 
     # 2. Condition search MCA05918 empty result & seq="0"/"1"
     mca_resp = MagicMock(status_code=200)
     mca_resp.json.return_value = {"rt_cd": "1", "msg_cd": "MCA05918", "msg1": "종목없음"}
-    with patch.object(client.token_mgr, "get_access_token", return_value="tok"), \
-         patch.object(client.session, "get", return_value=mca_resp) as m_get:
+    with (
+        patch.object(client.token_mgr, "get_access_token", return_value="tok"),
+        patch.object(client.session, "get", return_value=mca_resp) as m_get,
+    ):
         assert client.get_condition_search_result("0") == []
         assert m_get.call_args[1]["params"]["seq"] == "0"
 
@@ -434,9 +539,11 @@ def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
     r_sor.json.return_value = {"rt_cd": "1", "msg1": "SOR 주문불가"}
     r_krx = MagicMock(status_code=200)
     r_krx.json.return_value = {"rt_cd": "0", "output": {"ODNO": "KRX99"}}
-    with patch.object(client.token_mgr, "get_access_token", return_value="tok"), \
-         patch("core.rest_client.get_nxt_symbols", return_value={"005930"}), \
-         patch.object(client.session, "post", side_effect=[r_sor, r_krx]) as m_post:
+    with (
+        patch.object(client.token_mgr, "get_access_token", return_value="tok"),
+        patch("core.rest_client.get_nxt_symbols", return_value={"005930"}),
+        patch.object(client.session, "post", side_effect=[r_sor, r_krx]) as m_post,
+    ):
         res = client.order_cash_buy("005930", qty=1, price=50000, order_type="00")
         assert res["rt_cd"] == "0" and client._order_exchanges["KRX99"] == "KRX"
         assert [c[1]["json"]["EXCG_ID_DVSN_CD"] for c in m_post.call_args_list] == ["SOR", "KRX"]
@@ -446,8 +553,10 @@ def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
     r_429.json.return_value = {"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "Rate limit"}
     r_ok = MagicMock(status_code=200)
     r_ok.json.return_value = {"rt_cd": "0", "output": {}}
-    with patch.object(client.session, "get", side_effect=[r_429, r_ok]) as m_get, \
-         patch("core.rest_client.time.sleep", return_value=None):
+    with (
+        patch.object(client.session, "get", side_effect=[r_429, r_ok]) as m_get,
+        patch("core.rest_client.time.sleep", return_value=None),
+    ):
         resp = client._send_request("GET", "https://api.test/429")
         assert resp.status_code == 200 and m_get.call_count == 2
 
@@ -456,7 +565,10 @@ def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
 # Gate 3: 100% Live WebSocket Contract Verification
 # =============================================================================
 
-@pytest.mark.parametrize("ws_contract", [c for c in WS_API_CONTRACTS if c.requires_subscribe], ids=lambda c: c.tr_id)
+
+@pytest.mark.parametrize(
+    "ws_contract", [c for c in WS_API_CONTRACTS if c.requires_subscribe], ids=lambda c: c.tr_id
+)
 def test_ws_subscribe_payload_schema(ws_contract) -> None:
     """Verifies subscription JSON structure for every subscribable WS TR_ID."""
     payload = json.loads(build_ws_sub_payload("005930", ws_contract.tr_id, "1", "approval_tok"))
@@ -469,15 +581,26 @@ def test_ws_subscribe_payload_schema(ws_contract) -> None:
 
 def test_ws_control_frames_tick_power_and_aes_cni_decryption() -> None:
     """Covers PINGPONG, AUTH_FAILED, AES key/IV extraction, encrypted H0STCNI0, and tick volume_power."""
-    assert parse_ws_control_frame(json.dumps({"header": {"tr_id": "PINGPONG"}})) == {"pingpong": True, "tr_id": "PINGPONG"}
+    assert parse_ws_control_frame(json.dumps({"header": {"tr_id": "PINGPONG"}})) == {
+        "pingpong": True,
+        "tr_id": "PINGPONG",
+    }
     for code in ("OPSP0011", "OPSP0012", "OPSP0013"):
-        ctrl = parse_ws_control_frame(json.dumps({"header": {"tr_id": "H0STCNT0"}, "body": {"msg_cd": code, "msg1": "err"}}))
+        ctrl = parse_ws_control_frame(
+            json.dumps({"header": {"tr_id": "H0STCNT0"}, "body": {"msg_cd": code, "msg1": "err"}})
+        )
         assert ctrl["auth_failed"] is True
 
-    ack = parse_ws_control_frame(json.dumps({
-        "header": {"tr_id": "H0STCNI0"},
-        "body": {"output": {"key": "12345678901234567890123456789012", "iv": "1234567890123456"}},
-    }))
+    ack = parse_ws_control_frame(
+        json.dumps(
+            {
+                "header": {"tr_id": "H0STCNI0"},
+                "body": {
+                    "output": {"key": "12345678901234567890123456789012", "iv": "1234567890123456"}
+                },
+            }
+        )
+    )
     key, iv = ack["aes_key"], ack["aes_iv"]
     assert key == "12345678901234567890123456789012" and iv == "1234567890123456"
 
@@ -491,28 +614,119 @@ def test_ws_control_frames_tick_power_and_aes_cni_decryption() -> None:
 
     def _enc(plain: str) -> str:
         cipher = AES.new(key.encode("utf-8"), AES.MODE_CBC, iv.encode("utf-8"))
-        return base64.b64encode(cipher.encrypt(pad(plain.encode("utf-8"), AES.block_size))).decode("utf-8")
+        return base64.b64encode(cipher.encrypt(pad(plain.encode("utf-8"), AES.block_size))).decode(
+            "utf-8"
+        )
 
-    fill_plain = "^".join(["cust", "6781872601", "0001234", "0", "02", "0", "0", "A005930", "005930", "5", "75000", "0", "0", "2"])
+    fill_plain = "^".join(
+        [
+            "cust",
+            "6781872601",
+            "0001234",
+            "0",
+            "02",
+            "0",
+            "0",
+            "A005930",
+            "005930",
+            "5",
+            "75000",
+            "0",
+            "0",
+            "2",
+        ]
+    )
     parsed = parse_execution_notice("1", _enc(fill_plain), key, iv)
-    assert parsed == {"account_no": "6781872601", "order_no": "0001234", "symbol": "005930", "side": "BUY", "qty": 5, "price": 75000.0}
+    assert parsed == {
+        "account_no": "6781872601",
+        "order_no": "0001234",
+        "symbol": "005930",
+        "side": "BUY",
+        "qty": 5,
+        "price": 75000.0,
+    }
 
-    ack_only = "^".join(["cust", "6781872601", "0001234", "0", "02", "0", "0", "A005930", "005930", "5", "75000", "0", "0", "1"])
+    ack_only = "^".join(
+        [
+            "cust",
+            "6781872601",
+            "0001234",
+            "0",
+            "02",
+            "0",
+            "0",
+            "A005930",
+            "005930",
+            "5",
+            "75000",
+            "0",
+            "0",
+            "1",
+        ]
+    )
     assert parse_execution_notice("1", _enc(ack_only), key, iv) is None
 
     # Tick volume_power from fields [19]/[20] (buy/sell ratio) and [18] fallback
     base_dt = datetime(2026, 12, 7, 9, 5, 0)
-    f_ratio = ["005930", "090501", "75000", "0", "0", "0", "74500", "74000", "75500", "73900", "75100", "75000", "10", "100", "7500000", "0", "0", "0", "110.0", "100", "150"]
+    f_ratio = [
+        "005930",
+        "090501",
+        "75000",
+        "0",
+        "0",
+        "0",
+        "74500",
+        "74000",
+        "75500",
+        "73900",
+        "75100",
+        "75000",
+        "10",
+        "100",
+        "7500000",
+        "0",
+        "0",
+        "0",
+        "110.0",
+        "100",
+        "150",
+    ]
     ticks_r = parse_tick_records("H0UNCNT0", 1, "^".join(f_ratio), base_dt)
     assert len(ticks_r) == 1 and ticks_r[0].volume_power == pytest.approx(150.0)
 
-    f_cttr = ["005930", "090501", "75000", "0", "0", "0", "74500", "74000", "75500", "73900", "75100", "75000", "10", "100", "7500000", "0", "0", "0", "134.5", "0"]
+    f_cttr = [
+        "005930",
+        "090501",
+        "75000",
+        "0",
+        "0",
+        "0",
+        "74500",
+        "74000",
+        "75500",
+        "73900",
+        "75100",
+        "75000",
+        "10",
+        "100",
+        "7500000",
+        "0",
+        "0",
+        "0",
+        "134.5",
+        "0",
+    ]
     ticks_c = parse_tick_records("H0STCNT0", 1, "^".join(f_cttr), base_dt)
-    assert len(ticks_c) == 1 and ticks_c[0].volume_power == pytest.approx(134.5) and ticks_c[0].day_open == 74000.0
+    assert (
+        len(ticks_c) == 1
+        and ticks_c[0].volume_power == pytest.approx(134.5)
+        and ticks_c[0].day_open == 74000.0
+    )
 
 
 def test_ws_session_pingpong_auto_cni_subscribe_and_watchdog() -> None:
     """Verifies PINGPONG echo, H0STCNI0/H0STCNI9 auto-subscribe on connect, and 30s silence reconnect."""
+
     async def _run() -> None:
         # 1. PINGPONG echo
         feed = KisRealtimeFeed(cfg=_make_settings("real"), nxt_symbols={"005930"})
@@ -527,19 +741,24 @@ def test_ws_session_pingpong_auto_cni_subscribe_and_watchdog() -> None:
         for env, expected_cni in (("real", "H0STCNI0"), ("vts", "H0STCNI9")):
             f_loop = KisRealtimeFeed(cfg=_make_settings(env), nxt_symbols={"005930"})
             f_loop._running = True
-            sent_subs: List[Tuple[str, str]] = []
+            sent_subs: list[tuple[str, str]] = []
 
-            async def _fake_sub(sym: str, tr_id: str, tr_type: str, key: str) -> None:
-                sent_subs.append((sym, tr_id))
+            async def _fake_sub(
+                sym: str, tr_id: str, tr_type: str, key: str, _sent=sent_subs
+            ) -> None:
+                _sent.append((sym, tr_id))
 
             f_loop._send_ws_sub = _fake_sub  # type: ignore[method-assign]
 
             class _FakeWs:
+                def __init__(self, _loop=f_loop):
+                    self._loop = _loop
+
                 def __aiter__(self):
                     return self
 
                 async def __anext__(self):
-                    f_loop._running = False
+                    self._loop._running = False
                     raise StopAsyncIteration
 
             class _FakeWsMod:
@@ -578,8 +797,9 @@ def test_ws_session_pingpong_auto_cni_subscribe_and_watchdog() -> None:
 # Gate 4: check_live_readiness.py Parity Gate
 # =============================================================================
 
+
 def test_check_live_readiness_covers_all_live_read_only_apis() -> None:
     """Ensures check_live_readiness.py stays 100% synced with live read-only REST APIs."""
-    assert check_live_readiness.CHECKED_READ_ONLY_APIS == live_read_only_api_names(), (
+    assert live_read_only_api_names() == check_live_readiness.CHECKED_READ_ONLY_APIS, (
         f"check_live_readiness.CHECKED_READ_ONLY_APIS out of sync with core/kis_api_contracts.py!\n{_GUIDE_HINT}"
     )

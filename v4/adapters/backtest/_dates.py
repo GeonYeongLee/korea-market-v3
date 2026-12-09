@@ -1,27 +1,27 @@
 """Date and data-directory resolution helpers for Korea Market v4 Backtesting."""
+
 from __future__ import annotations
 
-import os
 from datetime import date, datetime
-from typing import List, Optional
+from pathlib import Path
 
 
-def resolve_data_dir(custom_path: Optional[str] = None) -> str:
+def resolve_data_dir(custom_path: str | None = None) -> str:
     """Resolves the available 1-minute partitioned dataset directory."""
     candidates = [
         custom_path,
         "data/dataset_2y/daily",
-        os.path.join("..", "korea-market_v2", "data", "dataset_2y", "daily"),
+        str(Path("..") / "korea-market_v2" / "data" / "dataset_2y" / "daily"),
     ]
     for path in candidates:
-        if path and os.path.isdir(path):
+        if path and Path(path).is_dir():
             return path
     return custom_path or "data/dataset_2y/daily"
 
 
-def parse_date_arg(val: Optional[date | str]) -> Optional[date]:
+def parse_date_arg(val: date | str | None) -> date | None:
     """Parses `date`, `YYYY-MM-DD`, or `YYYYMMDD` into `datetime.date`."""
-    if val is None or isinstance(val, date) and not isinstance(val, datetime):
+    if val is None or (isinstance(val, date) and not isinstance(val, datetime)):
         return val
     if isinstance(val, datetime):
         return val.date()
@@ -32,15 +32,15 @@ def parse_date_arg(val: Optional[date | str]) -> Optional[date]:
 
 
 def list_trading_dates(
-    data_dir: str, start_date: Optional[date | str] = None, end_date: Optional[date | str] = None
-) -> List[date]:
+    data_dir: str, start_date: date | str | None = None, end_date: date | str | None = None
+) -> list[date]:
     """Returns sorted trading dates available in `data_dir` within `[start_date, end_date]`."""
-    if not os.path.isdir(data_dir):
+    if not Path(data_dir).is_dir():
         return []
     s_dt, e_dt = parse_date_arg(start_date), parse_date_arg(end_date)
-    dates: List[date] = []
-    for entry in sorted(os.listdir(data_dir)):
-        if len(entry) != 8 or not entry.isdigit() or not os.path.isdir(os.path.join(data_dir, entry)):
+    dates: list[date] = []
+    for entry in sorted(p.name for p in Path(data_dir).iterdir()):
+        if len(entry) != 8 or not entry.isdigit() or not (Path(data_dir) / entry).is_dir():
             continue
         d_val = date(int(entry[:4]), int(entry[4:6]), int(entry[6:8]))
         if (s_dt is not None and d_val < s_dt) or (e_dt is not None and d_val > e_dt):

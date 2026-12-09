@@ -4,6 +4,7 @@ Asynchronous Non-Blocking JSON Lines Telemetry Writer
 Ensures zero-delay trading by offloading file I/O to a background worker thread.
 Guarantees <0.01ms overhead on trading threads and lossless graceful shutdown.
 """
+
 from __future__ import annotations
 
 import atexit
@@ -12,7 +13,7 @@ import logging
 import queue
 import threading
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Any
 
 logger = logging.getLogger("kis.telemetry.writer")
 
@@ -20,10 +21,12 @@ logger = logging.getLogger("kis.telemetry.writer")
 class AsyncJsonLinesWriter:
     """Non-blocking background JSON Lines file writer."""
 
-    def __init__(self, max_queue_size: int = 100_000):
-        self._queue: queue.Queue[Optional[Tuple[Path, Dict[str, Any]]]] = queue.Queue(maxsize=max_queue_size)
+    def __init__(self, max_queue_size: int = 100_000) -> None:
+        self._queue: queue.Queue[tuple[Path, dict[str, Any]] | None] = queue.Queue(
+            maxsize=max_queue_size
+        )
         self._stop_event = threading.Event()
-        self._worker_thread: Optional[threading.Thread] = None
+        self._worker_thread: threading.Thread | None = None
         self._start_worker()
         atexit.register(self.close)
 
@@ -36,9 +39,10 @@ class AsyncJsonLinesWriter:
             )
             self._worker_thread.start()
 
-    def write(self, file_path: Path, record: Dict[str, Any]) -> None:
+    def write(self, file_path: Path, record: dict[str, Any]) -> None:
         """Pushes a record to the async queue with near-zero latency (~1 microsecond)."""
         import os
+
         if self._stop_event.is_set() or os.environ.get("PYTEST_CURRENT_TEST"):
             self._direct_write(file_path, record)
             return
@@ -46,7 +50,9 @@ class AsyncJsonLinesWriter:
         try:
             self._queue.put_nowait((file_path, record))
         except queue.Full:
-            logger.warning("Telemetry queue full! Dropping oldest record or fallback to direct write.")
+            logger.warning(
+                "Telemetry queue full! Dropping oldest record or fallback to direct write."
+            )
             self._direct_write(file_path, record)
 
     def _process_queue(self) -> None:
@@ -66,20 +72,37 @@ class AsyncJsonLinesWriter:
             self._queue.task_done()
 
     @staticmethod
-    def _direct_write(file_path: Path, record: Dict[str, Any]) -> None:
+    def _direct_write(file_path: Path, record: dict[str, Any]) -> None:
         try:
             file_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(file_path, "a", encoding="utf-8") as f:
+            with file_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(_compact_value(record), ensure_ascii=False) + "\n")
         except Exception as e:
             logger.debug(f"Failed to write record to {file_path}: {e}")
 
     def flush(self, timeout: float = 2.0) -> None:
-        """Blocks until all queued records are flushed to disk."""
+        """Blocks until all queued records are flushed to disk, at most ``timeout`` seconds.
+
+        ``timeout <= 0`` returns immediately (best-effort/no-wait). If the queue
+        does not drain within the budget, a warning is logged instead of blocking
+        forever (which the previous unbounded ``queue.join()`` could do).
+        """
+        if timeout is None or timeout <= 0:
+            return
         try:
-            self._queue.join()
+            joiner = threading.Thread(
+                target=self._queue.join, daemon=True, name="AsyncTelemetryWriterFlush"
+            )
+            joiner.start()
+            joiner.join(timeout=timeout)
+            if joiner.is_alive():
+                logger.warning(
+                    "Telemetry flush timed out after %.3fs with %d unfinished task(s) pending",
+                    timeout,
+                    self._queue.unfinished_tasks,
+                )
         except Exception:
-            pass
+            logger.debug("Telemetry flush failed", exc_info=True)
 
     def close(self, timeout: float = 2.0) -> None:
         """Flushes remaining items and stops the background thread."""
@@ -89,13 +112,13 @@ class AsyncJsonLinesWriter:
         try:
             self.flush(timeout=timeout)
         except Exception:
-            pass
+            logger.debug("Telemetry flush during close failed", exc_info=True)
         if self._worker_thread and self._worker_thread.is_alive():
             try:
                 self._queue.put_nowait(None)
                 self._worker_thread.join(timeout=timeout)
             except Exception:
-                pass
+                logger.debug("Telemetry worker stop during close failed", exc_info=True)
 
 
 def _compact_value(value: Any) -> Any:
@@ -109,10 +132,10 @@ def _compact_value(value: Any) -> Any:
     is compacted recursively; list elements are never dropped.
     """
     if isinstance(value, dict):
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         for k, v in value.items():
             cv = _compact_value(v)
-            if cv is None or cv == "" or cv == {} or cv == []:
+            if cv is None or cv in ("", {}, []):
                 continue
             out[k] = cv
         return out
@@ -130,16 +153,25 @@ def _compact_value(value: Any) -> Any:
 
 
 _SENSITIVE_KEYS = {
-    "appkey", "appsecret", "authorization", "token", "approval_key",
-    "cano", "acnt_prdt_cd", "account_no", "hashkey", "hts_id", "secret"
+    "appkey",
+    "appsecret",
+    "authorization",
+    "token",
+    "approval_key",
+    "cano",
+    "acnt_prdt_cd",
+    "account_no",
+    "hashkey",
+    "hts_id",
+    "secret",
 }
 
 
-def mask_sensitive_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def mask_sensitive_dict(data: dict[str, Any] | None) -> dict[str, Any]:
     """Masks secret keys in API parameters and request bodies."""
     if not data:
         return {}
-    sanitized: Dict[str, Any] = {}
+    sanitized: dict[str, Any] = {}
     for k, v in data.items():
         if str(k).lower() in _SENSITIVE_KEYS:
             if isinstance(v, str) and len(v) > 6:
@@ -160,14 +192,14 @@ def shorten_endpoint(endpoint: str) -> str:
     return endpoint
 
 
-def compact_params(params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def compact_params(params: dict[str, Any] | None) -> dict[str, Any]:
     """Masked params minus empty values and the constant ``user_id``."""
     return {
-        k: v for k, v in mask_sensitive_dict(params or {}).items()
+        k: v
+        for k, v in mask_sensitive_dict(params or {}).items()
         if v not in ("", None) and k != "user_id"
     }
 
 
 # Global singleton instance
 async_writer = AsyncJsonLinesWriter()
-

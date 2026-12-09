@@ -2,15 +2,17 @@
 Parquet Daily Feature, ATR20 & Prev-Close Loader for Korea Market v4.
 Provides causal t-1 feature computation and predicate-pushdown parquet reading.
 """
+
 from __future__ import annotations
 
 import logging
-import os
+from collections.abc import Iterable
 from datetime import date, timedelta
-from typing import Dict, Iterable, List, Optional
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow
 import pyarrow.dataset as ds
 import pyarrow.types as patypes
 
@@ -21,22 +23,24 @@ from v4.adapters.backtest._krx_daily import load_krx_regular_prev_closes
 logger = logging.getLogger("korea_market.v4.adapters.backtest.feature_loader")
 
 
-def choose_cutoff(daily_file: str, start_date: Optional[date], target_date: Optional[date]) -> Optional[date]:
+def choose_cutoff(
+    daily_file: str, start_date: date | None, target_date: date | None
+) -> date | None:
     """Selects causal lookback cutoff date for daily parquet predicate pushdown."""
     if start_date is not None:
         ref = min(start_date, target_date) if target_date else start_date
         return ref - timedelta(days=120)
-    if os.path.exists(daily_file) and os.path.getsize(daily_file) <= 20_000_000:
+    if Path(daily_file).exists() and Path(daily_file).stat().st_size <= 20_000_000:
         return None
     base = target_date if target_date is not None else date(2024, 10, 1)
     return min(base, date(2024, 10, 1)) - timedelta(days=120)
 
 
 def read_filtered_daily(
-    daily_file: str, cols: list[str], cutoff: Optional[date], end_date: Optional[date]
+    daily_file: str, cols: list[str], cutoff: date | None, end_date: date | None
 ) -> pd.DataFrame:
     """Reads daily_bars parquet with optional `[cutoff, end_date]` pyarrow predicate pushdown."""
-    if not os.path.exists(daily_file):
+    if not Path(daily_file).exists():
         return pd.DataFrame()
     if cutoff is None and end_date is None:
         return pd.read_parquet(daily_file, columns=cols)
@@ -57,12 +61,28 @@ def read_filtered_daily(
             expr = (ds.field("date") >= val) if op == ">=" else (ds.field("date") <= val)
             filt = expr if filt is None else (filt & expr)
         return dataset.to_table(columns=avail, filter=filt).to_pandas()
-    except Exception as exc:
-        logger.debug(f"Predicate pushdown fallback for {daily_file}: {exc}")
+    # pyarrow is imported at module level here, so `pyarrow.lib.ArrowException`
+    # (base of ArrowInvalid/ArrowNotImplementedError/ArrowIndexError/...) is safe
+    # to reference statically; RuntimeError/NotImplementedError cover
+    # ArrowNotImplementedError even if the lib symbol moves.
+    except (
+        ImportError,
+        OSError,
+        ValueError,
+        KeyError,
+        AttributeError,
+        TypeError,
+        RuntimeError,
+        NotImplementedError,
+        pyarrow.lib.ArrowException,
+    ) as exc:
+        logger.debug(f"Predicate pushdown fallback for {daily_file}: {exc}", exc_info=True)
         return pd.read_parquet(daily_file, columns=cols)
 
 
-def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: Dict[str, Dict[str, float]]) -> None:
+def populate_prev_closes(
+    df: pd.DataFrame, prev_closes_by_date: dict[str, dict[str, float]]
+) -> None:
     """Populates `prev_closes_by_date[YYYY-MM-DD][symbol]` from a daily DataFrame."""
     prev_closes_by_date.clear()
     if df.empty or "prev_close" not in df.columns:
@@ -74,16 +94,16 @@ def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: Dict[str, Dict[s
     date_strs = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d").tolist()
     syms = df["symbol"].astype(str).tolist()
     pcs = df["prev_close"].astype(float).tolist()
-    for d_str, sym, pc in zip(date_strs, syms, pcs):
+    for d_str, sym, pc in zip(date_strs, syms, pcs, strict=True):
         prev_closes_by_date.setdefault(d_str, {})[sym] = pc
 
 
 def populate_features_and_prev_closes(
     df: pd.DataFrame,
     feature_provider: DynamicFeatureProvider,
-    prev_closes_by_date: Dict[str, Dict[str, float]],
-    prev_60d_high_by_date: Optional[Dict[str, Dict[str, float]]] = None,
-    daily_closes_by_date: Optional[Dict[str, Dict[str, float]]] = None,
+    prev_closes_by_date: dict[str, dict[str, float]],
+    prev_60d_high_by_date: dict[str, dict[str, float]] | None = None,
+    daily_closes_by_date: dict[str, dict[str, float]] | None = None,
 ) -> None:
     """Computes strictly causal t-1 ATR20% / ADTO20 / 60d-high features and prev_closes from daily bars."""
     prev_closes_by_date.clear()
@@ -102,7 +122,10 @@ def populate_features_and_prev_closes(
         return
 
     df["date_str"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
-    populate_prev_closes(df[["date_str", "symbol", "prev_close"]].rename(columns={"date_str": "date"}), prev_closes_by_date)
+    populate_prev_closes(
+        df[["date_str", "symbol", "prev_close"]].rename(columns={"date_str": "date"}),
+        prev_closes_by_date,
+    )
     if daily_closes_by_date is not None and "close" in df.columns:
         valid_c = df.dropna(subset=["close"])
         valid_c = valid_c[valid_c["close"] > 0.0]
@@ -110,6 +133,7 @@ def populate_features_and_prev_closes(
             valid_c["date_str"].tolist(),
             valid_c["symbol"].astype(str).tolist(),
             valid_c["close"].astype(float).tolist(),
+            strict=True,
         ):
             daily_closes_by_date.setdefault(d_str, {})[sym] = cl
 
@@ -121,7 +145,9 @@ def populate_features_and_prev_closes(
     )
     grp = df.groupby("symbol", sort=False)
     df["atr20"] = grp["tr"].rolling(20, min_periods=5).mean().reset_index(level=0, drop=True)
-    df["prior_atr20_pct"] = (grp["atr20"].shift(1) / grp["close"].shift(1)).replace([np.inf, -np.inf], np.nan)
+    df["prior_atr20_pct"] = (grp["atr20"].shift(1) / grp["close"].shift(1)).replace(
+        [np.inf, -np.inf], np.nan
+    )
     df["prior_adto20"] = grp["adto20"].shift(1)
     if prev_60d_high_by_date is not None:
         roll60 = grp["high"].rolling(60, min_periods=1).max().reset_index(level=0, drop=True)
@@ -131,6 +157,7 @@ def populate_features_and_prev_closes(
             valid_h["date_str"].tolist(),
             valid_h["symbol"].astype(str).tolist(),
             valid_h["prev_60d_high"].tolist(),
+            strict=True,
         ):
             if np.isfinite(h60) and h60 > 0.0:
                 prev_60d_high_by_date.setdefault(d_str, {})[sym] = float(h60)
@@ -142,6 +169,7 @@ def populate_features_and_prev_closes(
         clean["symbol"].astype(str).tolist(),
         clean["prior_atr20_pct"].tolist(),
         clean["prior_adto20"].tolist(),
+        strict=True,
     ):
         if np.isfinite(a) and a > 0.0 and np.isfinite(ad) and ad > 0.0:
             by_date.setdefault(d_str, {})[sym] = SymbolDynamicFeatures(
@@ -150,15 +178,22 @@ def populate_features_and_prev_closes(
 
     feature_provider._sorted_stock_dates = sorted(by_date.keys())
     feature_provider._is_loaded = True
-    if hasattr(feature_provider, "_latest_settled_features") and hasattr(feature_provider, "_latest_settled_stock_date"):
-        eod = df.assign(eod_atr=(df["atr20"] / df["close"]).replace([np.inf, -np.inf], np.nan)).dropna(
-            subset=["eod_atr", "adto20", "close"]
-        )
-        settled: Dict[str, SymbolDynamicFeatures] = {}
+    if hasattr(feature_provider, "_latest_settled_features") and hasattr(
+        feature_provider, "_latest_settled_stock_date"
+    ):
+        eod = df.assign(
+            eod_atr=(df["atr20"] / df["close"]).replace([np.inf, -np.inf], np.nan)
+        ).dropna(subset=["eod_atr", "adto20", "close"])
+        settled: dict[str, SymbolDynamicFeatures] = {}
         if not eod.empty:
             last_sym = eod.groupby("symbol", sort=False).last()
             for s, row in last_sym.iterrows():
-                if np.isfinite(row["eod_atr"]) and row["eod_atr"] > 0.0 and np.isfinite(row["adto20"]) and row["adto20"] > 0.0:
+                if (
+                    np.isfinite(row["eod_atr"])
+                    and row["eod_atr"] > 0.0
+                    and np.isfinite(row["adto20"])
+                    and row["adto20"] > 0.0
+                ):
                     settled[str(s)] = SymbolDynamicFeatures(
                         prior_atr20_pct=float(row["eod_atr"]), prior_adto20=float(row["adto20"])
                     )
@@ -170,12 +205,12 @@ def populate_features_and_prev_closes(
 
 def overlay_krx_regular_prev_closes(
     data_dir: str,
-    prev_closes_by_date: Dict[str, Dict[str, float]],
-    start_date: Optional[date] = None,
-    end_date: Optional[date] = None,
-    target_dates: Optional[Iterable[date]] = None,
-    all_trading_dates: Optional[List[date]] = None,
-) -> List[date]:
+    prev_closes_by_date: dict[str, dict[str, float]],
+    start_date: date | None = None,
+    end_date: date | None = None,
+    target_dates: Iterable[date] | None = None,
+    all_trading_dates: list[date] | None = None,
+) -> list[date]:
     """
     Overlays exact KRX regular-session (`09:00~15:30`) prior-day closes from
     `daily_packed/*.parquet` onto `prev_closes_by_date[YYYY-MM-DD][symbol]`.
@@ -187,7 +222,8 @@ def overlay_krx_regular_prev_closes(
         dates = sorted(set(target_dates))
     else:
         dates = [
-            d for d in all_dates
+            d
+            for d in all_dates
             if (start_date is None or d >= start_date) and (end_date is None or d <= end_date)
         ]
     if not dates:

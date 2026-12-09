@@ -3,12 +3,13 @@ KIS Live Cross-Sectional Universe Screener Adapter for Korea Market v4.
 Implements `IScreenerPort` using `get_volume_rank(UN)`, shared `is_valid_krx_common_stock`,
 strict `"J"` regular-session OHLC (`get_current_price(sym, "J")`), and causal `prev_60d_high`.
 """
+
 from __future__ import annotations
 
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from core.rest_client import KISRestClient
 from v4.adapters._symbol_filter import is_valid_krx_common_stock
@@ -28,7 +29,7 @@ class KisScreenerAdapter(IScreenerPort):
         self,
         client: KISRestClient,
         market_data: KisMarketDataAdapter,
-        venue: Optional[KisVenueResolver] = None,
+        venue: KisVenueResolver | None = None,
         *,
         top_quote_limit: int = 20,
     ) -> None:
@@ -36,10 +37,10 @@ class KisScreenerAdapter(IScreenerPort):
         self.market_data = market_data
         self.venue = venue or market_data.venue
         self.top_quote_limit = int(top_quote_limit)
-        self._daily_60d_cache: Dict[tuple[str, str], float] = {}
+        self._daily_60d_cache: dict[tuple[str, str], float] = {}
 
     async def _resolve_prev_60d_high(
-        self, symbol: str, features: Dict[str, Any], trade_date_str: str
+        self, symbol: str, features: dict[str, Any], trade_date_str: str
     ) -> float:
         feat = features.get(symbol)
         if feat is not None and feat.prev_60d_high > 0.0:
@@ -54,30 +55,31 @@ class KisScreenerAdapter(IScreenerPort):
                 for row in bars
             ]
             highs = [
-                hp for dt_s, hp in sorted(valid_rows, key=lambda x: x[0], reverse=True)
+                hp
+                for dt_s, hp in sorted(valid_rows, key=lambda x: x[0], reverse=True)
                 if len(dt_s) == 8 and dt_s < trade_date_str and hp > 0.0
             ][:60]
             val = max(highs) if highs else 0.0
         except Exception as exc:
-            logger.debug("get_daily_bars fallback failed for %s: %s", symbol, exc)
+            logger.debug("get_daily_bars fallback failed for %s: %s", symbol, exc, exc_info=True)
             val = 0.0
         self._daily_60d_cache[key] = val
         return val
 
     async def scan_universe(
         self, as_of: datetime, max_candidates: int = 30
-    ) -> List[ScreenerCandidate]:
+    ) -> list[ScreenerCandidate]:
         raw_items = await asyncio.to_thread(
             self.client.get_volume_rank, "0000", "3", "UN", "0000101101"
         )
         if not raw_items:
             return []
 
-        filtered: List[tuple[str, str, float, float]] = []
+        filtered: list[tuple[str, str, float, float]] = []
         for item in raw_items:
-            sym = str(
-                item.get("mksc_shrn_iscd") or item.get("stck_shrn_iscd") or ""
-            ).strip().zfill(6)
+            sym = (
+                str(item.get("mksc_shrn_iscd") or item.get("stck_shrn_iscd") or "").strip().zfill(6)
+            )
             name = str(item.get("hts_kor_isnm") or "").strip()
             if not is_valid_krx_common_stock(sym, name):
                 continue
@@ -94,14 +96,14 @@ class KisScreenerAdapter(IScreenerPort):
 
         features = await self.market_data.get_symbol_features(as_of.date())
         date_str = as_of.strftime("%Y%m%d")
-        out: List[ScreenerCandidate] = []
+        out: list[ScreenerCandidate] = []
         for sym, name, to_val, cp_hint in filtered[:max_scan]:
             if len(out) >= limit:
                 break
             try:
                 quote = await asyncio.to_thread(self.client.get_current_price, sym, "J")
             except Exception as exc:
-                logger.warning("get_current_price(%s, 'J') failed: %s", sym, exc)
+                logger.warning("get_current_price(%s, 'J') failed: %s", sym, exc, exc_info=True)
                 continue
 
             d_open = safe_float(quote.get("stck_oprc"))

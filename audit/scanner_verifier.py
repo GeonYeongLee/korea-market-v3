@@ -3,19 +3,21 @@ Scanner Contract Verifier.
 Validates IScannerComponent components for lookahead zero, permutation invariance,
 day-reset idempotence, and extreme bar resilience.
 """
+
 from __future__ import annotations
 
-from datetime import date, datetime, time
-from typing import List, Tuple, Any
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any
 
-from v4.models import MinuteBar
 from v4.interfaces import IScannerComponent
+from v4.models import MinuteBar
 
 
 @dataclass(slots=True)
 class ContractCheckResult:
     """Individual contract verification result."""
+
     category: str
     name: str
     passed: bool
@@ -98,7 +100,9 @@ class ScannerContractVerifier:
             )
 
         # Inject extreme future bars and ensure scanner handles future stream gracefully
-        future_spike = self._create_bar("005930", 3, open_p=100000.0, close_p=150000.0, turnover=1e11, cum_turnover=1e12)
+        future_spike = self._create_bar(
+            "005930", 3, open_p=100000.0, close_p=150000.0, turnover=1e11, cum_turnover=1e12
+        )
         scanner.on_bar(d, future_spike)
 
         return ContractCheckResult(
@@ -171,7 +175,9 @@ class ScannerContractVerifier:
         scanner.on_day_open(day1)
         if hasattr(scanner, "_day_prev_closes"):
             scanner._day_prev_closes["005930"] = 49000.0
-        bar_qual = self._create_bar("005930", 2, d=day1, turnover=400_000_000.0, cum_turnover=1_200_000_000.0)
+        bar_qual = self._create_bar(
+            "005930", 2, d=day1, turnover=400_000_000.0, cum_turnover=1_200_000_000.0
+        )
         res_d1 = scanner.on_bar(day1, bar_qual)
         if not res_d1 or "005930" not in res_d1:
             return ContractCheckResult(
@@ -188,7 +194,9 @@ class ScannerContractVerifier:
             scanner._day_prev_closes["005930"] = 49000.0
 
         # Provide a low-turnover bar on Day 2 that should NOT qualify
-        bar_unqual = self._create_bar("005930", 1, d=day2, turnover=10_000_000.0, cum_turnover=10_000_000.0)
+        bar_unqual = self._create_bar(
+            "005930", 1, d=day2, turnover=10_000_000.0, cum_turnover=10_000_000.0
+        )
         res_d2 = scanner.on_bar(day2, bar_unqual)
 
         if res_d2 and "005930" in res_d2:
@@ -214,22 +222,54 @@ class ScannerContractVerifier:
         d = date(2024, 10, 21)
         scanner.on_day_open(d)
 
-        extreme_cases: List[Tuple[str, MinuteBar]] = [
+        extreme_cases: list[tuple[str, MinuteBar]] = [
             (
                 "Zero Open & Close (Division by Zero check)",
-                MinuteBar("EXTR_0", datetime(2024, 10, 21, 9, 1), 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0),
+                MinuteBar(
+                    "EXTR_0", datetime(2024, 10, 21, 9, 1), 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0
+                ),
             ),
             (
                 "Negative Turnover & Volume",
-                MinuteBar("EXTR_NEG", datetime(2024, 10, 21, 9, 2), 50000.0, 51000.0, 49000.0, 50000.0, -100, -500.0, 0.0),
+                MinuteBar(
+                    "EXTR_NEG",
+                    datetime(2024, 10, 21, 9, 2),
+                    50000.0,
+                    51000.0,
+                    49000.0,
+                    50000.0,
+                    -100,
+                    -500.0,
+                    0.0,
+                ),
             ),
             (
                 "Astronomical Turnover (10^15 KRW)",
-                MinuteBar("EXTR_BIG", datetime(2024, 10, 21, 9, 3), 50000.0, 51000.0, 49000.0, 50000.0, 10000, 1e15, 1e15),
+                MinuteBar(
+                    "EXTR_BIG",
+                    datetime(2024, 10, 21, 9, 3),
+                    50000.0,
+                    51000.0,
+                    49000.0,
+                    50000.0,
+                    10000,
+                    1e15,
+                    1e15,
+                ),
             ),
             (
                 "Inverted Bar (High < Low)",
-                MinuteBar("EXTR_INV", datetime(2024, 10, 21, 9, 4), 50000.0, 48000.0, 52000.0, 49000.0, 100, 1000.0, 1000.0),
+                MinuteBar(
+                    "EXTR_INV",
+                    datetime(2024, 10, 21, 9, 4),
+                    50000.0,
+                    48000.0,
+                    52000.0,
+                    49000.0,
+                    100,
+                    1000.0,
+                    1000.0,
+                ),
             ),
         ]
 
@@ -253,7 +293,7 @@ class ScannerContractVerifier:
             message="Scanner safely handles division-by-zero, zero volume, negative and extreme numerical anomalies.",
         )
 
-    def run_all_checks(self, scanner: IScannerComponent) -> List[ContractCheckResult]:
+    def run_all_checks(self, scanner: IScannerComponent) -> list[ContractCheckResult]:
         """Runs all 4 scanner contract checks."""
         return [
             self.verify_lookahead_zero(scanner),

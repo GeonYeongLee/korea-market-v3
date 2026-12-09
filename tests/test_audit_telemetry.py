@@ -7,15 +7,12 @@ Verifies:
   3. Strategy evaluation logging (Scanner, Entry, Exit) with complete numeric metrics.
   4. Execution lifecycle logging with order fill slippage (KRW and bp) and latencies.
 """
+
 import json
-import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-from core.telemetry_writer import AsyncJsonLinesWriter, mask_sensitive_dict
 from core.telemetry import TelemetryManager
+from core.telemetry_writer import AsyncJsonLinesWriter, mask_sensitive_dict
 
 
 def test_mask_sensitive_dict():
@@ -54,7 +51,7 @@ def test_async_writer_non_blocking_and_flush(tmp_path):
     writer.flush()
     assert test_file.exists()
 
-    with open(test_file, "r", encoding="utf-8") as f:
+    with test_file.open(encoding="utf-8") as f:
         lines = [json.loads(line) for line in f]
 
     assert len(lines) == 10
@@ -99,7 +96,7 @@ def test_telemetry_live_api_and_ws_logging(tmp_path):
     tm.flush()
     assert tm.live_api_file.exists()
 
-    with open(tm.live_api_file, "r", encoding="utf-8") as f:
+    with tm.live_api_file.open(encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) == 3
@@ -135,15 +132,17 @@ def test_rest_client_telemetry_recording(tmp_path):
     mock_resp.status_code = 200
     mock_resp.json.return_value = {"rt_cd": "0", "msg1": "정상조회", "output": []}
 
-    with patch.object(client.session, "request", return_value=mock_resp):
-        with patch.object(client.limiter, "acquire_sync"):
-            with patch.object(client.token_mgr, "get_access_token", return_value="FAKE_TOKEN_123456"):
-                client.get_volume_rank(market_div="J")
+    with (
+        patch.object(client.session, "request", return_value=mock_resp),
+        patch.object(client.limiter, "acquire_sync"),
+        patch.object(client.token_mgr, "get_access_token", return_value="FAKE_TOKEN_123456"),
+    ):
+        client.get_volume_rank(market_div="J")
 
     telemetry.flush()
     assert telemetry.live_api_file.exists()
 
-    with open(telemetry.live_api_file, "r", encoding="utf-8") as f:
+    with telemetry.live_api_file.open(encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) >= 1
@@ -161,16 +160,47 @@ def test_psearch_successful_polls_compact_to_minute_summary(tmp_path):
     tm.set_audit_enabled(True)
     endpoint = "/uapi/domestic-stock/v1/quotations/psearch-result"
 
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=200, rt_cd="0", latency_ms=42.0)
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "1"}, status_code=200, rt_cd="1", latency_ms=55.0, extra={"msg_cd": "MCA05918"})
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=200, rt_cd="0", latency_ms=61.0)
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "0"},
+        status_code=200,
+        rt_cd="0",
+        latency_ms=42.0,
+    )
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "1"},
+        status_code=200,
+        rt_cd="1",
+        latency_ms=55.0,
+        extra={"msg_cd": "MCA05918"},
+    )
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "0"},
+        status_code=200,
+        rt_cd="0",
+        latency_ms=61.0,
+    )
 
     # Error records still land immediately and carry the running poll counts.
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=500, rt_cd="1", msg1="server error", latency_ms=10.0, extra={"msg_cd": "MCA00000"})
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "0"},
+        status_code=500,
+        rt_cd="1",
+        msg1="server error",
+        latency_ms=10.0,
+        extra={"msg_cd": "MCA00000"},
+    )
 
     tm.flush()
 
-    with open(tm.live_api_file, "r", encoding="utf-8") as f:
+    with tm.live_api_file.open(encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     errors = [r for r in records if r.get("status") == 500]
@@ -187,7 +217,3 @@ def test_psearch_successful_polls_compact_to_minute_summary(tmp_path):
     assert summary["max_latency"] == 61.0
     assert summary["last_rt"] == "0"
     assert summary["minute"]
-
-
-
-

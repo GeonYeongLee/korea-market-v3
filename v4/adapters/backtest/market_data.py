@@ -4,11 +4,11 @@ Implements `IMarketDataPort` by reusing `DynamicFeatureProvider`,
 `daily_bars_2y.parquet` `prev_close`, optional `nxt_symbols.json`,
 and `10:00` late-open day detection.
 """
+
 from __future__ import annotations
 
-import os
 from datetime import date, time, timedelta
-from typing import Dict, Optional, Set, Tuple
+from pathlib import Path
 
 from core.dynamic_features import DynamicFeatureProvider
 from core.krx_symbols import load_nxt_symbol_set as load_nxt_symbols
@@ -35,13 +35,13 @@ class BacktestMarketDataAdapter(IMarketDataPort):
 
     def __init__(
         self,
-        data_dir: Optional[str] = None,
+        data_dir: str | None = None,
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
-        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
-        start_date: Optional[date | str] = None,
-        end_date: Optional[date | str] = None,
-        feature_provider: Optional[DynamicFeatureProvider] = None,
-        day_store: Optional[CurrentDayStore] = None,
+        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        start_date: date | str | None = None,
+        end_date: date | str | None = None,
+        feature_provider: DynamicFeatureProvider | None = None,
+        day_store: CurrentDayStore | None = None,
         use_krx_regular_close: bool = True,
     ) -> None:
         self.data_dir = resolve_data_dir(data_dir)
@@ -53,20 +53,22 @@ class BacktestMarketDataAdapter(IMarketDataPort):
 
         self._external_feature_provider = feature_provider is not None
         self.feature_provider = feature_provider or DynamicFeatureProvider(daily_file=daily_file)
-        self.nxt_symbols: Optional[Set[str]] = load_nxt_symbols(nxt_file)
+        self.nxt_symbols: set[str] | None = load_nxt_symbols(nxt_file)
 
-        self._prev_closes_by_date: Dict[str, Dict[str, float]] = {}
-        self._prev_60d_high_by_date: Dict[str, Dict[str, float]] = {}
-        self._daily_closes_by_date: Dict[str, Dict[str, float]] = {}
-        self._last_feat_date: Optional[date] = None
-        self._last_feat_dict: Optional[Dict[str, SymbolFeatures]] = None
-        self._session_bounds: Dict[date, Tuple[time, time]] = {}
-        self._loaded_cutoff: Optional[date] = None
+        self._prev_closes_by_date: dict[str, dict[str, float]] = {}
+        self._prev_60d_high_by_date: dict[str, dict[str, float]] = {}
+        self._daily_closes_by_date: dict[str, dict[str, float]] = {}
+        self._last_feat_date: date | None = None
+        self._last_feat_dict: dict[str, SymbolFeatures] | None = None
+        self._session_bounds: dict[date, tuple[time, time]] = {}
+        self._loaded_cutoff: date | None = None
         self._features_loaded: bool = False
-        self._all_trading_dates: Optional[list[date]] = None
-        self._krx_overlaid_dates: Set[date] = set()
+        self._all_trading_dates: list[date] | None = None
+        self._krx_overlaid_dates: set[date] = set()
 
-    def _apply_krx_regular_overlay(self, target_date: Optional[date] = None, full_range: bool = False) -> None:
+    def _apply_krx_regular_overlay(
+        self, target_date: date | None = None, full_range: bool = False
+    ) -> None:
         if not self.use_krx_regular_close:
             return
         if self._all_trading_dates is None:
@@ -74,26 +76,31 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         if full_range:
             self._krx_overlaid_dates.clear()
             dates = [
-                d for d in self._all_trading_dates
+                d
+                for d in self._all_trading_dates
                 if (self.start_date is None or d >= self.start_date)
                 and (self.end_date is None or d <= self.end_date)
             ]
             if target_date is not None and target_date not in dates:
                 dates.append(target_date)
             processed = overlay_krx_regular_prev_closes(
-                self.data_dir, self._prev_closes_by_date,
-                target_dates=dates, all_trading_dates=self._all_trading_dates,
+                self.data_dir,
+                self._prev_closes_by_date,
+                target_dates=dates,
+                all_trading_dates=self._all_trading_dates,
             )
             self._krx_overlaid_dates.update(processed)
             return
         if target_date is not None and target_date not in self._krx_overlaid_dates:
             processed = overlay_krx_regular_prev_closes(
-                self.data_dir, self._prev_closes_by_date,
-                target_dates=[target_date], all_trading_dates=self._all_trading_dates,
+                self.data_dir,
+                self._prev_closes_by_date,
+                target_dates=[target_date],
+                all_trading_dates=self._all_trading_dates,
             )
             self._krx_overlaid_dates.update(processed)
 
-    def _ensure_loaded(self, target_date: Optional[date] = None) -> None:
+    def _ensure_loaded(self, target_date: date | None = None) -> None:
         need_reload = not self._features_loaded
         if (
             not need_reload
@@ -112,7 +119,9 @@ class BacktestMarketDataAdapter(IMarketDataPort):
                 self.feature_provider._load_stock_features(live_only=False)
                 self.feature_provider._is_loaded = True
             cutoff = (self.start_date - timedelta(days=5)) if self.start_date else None
-            df_pc = read_filtered_daily(self.daily_file, ["date", "symbol", "prev_close"], cutoff, self.end_date)
+            df_pc = read_filtered_daily(
+                self.daily_file, ["date", "symbol", "prev_close"], cutoff, self.end_date
+            )
             populate_prev_closes(df_pc, self._prev_closes_by_date)
             self._apply_krx_regular_overlay(target_date=target_date, full_range=True)
             self._loaded_cutoff = cutoff
@@ -123,8 +132,11 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         cols = ["date", "symbol", "high", "low", "close", "prev_close", "turnover", "adto20"]
         df = read_filtered_daily(self.daily_file, cols, cutoff, self.end_date)
         populate_features_and_prev_closes(
-            df, self.feature_provider, self._prev_closes_by_date,
-            self._prev_60d_high_by_date, self._daily_closes_by_date,
+            df,
+            self.feature_provider,
+            self._prev_closes_by_date,
+            self._prev_60d_high_by_date,
+            self._daily_closes_by_date,
         )
         self._last_feat_date = None
         self._last_feat_dict = None
@@ -132,7 +144,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._loaded_cutoff = cutoff
         self._features_loaded = True
 
-    def _get_session_bounds(self, d: date) -> Tuple[time, time]:
+    def _get_session_bounds(self, d: date) -> tuple[time, time]:
         cached = self._session_bounds.get(d)
         if cached is not None:
             return cached
@@ -142,8 +154,8 @@ class BacktestMarketDataAdapter(IMarketDataPort):
                 bounds = (day_idx.market_open_time, day_idx.market_close_time)
                 self._session_bounds[d] = bounds
                 return bounds
-        day_dir = os.path.join(self.data_dir, d.strftime("%Y%m%d"))
-        if os.path.isdir(day_dir):
+        day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
+        if Path(day_dir).is_dir():
             if self.day_store is not None:
                 day_idx = self.day_store.get_or_load(day_dir, d)
                 bounds = (day_idx.market_open_time, day_idx.market_close_time)
@@ -168,11 +180,11 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._ensure_loaded(d)
         return float(self._daily_closes_by_date.get(d.strftime("%Y-%m-%d"), {}).get(symbol, 0.0))
 
-    async def get_prev_closes(self, d: date) -> Dict[str, float]:
+    async def get_prev_closes(self, d: date) -> dict[str, float]:
         self._ensure_loaded(d)
         return dict(self._prev_closes_by_date.get(d.strftime("%Y-%m-%d"), {}))
 
-    async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
+    async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
         self._ensure_loaded(d)
         if self._last_feat_date == d and self._last_feat_dict is not None:
             return self._last_feat_dict
@@ -182,7 +194,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         prev_60d_highs = self._prev_60d_high_by_date.get(d_str, {})
         nxt = self.nxt_symbols
 
-        out: Dict[str, SymbolFeatures] = {}
+        out: dict[str, SymbolFeatures] = {}
         for sym, f in dyn_feats.items():
             nxt_flag = (sym in nxt) if nxt is not None else None
             out[sym] = SymbolFeatures(

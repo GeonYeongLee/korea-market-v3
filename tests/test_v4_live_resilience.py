@@ -8,11 +8,13 @@ Covers:
   - Candidate gate: non-NXT low-turnover skip, P1-4 `SNAPSHOT_UNAVAILABLE` deferral, `prev_close` caching.
   - P2-13/14: monotonic forming-bar & `BarAccumulator` past-minute tick/bar protection.
 """
+
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import date, datetime
-from typing import Any, AsyncIterator, Dict, List, Tuple
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -20,7 +22,12 @@ import pytest
 from config.settings import Settings
 from core.rate_limiter import RateLimiter, compute_condition_poll_min_cycle_sec
 from tests.fakes_v4 import (
-    FakeBroker, FakeClock, FakeConditionSearch, FakeFeed, FakeMarketData, make_v4_strategy,
+    FakeBroker,
+    FakeClock,
+    FakeConditionSearch,
+    FakeFeed,
+    FakeMarketData,
+    make_v4_strategy,
 )
 from v4.adapters.kis.bar_accumulator import BarAccumulator
 from v4.adapters.kis.condition_search import KisConditionSearchAdapter
@@ -30,9 +37,20 @@ from v4.event_handlers import handle_bar_close, handle_minute_pulse
 from v4.forming_bar import _merge_seeded_bar, update_forming_bar
 from v4.interfaces import IAuditSink
 from v4.models import (
-    BarCloseEvent, ConditionCandidate, IntradaySnapshot, MarketEvent, MinuteBar, MinutePulseEvent,
-    OrderRequest, OrderSide, OrderStatus, OrderType, Position, SessionSchedule,
-    SymbolFeatures, TickEvent,
+    BarCloseEvent,
+    ConditionCandidate,
+    IntradaySnapshot,
+    MarketEvent,
+    MinuteBar,
+    MinutePulseEvent,
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    Position,
+    SessionSchedule,
+    SymbolFeatures,
+    TickEvent,
 )
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
@@ -40,7 +58,7 @@ from v4.runner import UnifiedTradingRunner
 
 class _RecordingAuditSink(IAuditSink):
     def __init__(self) -> None:
-        self.events: List[Dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
 
     def emit(self, event_type: str, dt: datetime, symbol: str = "", **data: Any) -> None:
         self.events.append({"event": event_type, "dt": dt, "symbol": symbol, **data})
@@ -52,9 +70,13 @@ class _RecordingAuditSink(IAuditSink):
 def test_tps_pacing_formula_micro_burst_and_adapter_call_count() -> None:
     # REAL (14.0 TPS, 30% reserve -> 9.8 usable TPS, 1.05x safety) & VTS (1.8 TPS -> 1.26 usable)
     assert compute_condition_poll_min_cycle_sec(14.0, calls_in_cycle=1) == pytest.approx(1.05)
-    assert compute_condition_poll_min_cycle_sec(14.0, calls_in_cycle=18) == pytest.approx((18 / (14.0 * 0.70)) * 1.05, rel=1e-6)
+    assert compute_condition_poll_min_cycle_sec(14.0, calls_in_cycle=18) == pytest.approx(
+        (18 / (14.0 * 0.70)) * 1.05, rel=1e-6
+    )
     assert compute_condition_poll_min_cycle_sec(1.8, calls_in_cycle=1) == pytest.approx(1.05)
-    assert compute_condition_poll_min_cycle_sec(1.8, calls_in_cycle=5) == pytest.approx((5 / (1.8 * 0.70)) * 1.05, rel=1e-6)
+    assert compute_condition_poll_min_cycle_sec(1.8, calls_in_cycle=5) == pytest.approx(
+        (5 / (1.8 * 0.70)) * 1.05, rel=1e-6
+    )
 
     # 50ms micro-burst pacing & monotonic acquire_count (increments only on successful acquire)
     clock = [100.0]
@@ -63,7 +85,10 @@ def test_tps_pacing_formula_micro_burst_and_adapter_call_count() -> None:
         assert limiter.acquire_count == 0
         assert limiter._try_acquire(1.0) == 0.0 and limiter.acquire_count == 1
         clock[0] = 100.01  # blocked by 50ms spacing even with tokens=2.0
-        assert limiter._try_acquire(1.0) == pytest.approx(0.04, abs=1e-6) and limiter.acquire_count == 1
+        assert (
+            limiter._try_acquire(1.0) == pytest.approx(0.04, abs=1e-6)
+            and limiter.acquire_count == 1
+        )
         clock[0] = 100.06
         limiter.acquire_sync(1.0)
         assert limiter.acquire_count == 2
@@ -75,20 +100,46 @@ def test_tps_pacing_formula_micro_burst_and_adapter_call_count() -> None:
     client = MagicMock()
     client.cfg = Settings(env="real")
     client.get_condition_search_result.return_value = [
-        {"code": "005930", "name": "삼성전자", "open": "50000", "low": "49800", "price": "51000", "trade_amt": "1500000"}
+        {
+            "code": "005930",
+            "name": "삼성전자",
+            "open": "50000",
+            "low": "49800",
+            "price": "51000",
+            "trade_amt": "1500000",
+        }
     ]
     client.get_current_price.side_effect = lambda sym, m_div: {
-        "stck_oprc": "50000", "stck_lwpr": "49800", "stck_hgpr": "51500",
-        "stck_prpr": "51000", "acml_tr_pbmn": "3000000000", "acml_vol": "60000", "stck_sdpr": "49500",
+        "stck_oprc": "50000",
+        "stck_lwpr": "49800",
+        "stck_hgpr": "51500",
+        "stck_prpr": "51000",
+        "acml_tr_pbmn": "3000000000",
+        "acml_vol": "60000",
+        "stck_sdpr": "49500",
     }
     client.get_today_minute_bars.side_effect = lambda sym, to_hour, m_div: (
-        [] if (sym == "000660" and m_div == "J") else [{"stck_cntg_hour": "090500", "cntg_vol": "10", "stck_prpr": "50000"}]
+        []
+        if (sym == "000660" and m_div == "J")
+        else [{"stck_cntg_hour": "090500", "cntg_vol": "10", "stck_prpr": "50000"}]
     )
     now_dt = datetime(2026, 11, 30, 9, 5, 0)
-    real_ad = KisConditionSearchAdapter(client=client, venue=KisVenueResolver({"005930"}), rate_limiter=RateLimiter(rate=14.0, capacity=100.0))
-    vts_ad = KisConditionSearchAdapter(client=client, venue=KisVenueResolver({"005930"}), rate_limiter=RateLimiter(rate=1.8, capacity=100.0))
-    assert real_ad.compute_min_cycle_sec(18) == pytest.approx(compute_condition_poll_min_cycle_sec(14.0, 18))
-    assert vts_ad.compute_min_cycle_sec(5) == pytest.approx(compute_condition_poll_min_cycle_sec(1.8, 5))
+    real_ad = KisConditionSearchAdapter(
+        client=client,
+        venue=KisVenueResolver({"005930"}),
+        rate_limiter=RateLimiter(rate=14.0, capacity=100.0),
+    )
+    vts_ad = KisConditionSearchAdapter(
+        client=client,
+        venue=KisVenueResolver({"005930"}),
+        rate_limiter=RateLimiter(rate=1.8, capacity=100.0),
+    )
+    assert real_ad.compute_min_cycle_sec(18) == pytest.approx(
+        compute_condition_poll_min_cycle_sec(14.0, 18)
+    )
+    assert vts_ad.compute_min_cycle_sec(5) == pytest.approx(
+        compute_condition_poll_min_cycle_sec(1.8, 5)
+    )
 
     async def _run_counts() -> None:
         await real_ad.poll_candidates(now_dt, seq="1")
@@ -105,7 +156,9 @@ def test_tps_pacing_formula_micro_burst_and_adapter_call_count() -> None:
     asyncio.run(_run_counts())
 
 
-def _run_poll_cycles(cycles: List[Tuple[float, int]], limiter_rate: float, poll_interval_sec: float = 1.05) -> List[float]:
+def _run_poll_cycles(
+    cycles: list[tuple[float, int]], limiter_rate: float, poll_interval_sec: float = 1.05
+) -> list[float]:
     now_dt = datetime(2026, 11, 30, 9, 5, 0)
     mono, recorded_sleeps, idx = [100.0], [], [0]
 
@@ -117,14 +170,16 @@ def _run_poll_cycles(cycles: List[Tuple[float, int]], limiter_rate: float, poll_
         def compute_min_cycle_sec(self, calls_in_cycle: int = 1) -> float:
             return compute_condition_poll_min_cycle_sec(limiter_rate, calls_in_cycle=calls_in_cycle)
 
-        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+        async def poll_candidates(
+            self, as_of: datetime, seq: str = "0"
+        ) -> list[ConditionCandidate]:
             elapsed, calls = cycles[idx[0]]
             idx[0] += 1
             self.rest_call_count += calls
             mono[0] += elapsed
             return []
 
-    runner_box: List[UnifiedTradingRunner] = []
+    runner_box: list[UnifiedTradingRunner] = []
 
     class _RecordingClock(FakeClock):
         async def sleep(self, seconds: float) -> None:
@@ -133,9 +188,15 @@ def _run_poll_cycles(cycles: List[Tuple[float, int]], limiter_rate: float, poll_
                 runner_box[0]._running = False
 
     runner = UnifiedTradingRunner(
-        make_v4_strategy(mode="pessimistic", max_pos=2), _RecordingClock(now_dt), FakeMarketData(),
-        _PacedCondSearch(), FakeFeed([]), FakeBroker(), DailyRiskGuard(),
-        is_live_tick_driven=True, condition_poll_interval_sec=poll_interval_sec,
+        make_v4_strategy(mode="pessimistic", max_pos=2),
+        _RecordingClock(now_dt),
+        FakeMarketData(),
+        _PacedCondSearch(),
+        FakeFeed([]),
+        FakeBroker(),
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+        condition_poll_interval_sec=poll_interval_sec,
     )
     runner_box.append(runner)
 
@@ -150,21 +211,29 @@ def _run_poll_cycles(cycles: List[Tuple[float, int]], limiter_rate: float, poll_
 
 
 def test_runner_condition_poll_loop_dynamic_tps_pacing() -> None:
-    real_sleeps = _run_poll_cycles(cycles=[(0.25, 1), (1.60, 1), (0.50, 18)], limiter_rate=14.0, poll_interval_sec=1.05)
-    assert real_sleeps == pytest.approx([0.80, 0.05, compute_condition_poll_min_cycle_sec(14.0, 18) - 0.50], abs=1e-6)
+    real_sleeps = _run_poll_cycles(
+        cycles=[(0.25, 1), (1.60, 1), (0.50, 18)], limiter_rate=14.0, poll_interval_sec=1.05
+    )
+    assert real_sleeps == pytest.approx(
+        [0.80, 0.05, compute_condition_poll_min_cycle_sec(14.0, 18) - 0.50], abs=1e-6
+    )
 
     vts_sleeps = _run_poll_cycles(cycles=[(0.40, 5)], limiter_rate=1.8, poll_interval_sec=1.05)
-    assert vts_sleeps == pytest.approx([compute_condition_poll_min_cycle_sec(1.8, 5) - 0.40], abs=1e-6)
+    assert vts_sleeps == pytest.approx(
+        [compute_condition_poll_min_cycle_sec(1.8, 5) - 0.40], abs=1e-6
+    )
 
 
 def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival() -> None:
     t0, t1 = datetime(2026, 11, 30, 9, 2, 0), datetime(2026, 11, 30, 9, 2, 1)
-    timeline: List[str] = []
+    timeline: list[str] = []
     active_polls, max_concurrent, poll_count = 0, 0, 0
     poll_started, release_first_poll = asyncio.Event(), asyncio.Event()
 
     class _SeqCondSearch(FakeConditionSearch):
-        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+        async def poll_candidates(
+            self, as_of: datetime, seq: str = "0"
+        ) -> list[ConditionCandidate]:
             nonlocal active_polls, max_concurrent, poll_count
             poll_count += 1
             active_polls += 1
@@ -194,11 +263,17 @@ def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival
             yield TickEvent("005930", t1, 9000.0, volume=100, turnover=900_000.0)
             release_first_poll.set()
             await asyncio.sleep(0.08)
-            yield TickEvent("BOOM", datetime(2026, 11, 30, 9, 2, 2), 10000.0, volume=10, turnover=100_000.0)
-            yield TickEvent("005930", datetime(2026, 11, 30, 9, 2, 3), 9000.0, volume=10, turnover=90_000.0)
+            yield TickEvent(
+                "BOOM", datetime(2026, 11, 30, 9, 2, 2), 10000.0, volume=10, turnover=100_000.0
+            )
+            yield TickEvent(
+                "005930", datetime(2026, 11, 30, 9, 2, 3), 9000.0, volume=10, turnover=90_000.0
+            )
 
     broker = FakeBroker()
-    broker.positions["005930"] = Position("005930", 10, 10000.0, 10000.0, entry_dt=datetime(2026, 11, 30, 9, 1, 0))
+    broker.positions["005930"] = Position(
+        "005930", 10, 10000.0, 10000.0, entry_dt=datetime(2026, 11, 30, 9, 1, 0)
+    )
     orig_on_tick = broker.on_tick
 
     def _on_tick_with_boom(tick: TickEvent) -> None:
@@ -220,14 +295,28 @@ def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival
     broker.on_submit_hook = _on_submit
 
     runner = UnifiedTradingRunner(
-        strat, _RealSleepClock(t0), FakeMarketData(), _SeqCondSearch(), _LiveTestFeed([]),
-        broker, DailyRiskGuard(), is_live_tick_driven=True, condition_poll_interval_sec=0.02,
+        strat,
+        _RealSleepClock(t0),
+        FakeMarketData(),
+        _SeqCondSearch(),
+        _LiveTestFeed([]),
+        broker,
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+        condition_poll_interval_sec=0.02,
     )
     trades = asyncio.run(runner.run())
 
     assert max_concurrent == 1 and sell_before_poll1_end is True
     assert len(trades) == 1 and trades[0].symbol == "005930"
-    assert timeline[:6] == ["poll_start_1", "poll_end_1", "sleep", "poll_start_2", "poll_end_2", "sleep"]
+    assert timeline[:6] == [
+        "poll_start_1",
+        "poll_end_1",
+        "sleep",
+        "poll_start_2",
+        "poll_end_2",
+        "sleep",
+    ]
 
 
 def test_condition_poll_loop_resumes_after_pending_buy_cancelled() -> None:
@@ -247,10 +336,19 @@ def test_condition_poll_loop_resumes_after_pending_buy_cancelled() -> None:
             await asyncio.sleep(min(seconds, 0.01))
 
     cand_222 = ConditionCandidate(
-        "222222", "NEXT_CAND", day_open=10200.0, krx_day_low=10150.0, krx_cum_turnover=5e9,
-        current_price=10500.0, prev_close=10000.0, is_nxt_eligible=False, curr_bar_surge_ok=True, seq="0", as_of=t0,
+        "222222",
+        "NEXT_CAND",
+        day_open=10200.0,
+        krx_day_low=10150.0,
+        krx_cum_turnover=5e9,
+        current_price=10500.0,
+        prev_close=10000.0,
+        is_nxt_eligible=False,
+        curr_bar_surge_ok=True,
+        seq="0",
+        as_of=t0,
     )
-    runner_ref: List[UnifiedTradingRunner] = []
+    runner_ref: list[UnifiedTradingRunner] = []
 
     class _ScenarioFeed(FakeFeed):
         async def stream_events(self, start_date=None, end_date=None) -> AsyncIterator[MarketEvent]:
@@ -258,7 +356,11 @@ def test_condition_poll_loop_resumes_after_pending_buy_cancelled() -> None:
             strat._daily_trade_count = 1
             strat._active_positions.add("111111")
             strat._pending_buy_symbols.add("111111")
-            await broker.submit_order(OrderRequest("111111", OrderSide.BUY, OrderType.LIMIT, 10, price=10000.0, created_at=t0))
+            await broker.submit_order(
+                OrderRequest(
+                    "111111", OrderSide.BUY, OrderType.LIMIT, 10, price=10000.0, created_at=t0
+                )
+            )
             await runner_ref[0].executor.drain_order_events()
             assert strat.is_daily_trading_completed and "111111" in strat._pending_buy_symbols
             await asyncio.sleep(0.04)
@@ -269,13 +371,24 @@ def test_condition_poll_loop_resumes_after_pending_buy_cancelled() -> None:
 
     feed = _ScenarioFeed([])
     runner = UnifiedTradingRunner(
-        strat, _RealSleepClock(t0), md, cond, feed, broker, DailyRiskGuard(),
-        is_live_tick_driven=True, condition_poll_interval_sec=0.01,
+        strat,
+        _RealSleepClock(t0),
+        md,
+        cond,
+        feed,
+        broker,
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+        condition_poll_interval_sec=0.01,
     )
     runner_ref.append(runner)
     asyncio.run(runner.run(start_date=t0.date(), end_date=t0.date()))
     assert "111111" not in strat._pending_buy_symbols
-    assert "222222" in strat._active_candidates and "222222" in feed.unsubscribed and len(cond.poll_calls) >= 1
+    assert (
+        "222222" in strat._active_candidates
+        and "222222" in feed.unsubscribed
+        and len(cond.poll_calls) >= 1
+    )
 
 
 def test_candidate_gate_snapshot_skip_defer_and_prev_close_caching() -> None:
@@ -284,32 +397,113 @@ def test_candidate_gate_snapshot_skip_defer_and_prev_close_caching() -> None:
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     syms = ("111111", "222222", "333333", "444444", "555555")
     features = {s: SymbolFeatures(s, 0.05, 5e9, is_nxt_eligible=False) for s in syms}
-    prev_closes: Dict[str, float] = {"111111": 10000.0, "444444": 10000.0, "555555": 10000.0}
-    strat.on_day_open(as_of.date(), session=SessionSchedule(as_of.date()), features=features, prev_closes=dict(prev_closes), cash=10_000_000.0)
+    prev_closes: dict[str, float] = {"111111": 10000.0, "444444": 10000.0, "555555": 10000.0}
+    strat.on_day_open(
+        as_of.date(),
+        session=SessionSchedule(as_of.date()),
+        features=features,
+        prev_closes=dict(prev_closes),
+        cash=10_000_000.0,
+    )
     cond, feed, audit = FakeConditionSearch(), FakeFeed([]), _RecordingAuditSink()
 
     cond.polls[as_of] = [
-        ConditionCandidate("111111", "LOW_TO", day_open=10200.0, krx_day_low=10150.0, krx_cum_turnover=1e8, current_price=10500.0, is_nxt_eligible=False, seq="1", as_of=as_of),
-        ConditionCandidate("222222", "NO_PC", day_open=10200.0, krx_day_low=10150.0, krx_cum_turnover=5e9, current_price=10500.0, is_nxt_eligible=False, seq="0", as_of=as_of),
-        ConditionCandidate("333333", "CACHE_PC", day_open=10200.0, krx_day_low=10150.0, krx_cum_turnover=1e8, current_price=10500.0, is_nxt_eligible=False, seq="1", as_of=as_of),
-        ConditionCandidate("444444", "NO_OPEN", day_open=0.0, krx_day_low=10100.0, krx_cum_turnover=5e9, current_price=10500.0, is_nxt_eligible=False, seq="0", as_of=as_of),
-        ConditionCandidate("555555", "NO_LOW", day_open=10200.0, krx_day_low=0.0, krx_cum_turnover=5e9, current_price=10500.0, is_nxt_eligible=False, seq="0", as_of=as_of),
+        ConditionCandidate(
+            "111111",
+            "LOW_TO",
+            day_open=10200.0,
+            krx_day_low=10150.0,
+            krx_cum_turnover=1e8,
+            current_price=10500.0,
+            is_nxt_eligible=False,
+            seq="1",
+            as_of=as_of,
+        ),
+        ConditionCandidate(
+            "222222",
+            "NO_PC",
+            day_open=10200.0,
+            krx_day_low=10150.0,
+            krx_cum_turnover=5e9,
+            current_price=10500.0,
+            is_nxt_eligible=False,
+            seq="0",
+            as_of=as_of,
+        ),
+        ConditionCandidate(
+            "333333",
+            "CACHE_PC",
+            day_open=10200.0,
+            krx_day_low=10150.0,
+            krx_cum_turnover=1e8,
+            current_price=10500.0,
+            is_nxt_eligible=False,
+            seq="1",
+            as_of=as_of,
+        ),
+        ConditionCandidate(
+            "444444",
+            "NO_OPEN",
+            day_open=0.0,
+            krx_day_low=10100.0,
+            krx_cum_turnover=5e9,
+            current_price=10500.0,
+            is_nxt_eligible=False,
+            seq="0",
+            as_of=as_of,
+        ),
+        ConditionCandidate(
+            "555555",
+            "NO_LOW",
+            day_open=10200.0,
+            krx_day_low=0.0,
+            krx_cum_turnover=5e9,
+            current_price=10500.0,
+            is_nxt_eligible=False,
+            seq="0",
+            as_of=as_of,
+        ),
     ]
-    cond.snapshots["333333"] = IntradaySnapshot("333333", as_of, 10200.0, 10150.0, 10600.0, 10500.0, 1e8, 10000, is_nxt_eligible=False, prev_close=10000.0)
+    cond.snapshots["333333"] = IntradaySnapshot(
+        "333333",
+        as_of,
+        10200.0,
+        10150.0,
+        10600.0,
+        10500.0,
+        1e8,
+        10000,
+        is_nxt_eligible=False,
+        prev_close=10000.0,
+    )
 
-    asyncio.run(process_condition_candidates(strat, cond, feed, features, prev_closes, as_of, "1", audit_sink=audit))
+    asyncio.run(
+        process_condition_candidates(
+            strat, cond, feed, features, prev_closes, as_of, "1", audit_sink=audit
+        )
+    )
 
     assert "111111" not in cond.snapshot_calls and "111111" not in cond.recent_bar_calls
-    reasons = {e["symbol"]: (e["passed"], e["reason"]) for e in audit.events if e["event"] == "CANDIDATE_GATE"}
+    reasons = {
+        e["symbol"]: (e["passed"], e["reason"])
+        for e in audit.events
+        if e["event"] == "CANDIDATE_GATE"
+    }
     for deferred_sym in ("222222", "444444", "555555"):
         assert reasons[deferred_sym] == (False, "SNAPSHOT_UNAVAILABLE")
         assert strat.scanner.is_disqualified(deferred_sym) is False
     assert strat._active_candidates == set() and feed.subscriptions == {}
 
-    assert prev_closes["333333"] == pytest.approx(10000.0) and strat.scanner.get_prev_close("333333") == pytest.approx(10000.0)
+    assert prev_closes["333333"] == pytest.approx(10000.0) and strat.scanner.get_prev_close(
+        "333333"
+    ) == pytest.approx(10000.0)
     cond.snapshot_calls.clear()
     cond.polls[as_of] = [cond.polls[as_of][2]]
-    asyncio.run(process_condition_candidates(strat, cond, feed, features, prev_closes, as_of, "1", audit_sink=audit))
+    asyncio.run(
+        process_condition_candidates(
+            strat, cond, feed, features, prev_closes, as_of, "1", audit_sink=audit
+        )
+    )
     assert "333333" not in cond.snapshot_calls
 
 
@@ -318,21 +512,50 @@ def test_candidate_gate_rejects_0901_seq0_live_candidate_with_0900_only_bars() -
     as_of = datetime(2026, 11, 30, 9, 1, 5)
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     features = {"005930": SymbolFeatures("005930", 0.06, 5e9, is_nxt_eligible=True)}
-    prev_closes: Dict[str, float] = {"005930": 10000.0}
-    strat.on_day_open(as_of.date(), session=SessionSchedule(as_of.date()), features=features, prev_closes=dict(prev_closes), cash=10_000_000.0)
+    prev_closes: dict[str, float] = {"005930": 10000.0}
+    strat.on_day_open(
+        as_of.date(),
+        session=SessionSchedule(as_of.date()),
+        features=features,
+        prev_closes=dict(prev_closes),
+        cash=10_000_000.0,
+    )
     cond, feed, audit = FakeConditionSearch(), FakeFeed([]), _RecordingAuditSink()
 
     cond.polls[as_of] = [
         ConditionCandidate(
-            "005930", "LEAK_GUARD", day_open=10200.0, krx_day_low=10150.0, krx_cum_turnover=5e9,
-            current_price=10600.0, prev_close=10000.0, curr_bar_surge_ok=None, is_nxt_eligible=True, seq="0", as_of=as_of,
+            "005930",
+            "LEAK_GUARD",
+            day_open=10200.0,
+            krx_day_low=10150.0,
+            krx_cum_turnover=5e9,
+            current_price=10600.0,
+            prev_close=10000.0,
+            curr_bar_surge_ok=None,
+            is_nxt_eligible=True,
+            seq="0",
+            as_of=as_of,
         )
     ]
     cond.recent_bars["005930"] = [
-        MinuteBar("005930", datetime(2026, 11, 30, 9, 0, 0), 10200.0, 10700.0, 10150.0, 10600.0, 50000, turnover=5e9, cum_turnover=5e9)
+        MinuteBar(
+            "005930",
+            datetime(2026, 11, 30, 9, 0, 0),
+            10200.0,
+            10700.0,
+            10150.0,
+            10600.0,
+            50000,
+            turnover=5e9,
+            cum_turnover=5e9,
+        )
     ]
 
-    asyncio.run(process_condition_candidates(strat, cond, feed, features, prev_closes, as_of, "0", audit_sink=audit))
+    asyncio.run(
+        process_condition_candidates(
+            strat, cond, feed, features, prev_closes, as_of, "0", audit_sink=audit
+        )
+    )
 
     assert "005930" in cond.recent_bar_calls
     gates = [e for e in audit.events if e["event"] == "CANDIDATE_GATE" and e["symbol"] == "005930"]
@@ -343,17 +566,37 @@ def test_candidate_gate_rejects_0901_seq0_live_candidate_with_0900_only_bars() -
 def test_monotonic_forming_bar_and_bar_accumulator_ignore_past_minutes() -> None:
     """P2-13/14: out-of-order past-minute ticks and seeded bars are ignored."""
     t_cur, t_old = datetime(2026, 11, 30, 9, 5, 10), datetime(2026, 11, 30, 9, 4, 55)
-    forming: Dict[str, MinuteBar] = {}
-    b1 = update_forming_bar(forming, TickEvent("005930", t_cur, 10200.0, volume=10, turnover=102_000.0))
-    b2 = update_forming_bar(forming, TickEvent("005930", t_old, 9900.0, volume=50, turnover=495_000.0))
-    assert b2 is b1 and forming["005930"].dt == datetime(2026, 11, 30, 9, 5, 0) and forming["005930"].volume == 10
-    assert _merge_seeded_bar(b1, MinuteBar("005930", datetime(2026, 11, 30, 9, 4, 0), 9800.0, 9900.0, 9750.0, 9850.0, 100)) is b1
+    forming: dict[str, MinuteBar] = {}
+    b1 = update_forming_bar(
+        forming, TickEvent("005930", t_cur, 10200.0, volume=10, turnover=102_000.0)
+    )
+    b2 = update_forming_bar(
+        forming, TickEvent("005930", t_old, 9900.0, volume=50, turnover=495_000.0)
+    )
+    assert (
+        b2 is b1
+        and forming["005930"].dt == datetime(2026, 11, 30, 9, 5, 0)
+        and forming["005930"].volume == 10
+    )
+    assert (
+        _merge_seeded_bar(
+            b1,
+            MinuteBar(
+                "005930", datetime(2026, 11, 30, 9, 4, 0), 9800.0, 9900.0, 9750.0, 9850.0, 100
+            ),
+        )
+        is b1
+    )
 
     acc = BarAccumulator()
     assert acc.on_tick(TickEvent("005930", t_cur, 10200.0, volume=10, turnover=102_000.0)) is None
     assert acc.on_tick(TickEvent("005930", t_old, 9900.0, volume=50, turnover=495_000.0)) is None
     flushed = acc.flush_expired(datetime(2026, 11, 30, 9, 6, 1))
-    assert len(flushed) == 1 and flushed[0].bar.dt == datetime(2026, 11, 30, 9, 5, 0) and flushed[0].bar.volume == 10
+    assert (
+        len(flushed) == 1
+        and flushed[0].bar.dt == datetime(2026, 11, 30, 9, 5, 0)
+        and flushed[0].bar.volume == 10
+    )
 
 
 def test_bar0_elevate_to_phase2_preserves_forming_bar_true_open() -> None:
@@ -362,24 +605,52 @@ def test_bar0_elevate_to_phase2_preserves_forming_bar_true_open() -> None:
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     broker = FakeBroker()
     runner = UnifiedTradingRunner(
-        strat, FakeClock(m0), FakeMarketData(), FakeConditionSearch(), FakeFeed([]),
-        broker, DailyRiskGuard(), is_live_tick_driven=True,
+        strat,
+        FakeClock(m0),
+        FakeMarketData(),
+        FakeConditionSearch(),
+        FakeFeed([]),
+        broker,
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
     )
 
     async def _run() -> None:
         await runner._ensure_day_open(m0.date())
-        pos = Position("005930", 10, avg_price=10400.0, current_price=10450.0, entry_dt=datetime(2026, 11, 30, 9, 1, 20))
+        pos = Position(
+            "005930",
+            10,
+            avg_price=10400.0,
+            current_price=10450.0,
+            entry_dt=datetime(2026, 11, 30, 9, 1, 20),
+        )
         strat.exit_policy.on_position_opened(pos)
         broker.positions["005930"] = pos
         strat._forming_bars["005930"] = MinuteBar(
-            "005930", m0, open=10000.0, high=10450.0, low=9980.0, close=10450.0,
-            volume=5000, turnover=51_000_000.0, cum_turnover=2_000_000_000.0,
+            "005930",
+            m0,
+            open=10000.0,
+            high=10450.0,
+            low=9980.0,
+            close=10450.0,
+            volume=5000,
+            turnover=51_000_000.0,
+            cum_turnover=2_000_000_000.0,
         )
         ws_bar = MinuteBar(
-            "005930", m0, open=10450.0, high=10460.0, low=10440.0, close=10460.0,
-            volume=400, turnover=4_180_000.0, cum_turnover=2_004_180_000.0,
+            "005930",
+            m0,
+            open=10450.0,
+            high=10460.0,
+            low=10440.0,
+            close=10460.0,
+            volume=400,
+            turnover=4_180_000.0,
+            cum_turnover=2_004_180_000.0,
         )
-        await handle_bar_close(runner, BarCloseEvent(symbol="005930", dt=datetime(2026, 11, 30, 9, 2, 1), bar=ws_bar))
+        await handle_bar_close(
+            runner, BarCloseEvent(symbol="005930", dt=datetime(2026, 11, 30, 9, 2, 1), bar=ws_bar)
+        )
 
         assert pos.phase == 2
         assert pos.metadata["ref_bar"]["open"] == pytest.approx(10000.0)
@@ -397,8 +668,15 @@ def test_minute_pulse_preserves_candidates_while_buy_pending() -> None:
     strat = make_v4_strategy(mode="pessimistic", max_pos=1)
     feed = FakeFeed([])
     runner = UnifiedTradingRunner(
-        strat, FakeClock(t0), FakeMarketData(), FakeConditionSearch(), feed,
-        FakeBroker(), DailyRiskGuard(), is_live_tick_driven=True, condition_poll_interval_sec=1.0,
+        strat,
+        FakeClock(t0),
+        FakeMarketData(),
+        FakeConditionSearch(),
+        feed,
+        FakeBroker(),
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+        condition_poll_interval_sec=1.0,
     )
 
     async def _run() -> None:

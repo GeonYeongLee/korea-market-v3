@@ -2,10 +2,11 @@
 Anchor Close Entry (15:20~15:29 KRX Closing Call Auction) for Korea Market v4.
 Pure synchronous, zero I/O, KRX tick compliant, and zero 15:30 lookahead.
 """
+
 from __future__ import annotations
 
 from datetime import date, datetime, time
-from typing import Any, Dict, Optional, Set
+from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import IEntryComponent
@@ -39,15 +40,15 @@ class AnchorCloseEntryV4(IEntryComponent):
         self.base_end_time = end_time
         self.start_time = start_time
         self.end_time = end_time
-        self._entered_symbols_today: Set[str] = set()
-        self._day_open_prices: Dict[str, float] = {}
-        self._features: Dict[str, SymbolFeatures] = {}
+        self._entered_symbols_today: set[str] = set()
+        self._day_open_prices: dict[str, float] = {}
+        self._features: dict[str, SymbolFeatures] = {}
         self._auction_disabled_today: bool = False
 
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -71,7 +72,10 @@ class AnchorCloseEntryV4(IEntryComponent):
     ) -> float:
         """Concentrates up to `single_slot_allocation_pct` when only 1 candidate qualifies."""
         if selected_count == 1 and self.single_slot_allocation_pct > 0.0:
-            return min(effective_capital, max(default_slot_notional, effective_capital * self.single_slot_allocation_pct))
+            return min(
+                effective_capital,
+                max(default_slot_notional, effective_capital * self.single_slot_allocation_pct),
+            )
         return default_slot_notional
 
     def rollback_entered_symbol(self, symbol: str) -> None:
@@ -82,10 +86,14 @@ class AnchorCloseEntryV4(IEntryComponent):
         cand: ScreenerCandidate,
         dt: datetime,
         *,
-        slot_notional: Optional[float] = None,
-    ) -> Optional[EntrySignal]:
+        slot_notional: float | None = None,
+    ) -> EntrySignal | None:
         """Builds a KRX closing-auction LIMIT BUY signal strictly from <= 15:19 reference price."""
-        eff_notional = float(slot_notional) if (slot_notional is not None and slot_notional > 0.0) else self.target_notional
+        eff_notional = (
+            float(slot_notional)
+            if (slot_notional is not None and slot_notional > 0.0)
+            else self.target_notional
+        )
         if self._auction_disabled_today or eff_notional <= 0.0:
             return None
         if cand.symbol in self._entered_symbols_today:
@@ -110,9 +118,11 @@ class AnchorCloseEntryV4(IEntryComponent):
         is_nxt = (
             bool(cand.is_nxt_eligible)
             if cand.is_nxt_eligible is not None
-            else (bool(feat.is_nxt_eligible) if feat and feat.is_nxt_eligible is not None else False)
+            else (
+                bool(feat.is_nxt_eligible) if feat and feat.is_nxt_eligible is not None else False
+            )
         )
-        meta: Dict[str, Any] = {
+        meta: dict[str, Any] = {
             "trigger_price": trigger_price,
             "collar_cap_price": collar_cap_price,
             "is_nxt_eligible": is_nxt,
@@ -147,10 +157,10 @@ class AnchorCloseEntryV4(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         """Bar/Tick fallback entrypoint for screener-less direct unit evaluation."""
         if bar is None and tick is None:
             return None

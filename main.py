@@ -2,25 +2,27 @@
 Korea Market v4: Unified Modular Systematic Trading Platform.
 CLI Entry point for pure 1-minute bar backtesting, contract verification audit, live trading, and data packing.
 """
+
 from __future__ import annotations
 
-import os
 import sys
+from pathlib import Path
 
 # Ensure UTF-8 output on Windows console
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
+    except (OSError, ValueError, AttributeError):
         pass
 
 import argparse
+
 from rich.console import Console
 from rich.panel import Panel
 
-from core.logging import setup_logger
 from audit.universal_auditor import UniversalStrategyAuditor
+from core.logging import setup_logger
 
 console = Console()
 logger = setup_logger()
@@ -43,14 +45,16 @@ def cmd_audit(args: argparse.Namespace) -> None:
 
     all_passed = True
     for strategy in strategies:
-        console.print(Panel(
-            f"[bold cyan]Universal Strategy Contract Suite (v4)[/bold cyan]\n"
-            f"• Profile         : [bold white]{profile_name}[/bold white] -> [yellow]{strategy.name}[/yellow]\n"
-            f"• Ambiguity Mode  : [yellow]{args.ambiguity_mode}[/yellow]\n"
-            f"• North Star Goal : [bold green]0% Simulation-to-Live Discrepancy[/bold green]",
-            title="[bold magenta]🛡️ Initializing Strategy Contract Audit[/bold magenta]",
-            expand=False,
-        ))
+        console.print(
+            Panel(
+                f"[bold cyan]Universal Strategy Contract Suite (v4)[/bold cyan]\n"
+                f"• Profile         : [bold white]{profile_name}[/bold white] -> [yellow]{strategy.name}[/yellow]\n"
+                f"• Ambiguity Mode  : [yellow]{args.ambiguity_mode}[/yellow]\n"
+                f"• North Star Goal : [bold green]0% Simulation-to-Live Discrepancy[/bold green]",
+                title="[bold magenta]🛡️ Initializing Strategy Contract Audit[/bold magenta]",
+                expand=False,
+            )
+        )
         report = auditor.audit(strategy)
         console.print("")
         console.print(report.render_table())
@@ -58,27 +62,31 @@ def cmd_audit(args: argparse.Namespace) -> None:
         if not report.passed:
             all_passed = False
             failed_count = report.total_checks - report.passed_checks
-            console.print(Panel(
-                f"[bold red]❌ AUDIT FAILED ({failed_count} Violations)[/bold red]\n치명적 불변 계약 위반 발견.",
-                title="[bold red]🚨 Audit Rejected[/bold red]",
-                expand=False,
-            ))
+            console.print(
+                Panel(
+                    f"[bold red]❌ AUDIT FAILED ({failed_count} Violations)[/bold red]\n치명적 불변 계약 위반 발견.",
+                    title="[bold red]🚨 Audit Rejected[/bold red]",
+                    expand=False,
+                )
+            )
         else:
-            console.print(Panel(
-                f"[bold green]✅ ALL CONTRACTS PASSED ({report.passed_checks}/{report.total_checks})[/bold green]\n"
-                f"Lookahead 0%, KRX 호가 규격 등 실전 배포 계약을 100% 충족하였습니다.",
-                title="[bold green]🏆 Audit Approved[/bold green]",
-                expand=False,
-            ))
+            console.print(
+                Panel(
+                    f"[bold green]✅ ALL CONTRACTS PASSED ({report.passed_checks}/{report.total_checks})[/bold green]\n"
+                    f"Lookahead 0%, KRX 호가 규격 등 실전 배포 계약을 100% 충족하였습니다.",
+                    title="[bold green]🏆 Audit Approved[/bold green]",
+                    expand=False,
+                )
+            )
 
     sys.exit(0 if all_passed else 1)
 
 
 def cmd_review_failures() -> None:
     """Prints the Failure & Lessons checklist for quick review."""
-    path = os.path.join(os.path.dirname(__file__), "docs", "00_FAILURES_AND_LESSONS.md")
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
+    path = Path(__file__).parent / "docs" / "00_FAILURES_AND_LESSONS.md"
+    if path.exists():
+        with path.open(encoding="utf-8") as f:
             console.print(f.read())
     else:
         console.print("[red]docs/00_FAILURES_AND_LESSONS.md not found![/red]")
@@ -87,14 +95,16 @@ def cmd_review_failures() -> None:
 def cmd_live(args: argparse.Namespace) -> None:
     """Runs unified v4 live real cash trading on KIS REAL (requires --yes)."""
     if not args.yes:
-        console.print(Panel(
-            "[bold red]🚨 Safety Guard: Live real cash trading requires the '--yes' confirmation flag.[/bold red]\n"
-            "Execution aborted to prevent accidental real-money orders.\n\n"
-            "To confirm live real trading, run:\n"
-            "  [bold yellow]python main.py live --yes[/bold yellow]",
-            title="[bold red]Live Trading Refused[/bold red]",
-            border_style="red",
-        ))
+        console.print(
+            Panel(
+                "[bold red]🚨 Safety Guard: Live real cash trading requires the '--yes' confirmation flag.[/bold red]\n"
+                "Execution aborted to prevent accidental real-money orders.\n\n"
+                "To confirm live real trading, run:\n"
+                "  [bold yellow]python main.py live --yes[/bold yellow]",
+                title="[bold red]Live Trading Refused[/bold red]",
+                border_style="red",
+            )
+        )
         sys.exit(1)
 
     from v4.live_cli import cmd_v4_live
@@ -105,6 +115,7 @@ def cmd_live(args: argparse.Namespace) -> None:
 def cmd_check_live(args: argparse.Namespace) -> None:
     """Runs pre-flight readiness checks."""
     from check_live_readiness import run_preflight_checks
+
     all_passed = run_preflight_checks(env_override=args.env, skip_ws=args.skip_ws)
     sys.exit(0 if all_passed else 1)
 
@@ -114,33 +125,105 @@ def main() -> None:
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
 
     # backtest
-    bt_parser = subparsers.add_parser("backtest", help="Run unified v4 deterministic pure 1-minute bar backtest")
-    bt_parser.add_argument("--strategy", choices=["all_weather", "anchor_overnight", "combined"], default=None, help="Strategy profile")
+    bt_parser = subparsers.add_parser(
+        "backtest", help="Run unified v4 deterministic pure 1-minute bar backtest"
+    )
+    bt_parser.add_argument(
+        "--strategy",
+        choices=["all_weather", "anchor_overnight", "combined"],
+        default=None,
+        help="Strategy profile",
+    )
     bt_parser.add_argument("--scanner", default="all_weather", help="Scanner module name")
     bt_parser.add_argument("--entry", default="all_weather", help="Entry module name")
     bt_parser.add_argument("--exit", default="all_weather", help="Exit module name")
-    bt_parser.add_argument("--start", default="2026-01-02", help="Start date (YYYY-MM-DD or YYYYMMDD, default: 2026-01-02)")
-    bt_parser.add_argument("--end", default="2026-11-02", help="End date (YYYY-MM-DD or YYYYMMDD, default: 2026-11-02)")
-    bt_parser.add_argument("--capital", type=float, default=10_000_000.0, help="Initial capital in KRW (default: 10,000,000)")
-    bt_parser.add_argument("--mode", choices=["pessimistic", "optimistic", "dual"], default="pessimistic", help="Ambiguity mode (default: pessimistic)")
-    bt_parser.add_argument("--slots", type=int, default=None, help="Fixed daily slots (overrides dynamic slots)")
-    bt_parser.add_argument("--data-dir", default=None, help="Custom path to daily 1-min parquet data directory")
-    bt_parser.add_argument("--min-gap", type=float, default=0.00, help="Min morning gap (default: 0.00 = 0.0%%)")
-    bt_parser.add_argument("--max-gap", type=float, default=None, help="Max morning gap override (default: strategy default)")
-    bt_parser.add_argument("--max-mae", type=float, default=None, help="Max pre-breakout drop override (default: strategy default)")
-    bt_parser.add_argument("--export-csv", default=None, help="Custom output path for trade details CSV")
-    bt_parser.add_argument("--dynamic", dest="dynamic", action="store_true", default=True, help="Adaptive variables (default: True)")
-    bt_parser.add_argument("--fixed", dest="dynamic", action="store_false", help="Fixed fallback constants")
+    bt_parser.add_argument(
+        "--start",
+        default="2026-01-02",
+        help="Start date (YYYY-MM-DD or YYYYMMDD, default: 2026-01-02)",
+    )
+    bt_parser.add_argument(
+        "--end", default="2026-11-02", help="End date (YYYY-MM-DD or YYYYMMDD, default: 2026-11-02)"
+    )
+    bt_parser.add_argument(
+        "--capital",
+        type=float,
+        default=10_000_000.0,
+        help="Initial capital in KRW (default: 10,000,000)",
+    )
+    bt_parser.add_argument(
+        "--mode",
+        choices=["pessimistic", "optimistic", "dual"],
+        default="pessimistic",
+        help="Ambiguity mode (default: pessimistic)",
+    )
+    bt_parser.add_argument(
+        "--slots", type=int, default=None, help="Fixed daily slots (overrides dynamic slots)"
+    )
+    bt_parser.add_argument(
+        "--data-dir", default=None, help="Custom path to daily 1-min parquet data directory"
+    )
+    bt_parser.add_argument(
+        "--min-gap", type=float, default=0.00, help="Min morning gap (default: 0.00 = 0.0%%)"
+    )
+    bt_parser.add_argument(
+        "--max-gap",
+        type=float,
+        default=None,
+        help="Max morning gap override (default: strategy default)",
+    )
+    bt_parser.add_argument(
+        "--max-mae",
+        type=float,
+        default=None,
+        help="Max pre-breakout drop override (default: strategy default)",
+    )
+    bt_parser.add_argument(
+        "--export-csv", default=None, help="Custom output path for trade details CSV"
+    )
+    bt_parser.add_argument(
+        "--dynamic",
+        dest="dynamic",
+        action="store_true",
+        default=True,
+        help="Adaptive variables (default: True)",
+    )
+    bt_parser.add_argument(
+        "--fixed", dest="dynamic", action="store_false", help="Fixed fallback constants"
+    )
     bt_parser.add_argument("--no-export", action="store_true", help="Disable automatic CSV export")
-    bt_parser.add_argument("--audit-log", action="store_true", default=False, help="Emit structured JSONL audit log for reconciliation")
-    bt_parser.add_argument("--strict-v3-parity", action="store_true", default=False, help="Pin 09:01~09:15 schedule & skip Bar0 SL for cross-validation")
+    bt_parser.add_argument(
+        "--audit-log",
+        action="store_true",
+        default=False,
+        help="Emit structured JSONL audit log for reconciliation",
+    )
+    bt_parser.add_argument(
+        "--strict-v3-parity",
+        action="store_true",
+        default=False,
+        help="Pin 09:01~09:15 schedule & skip Bar0 SL for cross-validation",
+    )
 
     # audit
-    audit_parser = subparsers.add_parser("audit", help="Run Universal Strategy Contract Suite audit (v4)")
-    audit_parser.add_argument("--strategy", choices=["all_weather", "anchor_overnight", "combined"], default=None, help="Strategy profile")
-    audit_parser.add_argument("--scanner", default="all_weather", help="Scanner module name (default: all_weather)")
-    audit_parser.add_argument("--entry", default="all_weather", help="Entry module name (default: all_weather)")
-    audit_parser.add_argument("--exit", default="all_weather", help="Exit module name (default: all_weather)")
+    audit_parser = subparsers.add_parser(
+        "audit", help="Run Universal Strategy Contract Suite audit (v4)"
+    )
+    audit_parser.add_argument(
+        "--strategy",
+        choices=["all_weather", "anchor_overnight", "combined"],
+        default=None,
+        help="Strategy profile",
+    )
+    audit_parser.add_argument(
+        "--scanner", default="all_weather", help="Scanner module name (default: all_weather)"
+    )
+    audit_parser.add_argument(
+        "--entry", default="all_weather", help="Entry module name (default: all_weather)"
+    )
+    audit_parser.add_argument(
+        "--exit", default="all_weather", help="Exit module name (default: all_weather)"
+    )
     audit_parser.add_argument(
         "--ambiguity-mode",
         choices=["pessimistic", "optimistic"],
@@ -152,29 +235,63 @@ def main() -> None:
     subparsers.add_parser("review-failures", help="Show past issues and failure checklist")
 
     # live
-    live_parser = subparsers.add_parser("live", help="Run unified v4 live cash trading on KIS REAL (requires --yes)")
-    live_parser.add_argument("--yes", action="store_true", help="Confirm real cash execution safety gate")
-    live_parser.add_argument("--strategy", choices=["all_weather", "anchor_overnight", "combined"], default=None, help="Strategy profile")
+    live_parser = subparsers.add_parser(
+        "live", help="Run unified v4 live cash trading on KIS REAL (requires --yes)"
+    )
+    live_parser.add_argument(
+        "--yes", action="store_true", help="Confirm real cash execution safety gate"
+    )
+    live_parser.add_argument(
+        "--strategy",
+        choices=["all_weather", "anchor_overnight", "combined"],
+        default=None,
+        help="Strategy profile",
+    )
     live_parser.add_argument("--scanner", default="all_weather", help="Scanner module name")
     live_parser.add_argument("--entry", default="all_weather", help="Entry module name")
     live_parser.add_argument("--exit", default="all_weather", help="Exit module name")
-    live_parser.add_argument("--capital", type=float, default=10_000_000.0, help="Initial capital in KRW")
-    live_parser.add_argument("--nowait", action="store_true", help="Skip waiting for 09:00 market open")
-    live_parser.add_argument("--v4", action="store_true", help="(Deprecated no-op) Unified v4 engine is now always default")
-    live_parser.add_argument("--dry-run", action="store_true", help="Run pre-market sync only without starting event loop")
-    live_parser.add_argument("--poll-interval", type=float, default=0.0, help="Minimum condition poll cycle seconds (0 = auto from KIS API TPS)")
+    live_parser.add_argument(
+        "--capital", type=float, default=10_000_000.0, help="Initial capital in KRW"
+    )
+    live_parser.add_argument(
+        "--nowait", action="store_true", help="Skip waiting for 09:00 market open"
+    )
+    live_parser.add_argument(
+        "--v4",
+        action="store_true",
+        help="(Deprecated no-op) Unified v4 engine is now always default",
+    )
+    live_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run pre-market sync only without starting event loop",
+    )
+    live_parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=0.0,
+        help="Minimum condition poll cycle seconds (0 = auto from KIS API TPS)",
+    )
 
     # check-live
     check_parser = subparsers.add_parser("check-live", help="Run pre-flight live readiness checks")
-    check_parser.add_argument("--env", choices=["vts", "real"], default="vts", help="Environment to check (vts/real)")
-    check_parser.add_argument("--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake")
+    check_parser.add_argument(
+        "--env", choices=["vts", "real"], default="vts", help="Environment to check (vts/real)"
+    )
+    check_parser.add_argument(
+        "--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake"
+    )
 
     # pack-data
-    pack_parser = subparsers.add_parser("pack-data", help="Pack daily per-symbol parquets into single-file presorted caches")
+    pack_parser = subparsers.add_parser(
+        "pack-data", help="Pack daily per-symbol parquets into single-file presorted caches"
+    )
     pack_parser.add_argument("--start", default=None, help="Start date (YYYY-MM-DD or YYYYMMDD)")
     pack_parser.add_argument("--end", default=None, help="End date (YYYY-MM-DD or YYYYMMDD)")
     pack_parser.add_argument("--data-dir", default=None, help="Dataset directory path")
-    pack_parser.add_argument("--overwrite", action="store_true", help="Overwrite existing packed files")
+    pack_parser.add_argument(
+        "--overwrite", action="store_true", help="Overwrite existing packed files"
+    )
 
     args = parser.parse_args()
 
@@ -190,7 +307,10 @@ def main() -> None:
         cmd_check_live(args)
     elif args.command == "pack-data":
         from v4.adapters.backtest.packer import pack_trading_days
-        packed, skipped = pack_trading_days(args.data_dir, args.start, args.end, overwrite=args.overwrite)
+
+        packed, skipped = pack_trading_days(
+            args.data_dir, args.start, args.end, overwrite=args.overwrite
+        )
         console.print(f"[green]Packed {packed} day(s), skipped {skipped} day(s).[/green]")
     else:
         parser.print_help()

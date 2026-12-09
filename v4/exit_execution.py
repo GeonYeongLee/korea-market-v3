@@ -3,11 +3,11 @@ Live TP Limit-Exit Policy & Timeout/Adverse-Drop Market Fallback Tracker.
 Upgrades bar-close TP exits to `LIMIT (close - 1 KRX tick)` in live mode while leaving
 strategy/backtest exit logic and intra-bar SL immediate MARKET execution untouched.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
 from v4.models import OrderType
@@ -29,11 +29,13 @@ def step_down_krx_tick(price: float, ticks: int = 1) -> int:
 class TpLimitExitPolicy:
     """Data-backed parameters for bar-close TP limit-sell + short market fallback."""
 
-    eligible_reasons: FrozenSet[str] = frozenset({
-        "REALTIME_TP_FALLBACK_STOP",
-        "SMART_TP_CLOSE_1M_NORMAL",
-        "SMART_STEP_UP_MATURED_EXIT",
-    })
+    eligible_reasons: frozenset[str] = frozenset(
+        {
+            "REALTIME_TP_FALLBACK_STOP",
+            "SMART_TP_CLOSE_1M_NORMAL",
+            "SMART_STEP_UP_MATURED_EXIT",
+        }
+    )
     ticks_below_close: int = 1
     timeout_sec: float = 15.0
     adverse_drop_pct: float = 0.010
@@ -51,17 +53,17 @@ class PendingLimitExit:
 class LimitExitTracker:
     """Plans live TP limit upgrades and tracks active resting exits for MARKET fallback."""
 
-    def __init__(self, enabled: bool = False, policy: Optional[TpLimitExitPolicy] = None) -> None:
+    def __init__(self, enabled: bool = False, policy: TpLimitExitPolicy | None = None) -> None:
         self.enabled = bool(enabled)
         self.policy = policy or TpLimitExitPolicy()
-        self._active: Dict[str, PendingLimitExit] = {}
+        self._active: dict[str, PendingLimitExit] = {}
 
     def reset_day(self) -> None:
         self._active.clear()
 
     def plan(
-        self, order_type: OrderType, price: Optional[float], tag: str, is_auction: bool
-    ) -> Tuple[OrderType, Optional[float], bool]:
+        self, order_type: OrderType, price: float | None, tag: str, is_auction: bool
+    ) -> tuple[OrderType, float | None, bool]:
         if (
             self.enabled
             and not is_auction
@@ -87,9 +89,9 @@ class LimitExitTracker:
         self._active.pop(order_id, None)
 
     def pop_due(
-        self, now_dt: datetime, *, symbol: Optional[str] = None, tick_price: Optional[float] = None
-    ) -> List[PendingLimitExit]:
-        due: List[PendingLimitExit] = []
+        self, now_dt: datetime, *, symbol: str | None = None, tick_price: float | None = None
+    ) -> list[PendingLimitExit]:
+        due: list[PendingLimitExit] = []
         for oid, entry in list(self._active.items()):
             if symbol is not None and entry.symbol != symbol:
                 continue

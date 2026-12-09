@@ -2,26 +2,27 @@
 Order, Signal, Position & Account Data Models for Korea Market v4.
 Slotted dataclasses and str-Enums shared across broker adapters, strategy components, and audit harness.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
-from typing import Any, Dict, Optional
+from enum import StrEnum
+from typing import Any
 
 
-class OrderSide(str, Enum):
+class OrderSide(StrEnum):
     BUY = "BUY"
     SELL = "SELL"
 
 
-class OrderType(str, Enum):
+class OrderType(StrEnum):
     MARKET = "MARKET"
     LIMIT = "LIMIT"
     BEST_LIMIT = "BEST_LIMIT"
 
 
-class OrderStatus(str, Enum):
+class OrderStatus(StrEnum):
     PENDING = "PENDING"
     PARTIALLY_FILLED = "PARTIALLY_FILLED"
     FILLED = "FILLED"
@@ -32,15 +33,16 @@ class OrderStatus(str, Enum):
 @dataclass(slots=True)
 class EntrySignal:
     """Emitted by IEntryComponent when entry conditions hold."""
+
     symbol: str
     dt: datetime
     trigger_price: float
     collar_cap_price: float
     target_notional: float = 10_000_000.0
     reason: str = "MORNING_BREAKOUT"
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     order_type: OrderType = OrderType.LIMIT
-    exchange: Optional[str] = None
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
 
@@ -48,13 +50,14 @@ class EntrySignal:
 @dataclass(slots=True)
 class ExitSignal:
     """Emitted by IExitComponent when a position must be liquidated."""
+
     symbol: str
     dt: datetime
     order_type: OrderType = OrderType.MARKET
-    target_price: Optional[float] = None
+    target_price: float | None = None
     reason: str = "STOP_LOSS"
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    exchange: Optional[str] = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
 
@@ -69,15 +72,16 @@ class OrderRequest:
       in backtest, `price > 0` (e.g. stop/timeout target or bar ref) is used as the
       deterministic base reference before adverse slippage + tick rounding.
     """
+
     symbol: str
     side: OrderSide
     order_type: OrderType
     quantity: int
-    price: Optional[float] = None
+    price: float | None = None
     tag: str = ""
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
     client_order_id: str = ""
-    exchange: Optional[str] = None
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
@@ -90,13 +94,14 @@ class OrderEvent:
     `net_pnl` MUST be populated on `SELL` `FILLED` events in both backtest and live
     (`gross_pnl - sell_commission - sell_tax - pro_rata_buy_commission`) for `IRiskGuard`.
     """
+
     order_id: str
     symbol: str
     side: OrderSide
     status: OrderStatus
     filled_price: float = 0.0
     filled_quantity: int = 0
-    dt: Optional[datetime] = None
+    dt: datetime | None = None
     unfilled_quantity: int = 0
     cum_filled_quantity: int = 0
     requested_price: float = 0.0
@@ -104,7 +109,7 @@ class OrderEvent:
     commission: float = 0.0
     tax: float = 0.0
     net_pnl: float = 0.0
-    submitted_at: Optional[datetime] = None
+    submitted_at: datetime | None = None
     client_order_id: str = ""
     message: str = ""
     tag: str = ""
@@ -118,17 +123,18 @@ class Position:
     `phase == 1`: Bar 0 in-flight (ONLY `GRACE_EMERGENCY_SL` permitted).
     `phase == 2`: Bar 1+ completed ref bar (`LOCKED_SL`, `SMART_STEP_UP`, `HARD_TIMEOUT_1521`).
     """
+
     symbol: str
     quantity: int = 0
     avg_price: float = 0.0
     current_price: float = 0.0
     high_water_mark: float = 0.0
     low_water_mark: float = 0.0
-    entry_dt: Optional[datetime] = None
+    entry_dt: datetime | None = None
     phase: int = 1
     stop_loss_price: float = 0.0
     take_profit_price: float = 0.0
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
     venue: str = "KRX"
@@ -143,21 +149,27 @@ class Position:
 
     @property
     def return_pct(self) -> float:
-        return ((self.current_price - self.avg_price) / self.avg_price) if self.avg_price > 0.0 else 0.0
+        return (
+            ((self.current_price - self.avg_price) / self.avg_price)
+            if self.avg_price > 0.0
+            else 0.0
+        )
 
 
 @dataclass(slots=True)
 class AccountBalance:
     """Account cash & mark-to-market equity snapshot."""
+
     total_equity: float
     cash: float
-    positions: Dict[str, Position] = field(default_factory=dict)
+    positions: dict[str, Position] = field(default_factory=dict)
     initial_capital: float = 0.0
 
 
 @dataclass(slots=True)
 class TradeRecord:
     """Completed round-trip trade record for reconciliation and metrics."""
+
     trade_id: int
     symbol: str
     entry_dt: datetime

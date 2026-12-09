@@ -2,11 +2,12 @@
 Market & Event Data Models for Korea Market v4.
 Slotted dataclasses for session schedules, causal snapshots, bars, condition candidates, and feed events.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Literal
 
 ExecutionMode = Literal["pessimistic", "optimistic"]
 MarketDivision = Literal["UN", "J", "NX"]
@@ -15,7 +16,9 @@ WsTrId = Literal["H0UNCNT0", "H0STCNT0"]
 
 def shift_from_0900(base_t: time, market_open_time: time) -> time:
     """Shifts a 09:00-relative session schedule time to match actual market_open_time."""
-    delta_sec = (market_open_time.hour - 9) * 3600 + market_open_time.minute * 60 + market_open_time.second
+    delta_sec = (
+        (market_open_time.hour - 9) * 3600 + market_open_time.minute * 60 + market_open_time.second
+    )
     base_sec = base_t.hour * 3600 + base_t.minute * 60 + base_t.second
     total = max(0, min(23 * 3600 + 59 * 60 + 59, base_sec + delta_sec))
     return time(total // 3600, (total % 3600) // 60, total % 60)
@@ -24,30 +27,33 @@ def shift_from_0900(base_t: time, market_open_time: time) -> time:
 @dataclass(frozen=True, slots=True)
 class SessionSchedule:
     """Trading session open/close schedule for a trading date."""
+
     trade_date: date
     market_open_time: time = time(9, 0)
     market_close_time: time = time(15, 30)
-    premarket_open_time: Optional[time] = field(default=None, compare=False)
+    premarket_open_time: time | None = field(default=None, compare=False)
     auction_close_start: time = field(default=time(15, 20), compare=False)
 
 
 @dataclass(frozen=True, slots=True)
 class SymbolFeatures:
     """Strictly causal (t-1 settled) stock features & NXT eligibility."""
+
     symbol: str
     prior_atr20_pct: float
     prior_adto20: float
     prev_close: float = 0.0
-    is_nxt_eligible: Optional[bool] = None
+    is_nxt_eligible: bool | None = None
     prev_60d_high: float = 0.0
 
 
 @dataclass(slots=True)
 class ScreenerCandidate:
     """Cross-sectional universe screener candidate at point-in-time `as_of`."""
+
     symbol: str
     name: str = ""
-    as_of: Optional[datetime] = None
+    as_of: datetime | None = None
     turnover: float = 0.0
     turnover_rank: int = 0
     day_open: float = 0.0
@@ -61,10 +67,10 @@ class ScreenerCandidate:
     lower_shadow: float = 0.0
     prev_60d_high: float = 0.0
     ratio_60d: float = 1.0
-    is_nxt_eligible: Optional[bool] = None
+    is_nxt_eligible: bool | None = None
     tier: int = 1
     score: float = 0.0
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -74,6 +80,7 @@ class MinuteBar:
     Canonical `cum_turnover` follows integrated KRX+NXT (`"UN"`) semantics matching
     v3 `HistoricalDataFeed` & KIS `acml_tr_pbmn` (inclusive of 08:00~08:50 premarket).
     """
+
     symbol: str
     dt: datetime
     open: float
@@ -88,9 +95,12 @@ class MinuteBar:
     source: str = ""
 
     @property
-    def time(self) -> time: return self.dt.time()
+    def time(self) -> time:
+        return self.dt.time()
+
     @property
-    def date(self) -> date: return self.dt.date()
+    def date(self) -> date:
+        return self.dt.date()
 
 
 @dataclass(slots=True)
@@ -100,6 +110,7 @@ class ConditionCandidate:
     are strictly >= `market_open_time` (`prior_krx_day_low` < minute `M` for `optimistic` MAE).
     Fast-Pass is only permitted when `seq == "0"` or `curr_bar_surge_ok is True`.
     """
+
     symbol: str
     name: str = ""
     day_open: float = 0.0
@@ -114,12 +125,12 @@ class ConditionCandidate:
     bar_close: float = 0.0
     bar_volume: int = 0
     bar_turnover: float = 0.0
-    bar_dt: Optional[datetime] = None
-    curr_bar_surge_ok: Optional[bool] = None
-    prev_bar_surge_ok: Optional[bool] = None
-    is_nxt_eligible: Optional[bool] = None
+    bar_dt: datetime | None = None
+    curr_bar_surge_ok: bool | None = None
+    prev_bar_surge_ok: bool | None = None
+    is_nxt_eligible: bool | None = None
     seq: str = ""
-    as_of: Optional[datetime] = None
+    as_of: datetime | None = None
     chgrate: float = 0.0
     cttr: float = 0.0
 
@@ -131,6 +142,7 @@ class IntradaySnapshot:
     For NXT-eligible stocks in live: `cum_turnover`/`cum_volume` come from `"UN"`, while
     `day_open`/`day_low`/`day_high` MUST come from `"J"` or regular (>= market_open_time) bars.
     """
+
     symbol: str
     as_of: datetime
     day_open: float
@@ -153,14 +165,18 @@ class MinutePulseEvent:
     and minute-boundary HTS polling in backtest (`condition_poll_interval_sec is None`).
     Live housekeeping pulses emit with `is_minute_boundary=False` between minute rollovers.
     """
+
     dt: datetime
     is_minute_boundary: bool = True
     is_session_end: bool = False
 
     @property
-    def time(self) -> time: return self.dt.time()
+    def time(self) -> time:
+        return self.dt.time()
+
     @property
-    def date(self) -> date: return self.dt.date()
+    def date(self) -> date:
+        return self.dt.date()
 
 
 @dataclass(slots=True)
@@ -169,6 +185,7 @@ class TickEvent:
     Real-time WS execution tick (`H0UNCNT0` for NXT, `H0STCNT0` for non-NXT).
     `day_low` never falls back to `raw_day_low` for `H0UNCNT0` (which carries 08:00~08:50 premarket lows).
     """
+
     symbol: str
     dt: datetime
     price: float
@@ -203,9 +220,12 @@ class TickEvent:
         return 0.0
 
     @property
-    def time(self) -> time: return self.dt.time()
+    def time(self) -> time:
+        return self.dt.time()
+
     @property
-    def date(self) -> date: return self.dt.date()
+    def date(self) -> date:
+        return self.dt.date()
 
 
 @dataclass(slots=True)
@@ -214,11 +234,15 @@ class BarCloseEvent:
     Completed 1-minute bar event (WS aggregator rollover / wall-clock flush or backtest bar).
     `dt` is strictly the bar start minute `HH:MM:00` (matching `bar.dt`).
     """
+
     symbol: str
     dt: datetime
     bar: MinuteBar
 
     @property
-    def time(self) -> time: return self.dt.time()
+    def time(self) -> time:
+        return self.dt.time()
+
     @property
-    def date(self) -> date: return self.dt.date()
+    def date(self) -> date:
+        return self.dt.date()

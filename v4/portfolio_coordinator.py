@@ -3,12 +3,13 @@ Multi-Strategy Portfolio Coordinator & Scoped Broker Isolation for Korea Market 
 Drives N `UnifiedTradingRunner` instances from 1 shared `IRealtimeFeedPort` and 1 `IBrokerPort`,
 isolating positions, order events, and trades per `strategy_id` while sharing account cash.
 """
+
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import date, datetime
-from typing import Dict, List, Optional, Set
 
 from v4.interfaces import (
     ExecutionCallback,
@@ -43,7 +44,7 @@ class ScopedBrokerAdapter(IBrokerPort):
         strategy_id: str,
         *,
         drive_mtm: bool = True,
-        position_store: Optional[IPositionStore] = None,
+        position_store: IPositionStore | None = None,
         default_owner: bool = False,
     ) -> None:
         self.inner = inner
@@ -51,8 +52,8 @@ class ScopedBrokerAdapter(IBrokerPort):
         self.drive_mtm = bool(drive_mtm)
         self.position_store = position_store
         self.default_owner = bool(default_owner)
-        self._callbacks: List[ExecutionCallback] = []
-        self._owned_order_ids: Set[str] = set()
+        self._callbacks: list[ExecutionCallback] = []
+        self._owned_order_ids: set[str] = set()
         self.inner.on_execution_event(self._on_inner_event)
 
     def _owns_position(self, pos: Position) -> bool:
@@ -68,7 +69,10 @@ class ScopedBrokerAdapter(IBrokerPort):
     def _on_inner_event(self, ev: OrderEvent) -> None:
         if not self._owns_event(ev):
             return
-        if ev.side == OrderSide.BUY and ev.status in (OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED):
+        if ev.side == OrderSide.BUY and ev.status in (
+            OrderStatus.FILLED,
+            OrderStatus.PARTIALLY_FILLED,
+        ):
             pos = self.inner.get_position(ev.symbol)
             if pos is not None and not pos.strategy_id:
                 pos.strategy_id = self.strategy_id
@@ -93,10 +97,10 @@ class ScopedBrokerAdapter(IBrokerPort):
             initial_capital=bal.initial_capital,
         )
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return {s: p for s, p in self.inner.get_positions().items() if self._owns_position(p)}
 
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         pos = self.inner.get_position(symbol)
         if pos is not None and self._owns_position(pos):
             return pos
@@ -108,7 +112,10 @@ class ScopedBrokerAdapter(IBrokerPort):
         ret = await self.inner.submit_order(req)
         if ret.order_id:
             self._owned_order_ids.add(ret.order_id)
-        if ret.side == OrderSide.BUY and ret.status in (OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED):
+        if ret.side == OrderSide.BUY and ret.status in (
+            OrderStatus.FILLED,
+            OrderStatus.PARTIALLY_FILLED,
+        ):
             pos = self.inner.get_position(req.symbol)
             if pos is not None:
                 pos.strategy_id = self.strategy_id
@@ -119,8 +126,8 @@ class ScopedBrokerAdapter(IBrokerPort):
     async def cancel_order(self, order_id: str, symbol: str = "") -> bool:
         return await self.inner.cancel_order(order_id, symbol=symbol)
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
-        cancelled: List[str] = []
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
+        cancelled: list[str] = []
         for pend in self.get_pending_orders():
             if symbol is not None and pend.symbol != symbol:
                 continue
@@ -128,7 +135,7 @@ class ScopedBrokerAdapter(IBrokerPort):
                 cancelled.append(pend.order_id)
         return cancelled
 
-    async def sync_open_orders(self) -> List[OrderEvent]:
+    async def sync_open_orders(self) -> list[OrderEvent]:
         events = await self.inner.sync_open_orders()
         return [ev for ev in events if self._owns_event(ev)]
 
@@ -140,12 +147,13 @@ class ScopedBrokerAdapter(IBrokerPort):
         if self.drive_mtm:
             self.inner.on_tick(tick)
 
-    def get_pending_orders(self) -> List[OrderEvent]:
+    def get_pending_orders(self) -> list[OrderEvent]:
         return [o for o in self.inner.get_pending_orders() if self._owns_event(o)]
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return [
-            t for t in self.inner.get_completed_trades()
+            t
+            for t in self.inner.get_completed_trades()
             if (t.strategy_id == self.strategy_id) or (not t.strategy_id and self.default_owner)
         ]
 
@@ -157,27 +165,33 @@ class PortfolioCoordinator:
         self,
         feed: IRealtimeFeedPort,
         broker: IBrokerPort,
-        runners: List[UnifiedTradingRunner],
+        runners: list[UnifiedTradingRunner],
     ) -> None:
         self.feed = feed
         self.broker = broker
         self.runners = runners
 
-    def protected_symbols(self) -> Set[str]:
+    def protected_symbols(self) -> set[str]:
         protected = {s for s, p in self.broker.get_positions().items() if p and p.quantity > 0}
         protected.update(o.symbol for o in self.broker.get_pending_orders() if o.symbol)
         return protected
 
     def should_continue_day(self, dt: datetime) -> bool:
         t = dt.time()
-        return bool(self.protected_symbols()) or any(r.strategy.should_continue_day(t) for r in self.runners)
+        return bool(self.protected_symbols()) or any(
+            r.strategy.should_continue_day(t) for r in self.runners
+        )
 
-    async def run(self, start_date: Optional[date] = None, end_date: Optional[date] = None) -> List[TradeRecord]:
+    async def run(
+        self, start_date: date | None = None, end_date: date | None = None
+    ) -> list[TradeRecord]:
         await self.feed.start()
         for r in self.runners:
             r._running = True
-        poll_tasks: List[asyncio.Task[None]] = [
-            asyncio.create_task(r._condition_poll_loop(), name=f"ConditionPoll_{r.strategy.strategy_id}")
+        poll_tasks: list[asyncio.Task[None]] = [
+            asyncio.create_task(
+                r._condition_poll_loop(), name=f"ConditionPoll_{r.strategy.strategy_id}"
+            )
             for r in self.runners
             if r.condition_poll_interval_sec is not None and r.screener is None
         ]
@@ -191,10 +205,8 @@ class PortfolioCoordinator:
                 r._day_ready = False
             for task in poll_tasks:
                 task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):
                     await task
-                except asyncio.CancelledError:
-                    pass
             for r in self.runners:
                 r._current_date = None
             await self.feed.stop()
@@ -207,8 +219,13 @@ class PortfolioCoordinator:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.error("Coordinator dispatch error (%s): %s", r.strategy.strategy_id, exc, exc_info=True)
+                logger.error(
+                    "Coordinator dispatch error (%s): %s",
+                    r.strategy.strategy_id,
+                    exc,
+                    exc_info=True,
+                )
 
-    async def finish_all(self, force_close: Optional[bool] = None) -> None:
+    async def finish_all(self, force_close: bool | None = None) -> None:
         for r in self.runners:
             await r.finish_run(force_close=force_close)

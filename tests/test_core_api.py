@@ -1,10 +1,10 @@
 """
 Unit tests for Core KIS Live Trading API, Configuration, Rate Limiter, CLI & Preflight infrastructure.
 """
+
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 import threading
 from unittest.mock import MagicMock, patch
@@ -132,7 +132,9 @@ def test_rest_client_krx_tick_conformance():
 
 def test_real_orders_do_not_call_deprecated_hashkey():
     """Verify real-env buy, sell, and cancel orders never call /uapi/hashkey or send a hashkey header."""
-    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
+    client = KISRestClient(
+        cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0)
+    )
     captured_urls: list[str] = []
     captured_headers: list[dict[str, str]] = []
 
@@ -144,8 +146,10 @@ def test_real_orders_do_not_call_deprecated_hashkey():
         resp.json.return_value = {"rt_cd": "0", "output": {"ODNO": "0001234"}}
         return resp
 
-    with patch.object(client.token_mgr, "get_access_token", return_value="test_token"), \
-         patch.object(client, "_send_request", side_effect=fake_send):
+    with (
+        patch.object(client.token_mgr, "get_access_token", return_value="test_token"),
+        patch.object(client, "_send_request", side_effect=fake_send),
+    ):
         r1 = client.order_cash_buy("005930", qty=1, price=50000, order_type="00")
         r2 = client.order_cash_sell("005930", qty=1, price=50000, order_type="00")
         r3 = client.order_cancel("0001234", qty=1)
@@ -160,7 +164,9 @@ def test_real_orders_do_not_call_deprecated_hashkey():
 
 def test_rest_client_transient_5xx_retry():
     """Verify KISRestClient retries transient 500/502/503/504 errors up to 3 times."""
-    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
+    client = KISRestClient(
+        cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0)
+    )
     attempts = 0
 
     def mock_get(url, headers=None, params=None, timeout=10):
@@ -175,27 +181,37 @@ def test_rest_client_transient_5xx_retry():
             resp.json.return_value = {"rt_cd": "0", "msg1": "Success"}
         return resp
 
-    with patch.object(client.session, "get", side_effect=mock_get), \
-         patch("core.rest_client.time.sleep", return_value=None):
+    with (
+        patch.object(client.session, "get", side_effect=mock_get),
+        patch("core.rest_client.time.sleep", return_value=None),
+    ):
         resp = client._send_request("GET", "https://api.test/test")
         assert attempts == 3
         assert resp.status_code == 200
 
 
 def test_rest_client_exchange_default():
-    vts_client = KISRestClient(cfg=Settings(env="vts"), limiter=RateLimiter(rate=100.0, capacity=10.0))
-    real_client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0))
+    vts_client = KISRestClient(
+        cfg=Settings(env="vts"), limiter=RateLimiter(rate=100.0, capacity=10.0)
+    )
+    real_client = KISRestClient(
+        cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0)
+    )
 
-    with patch.object(vts_client.session, "post") as mock_vts_post, \
-         patch.object(real_client.session, "post") as mock_real_post:
+    with (
+        patch.object(vts_client.session, "post") as mock_vts_post,
+        patch.object(real_client.session, "post") as mock_real_post,
+    ):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"rt_cd": "0"}
         mock_vts_post.return_value = mock_resp
         mock_real_post.return_value = mock_resp
 
-        with patch.object(vts_client.token_mgr, "get_access_token", return_value="tok"), \
-             patch.object(real_client.token_mgr, "get_access_token", return_value="tok"), \
-             patch("core.rest_client.get_nxt_symbols", return_value={"005930"}):
+        with (
+            patch.object(vts_client.token_mgr, "get_access_token", return_value="tok"),
+            patch.object(real_client.token_mgr, "get_access_token", return_value="tok"),
+            patch("core.rest_client.get_nxt_symbols", return_value={"005930"}),
+        ):
             vts_client.order_cash_buy("005930", qty=10, price=50000)
             assert mock_vts_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "KRX"
 
@@ -207,8 +223,10 @@ def test_order_cancel_payload_fields_and_exchange():
     """Verify KIS order_cancel sends RVSE_CNCL_DVSN_CD='02' and expected fields/TR ID."""
     client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0))
 
-    with patch.object(client.session, "post") as mock_post, \
-         patch.object(client.token_mgr, "get_access_token", return_value="dummy_token"):
+    with (
+        patch.object(client.session, "post") as mock_post,
+        patch.object(client.token_mgr, "get_access_token", return_value="dummy_token"),
+    ):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"rt_cd": "0", "msg1": "OK"}
         mock_post.return_value = mock_resp
@@ -332,12 +350,14 @@ def test_cli_live_safety_gate():
 def test_cli_check_live_invocation():
     """Verify `python main.py check-live --skip-ws` calls run_preflight_checks."""
     test_args = ["main.py", "check-live", "--env", "vts", "--skip-ws"]
-    with patch.object(sys, "argv", test_args):
-        with patch("check_live_readiness.run_preflight_checks", return_value=True) as mock_check:
-            with pytest.raises(SystemExit) as exc:
-                main()
-            assert exc.value.code == 0
-            mock_check.assert_called_once_with(env_override="vts", skip_ws=True)
+    with (
+        patch.object(sys, "argv", test_args),
+        patch("check_live_readiness.run_preflight_checks", return_value=True) as mock_check,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 0
+    mock_check.assert_called_once_with(env_override="vts", skip_ws=True)
 
 
 def test_v4_adapters_readiness_preflight():

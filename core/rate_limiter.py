@@ -2,12 +2,12 @@
 Token Bucket Rate Limiter
 Ensures KIS Open API rate limits (20 req/s max) and sub-second burst windows are never breached.
 """
+
 from __future__ import annotations
 
 import asyncio
 import threading
 import time
-from typing import Dict, Optional
 
 # KIS Open API condition-search & pacing policy constants
 KIS_PSEARCH_MAX_TPS: float = 1.0  # HHKST03900400 condition-search per-TR limit
@@ -38,9 +38,9 @@ class RateLimiter:
     def __init__(
         self,
         rate: float = 14.0,
-        capacity: Optional[float] = None,
+        capacity: float | None = None,
         min_interval_sec: float = 0.0,
-    ):
+    ) -> None:
         self.rate = max(1e-6, float(rate))
         self.capacity = max(1e-6, float(capacity if capacity is not None else self.rate))
         self.min_interval_sec = max(0.0, float(min_interval_sec))
@@ -93,7 +93,7 @@ class RateLimiter:
 
 
 _LIMITER_REGISTRY_LOCK = threading.Lock()
-_LIMITER_SINGLETONS: Dict[str, RateLimiter] = {}
+_LIMITER_SINGLETONS: dict[str, RateLimiter] = {}
 
 
 def reset_rate_limiters() -> None:

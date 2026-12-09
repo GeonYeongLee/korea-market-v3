@@ -3,16 +3,16 @@ KIS WebSocket Frame Parser for Korea Market v4.
 Handles multi-record (`cnt > 1`) `H0UNCNT0`/`H0STCNT0` tick frames, AES-encrypted
 `H0STCNI0`/`H0STCNI9` execution notices, and JSON control/subscription frames.
 """
+
 from __future__ import annotations
 
 import base64
 import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from v4.adapters.kis._parsers import safe_float as _sf
-from v4.adapters.kis._parsers import safe_int as _si
+from v4.adapters.kis._parsers import safe_float as _sf, safe_int as _si
 from v4.models import TickEvent
 
 try:
@@ -41,19 +41,21 @@ def _parse_hhmmss(hhmmss: str, base_dt: datetime) -> datetime:
     return base_dt
 
 
-def parse_tick_records(
-    tr_id: str, cnt: int, data_str: str, base_dt: datetime
-) -> List[TickEvent]:
+def parse_tick_records(tr_id: str, cnt: int, data_str: str, base_dt: datetime) -> list[TickEvent]:
     """Parses single or multi-record (`cnt > 1`) KIS WS tick payloads into `TickEvent`s."""
     fields = data_str.split("^")
     n_cnt = max(1, int(cnt))
     if n_cnt > 1:
-        stride = (len(fields) // n_cnt) if (len(fields) >= n_cnt * 18 and len(fields) % n_cnt == 0) else 46
+        stride = (
+            (len(fields) // n_cnt)
+            if (len(fields) >= n_cnt * 18 and len(fields) % n_cnt == 0)
+            else 46
+        )
         records = [fields[i * stride : (i + 1) * stride] for i in range(n_cnt)]
     else:
         records = [fields]
 
-    events: List[TickEvent] = []
+    events: list[TickEvent] = []
     for rec in records:
         if len(rec) < 18:
             continue
@@ -113,9 +115,9 @@ def parse_tick_records(
 def parse_execution_notice(
     enc_flag: str,
     data_str: str,
-    aes_key: Optional[str],
-    aes_iv: Optional[str],
-) -> Optional[Dict[str, Any]]:
+    aes_key: str | None,
+    aes_iv: str | None,
+) -> dict[str, Any] | None:
     """Decrypts (if needed) and parses `H0STCNI0`/`H0STCNI9` execution notices."""
     payload = data_str
     if enc_flag == "1":
@@ -124,9 +126,11 @@ def parse_execution_notice(
             return None
         try:
             cipher = AES.new(aes_key.encode("utf-8"), AES.MODE_CBC, aes_iv.encode("utf-8"))
-            payload = unpad(cipher.decrypt(base64.b64decode(data_str)), AES.block_size).decode("utf-8")
-        except Exception as exc:
-            logger.error(f"Failed to decrypt execution notice: {exc}")
+            payload = unpad(cipher.decrypt(base64.b64decode(data_str)), AES.block_size).decode(
+                "utf-8"
+            )
+        except (ValueError, TypeError, UnicodeDecodeError) as exc:
+            logger.error(f"Failed to decrypt execution notice: {exc}", exc_info=True)
             return None
 
     fields = payload.split("^")
@@ -167,22 +171,25 @@ def parse_execution_notice(
 
 def build_ws_sub_payload(symbol: str, tr_id: str, tr_type: str, approval_key: str) -> str:
     """Builds JSON subscription payload for KIS WebSocket."""
-    return json.dumps({
-        "header": {
-            "approval_key": approval_key,
-            "custtype": "P",
-            "tr_type": tr_type,
-            "content-type": "utf-8",
-        },
-        "body": {"input": {"tr_id": tr_id, "tr_key": symbol}},
-    })
+    return json.dumps(
+        {
+            "header": {
+                "approval_key": approval_key,
+                "custtype": "P",
+                "tr_type": tr_type,
+                "content-type": "utf-8",
+            },
+            "body": {"input": {"tr_id": tr_id, "tr_key": symbol}},
+        }
+    )
 
 
-def parse_ws_control_frame(raw: str) -> Dict[str, Any]:
+def parse_ws_control_frame(raw: str) -> dict[str, Any]:
     """Parses JSON control frame; flags `pingpong` or `auth_failed` and extracts AES key/IV."""
     try:
         data = json.loads(raw)
     except Exception:
+        logger.debug("Failed to parse WS control frame as JSON; ignoring frame", exc_info=True)
         return {}
     tr_id = str(data.get("header", {}).get("tr_id") or "")
     if tr_id == "PINGPONG":

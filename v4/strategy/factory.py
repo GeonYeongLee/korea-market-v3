@@ -2,11 +2,12 @@
 Unified Strategy Factory for Korea Market v4.
 Builds single- or multi-strategy profiles (`all_weather`, `anchor_overnight`, `combined`).
 """
+
 from __future__ import annotations
 
 import argparse
 from datetime import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from v4.market_rules import KrxEquityMarketRules
 from v4.models import ExecutionMode
@@ -23,26 +24,36 @@ def resolve_strategy_name(args: argparse.Namespace) -> str:
     explicit = getattr(args, "strategy", None)
     if explicit:
         return str(explicit)
-    s, e, x = getattr(args, "scanner", "all_weather"), getattr(args, "entry", "all_weather"), getattr(args, "exit", "all_weather")
+    s, e, x = (
+        getattr(args, "scanner", "all_weather"),
+        getattr(args, "entry", "all_weather"),
+        getattr(args, "exit", "all_weather"),
+    )
     if (s, e, x) == ("all_weather", "all_weather", "all_weather"):
         return "all_weather"
     if (s, e, x) == ("anchor_overnight", "anchor_overnight", "anchor_overnight"):
         return "anchor_overnight"
-    raise ValueError(f"Unsupported strategy components: ({s!r}, {e!r}, {x!r}). Use --strategy {{all_weather,anchor_overnight,combined}}.")
+    raise ValueError(
+        f"Unsupported strategy components: ({s!r}, {e!r}, {x!r}). Use --strategy {{all_weather,anchor_overnight,combined}}."
+    )
 
 
 def build_all_weather_strategy(
     args: argparse.Namespace,
     execution_mode: ExecutionMode = "pessimistic",
     *,
-    hard_timeout_override: Optional[time] = None,
+    hard_timeout_override: time | None = None,
 ) -> CompositeStrategyV4:
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
     dynamic = bool(getattr(args, "dynamic", True))
     slots = getattr(args, "slots", None)
     base_slots = int(slots) if slots is not None else 2
 
-    raw_min_gap, raw_max_gap, raw_max_mae = getattr(args, "min_gap", None), getattr(args, "max_gap", None), getattr(args, "max_mae", None)
+    raw_min_gap, raw_max_gap, raw_max_mae = (
+        getattr(args, "min_gap", None),
+        getattr(args, "max_gap", None),
+        getattr(args, "max_mae", None),
+    )
     scanner = AllWeatherScannerV4(
         min_gap_pct=0.000 if raw_min_gap is None else float(raw_min_gap),
         max_gap_pct=0.060 if raw_max_gap is None else float(raw_max_gap),
@@ -53,7 +64,7 @@ def build_all_weather_strategy(
         optimistic_prior_mae=not strict_parity,
     )
     entry = AllWeatherEntryV4(use_dynamic_breakout=dynamic, shift_to_market_open=not strict_parity)
-    exit_kwargs: Dict[str, Any] = {
+    exit_kwargs: dict[str, Any] = {
         "execution_mode": execution_mode,
         "use_dynamic_targets": dynamic,
         "enable_bar0_bar_sl": not strict_parity,
@@ -106,7 +117,9 @@ def build_anchor_overnight_strategy(
     )
 
 
-def build_v4_strategies(args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic") -> List[CompositeStrategyV4]:
+def build_v4_strategies(
+    args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic"
+) -> list[CompositeStrategyV4]:
     """Assembles one or more `CompositeStrategyV4` instances (`all_weather`, `anchor_overnight`, `combined`)."""
     profile = resolve_strategy_name(args)
     if profile == "all_weather":
@@ -121,6 +134,8 @@ def build_v4_strategies(args: argparse.Namespace, execution_mode: ExecutionMode 
     raise ValueError(f"Unknown strategy profile: {profile!r}")
 
 
-def build_v4_strategy(args: argparse.Namespace, execution_mode: ExecutionMode) -> CompositeStrategyV4:
+def build_v4_strategy(
+    args: argparse.Namespace, execution_mode: ExecutionMode
+) -> CompositeStrategyV4:
     """Assembles primary `CompositeStrategyV4` from CLI arguments and ambiguity mode."""
     return build_v4_strategies(args, execution_mode)[0]

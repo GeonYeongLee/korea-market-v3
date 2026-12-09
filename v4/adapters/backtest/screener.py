@@ -2,13 +2,13 @@
 Causal Point-in-Time Universe Screener Adapter for Korea Market v4 Backtesting.
 Implements `IScreenerPort` strictly using bars with `dt < as_of` (0% 15:30 lookahead).
 """
+
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import replace
-from datetime import date, datetime
-from typing import Dict, List, Optional, Tuple
+from datetime import datetime
+from pathlib import Path
 
 from core.krx_symbols import load_market_map
 from v4.adapters._symbol_filter import is_valid_krx_common_stock
@@ -28,19 +28,23 @@ class BacktestScreenerAdapter(IScreenerPort):
         day_store: CurrentDayStore,
         market_data: BacktestMarketDataAdapter,
         *,
-        data_dir: Optional[str] = None,
+        data_dir: str | None = None,
     ) -> None:
         self.day_store = day_store
         self.market_data = market_data
         self.data_dir = data_dir or market_data.data_dir
-        self._last_scan_key: Optional[Tuple[datetime, int]] = None
-        self._last_scan_result: Optional[List[ScreenerCandidate]] = None
+        self._last_scan_key: tuple[datetime, int] | None = None
+        self._last_scan_result: list[ScreenerCandidate] | None = None
         try:
-            self._name_map: Dict[str, str] = {
+            self._name_map: dict[str, str] = {
                 str(s): (str(v.get("name", "")) if isinstance(v, dict) else str(v))
                 for s, v in load_market_map().items()
             }
         except Exception:
+            logger.debug(
+                "Failed to load market map for screener name filtering; continuing without names",
+                exc_info=True,
+            )
             self._name_map = {}
 
     def _find_cutoff_row(self, day_idx: DayBarIndex, as_of: datetime) -> int:
@@ -49,13 +53,12 @@ class BacktestScreenerAdapter(IScreenerPort):
             if m_dt >= as_of:
                 break
             _, sl_end = day_idx.get_minute_range(m_dt)
-            if sl_end > end_row:
-                end_row = sl_end
+            end_row = max(end_row, sl_end)
         return end_row
 
     async def scan_universe(
         self, as_of: datetime, max_candidates: int = 30
-    ) -> List[ScreenerCandidate]:
+    ) -> list[ScreenerCandidate]:
         limit = max(1, int(max_candidates))
         cache_key = (as_of, limit)
         if self._last_scan_key == cache_key and self._last_scan_result is not None:
@@ -64,7 +67,7 @@ class BacktestScreenerAdapter(IScreenerPort):
         d = as_of.date()
         day_idx = self.day_store.get(d)
         if day_idx is None:
-            day_dir = os.path.join(self.data_dir, d.strftime("%Y%m%d"))
+            day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
             day_idx = self.day_store.get_or_load(day_dir, d)
         if not day_idx.sorted_minutes:
             return []
@@ -84,11 +87,11 @@ class BacktestScreenerAdapter(IScreenerPort):
         tos = day_idx.tos
         is_pms = day_idx.is_pms
 
-        tot_to: Dict[str, float] = {}
-        reg_open: Dict[str, float] = {}
-        reg_high: Dict[str, float] = {}
-        reg_low: Dict[str, float] = {}
-        reg_close: Dict[str, float] = {}
+        tot_to: dict[str, float] = {}
+        reg_open: dict[str, float] = {}
+        reg_high: dict[str, float] = {}
+        reg_low: dict[str, float] = {}
+        reg_close: dict[str, float] = {}
 
         for i in range(end_row):
             sym = syms[i]
@@ -97,23 +100,22 @@ class BacktestScreenerAdapter(IScreenerPort):
                 continue
             o = opens[i]
             h = highs[i]
-            l = lows[i]
+            lo = lows[i]
             c = closes[i]
             if o <= 0.0 or c <= 0.0:
                 continue
             if sym not in reg_open:
                 reg_open[sym] = o
                 reg_high[sym] = h if h > 0.0 else max(o, c)
-                reg_low[sym] = l if l > 0.0 else min(o, c)
+                reg_low[sym] = lo if lo > 0.0 else min(o, c)
                 reg_close[sym] = c
             else:
-                if h > reg_high[sym]:
-                    reg_high[sym] = h
-                if l > 0.0 and (reg_low[sym] <= 0.0 or l < reg_low[sym]):
-                    reg_low[sym] = l
+                reg_high[sym] = max(reg_high[sym], h)
+                if lo > 0.0 and (reg_low[sym] <= 0.0 or lo < reg_low[sym]):
+                    reg_low[sym] = lo
                 reg_close[sym] = c
 
-        ranked: List[tuple[float, str]] = []
+        ranked: list[tuple[float, str]] = []
         for sym, to_val in tot_to.items():
             if to_val <= 0.0 or sym not in reg_open:
                 continue
@@ -124,7 +126,7 @@ class BacktestScreenerAdapter(IScreenerPort):
             ranked.append((to_val, sym))
         ranked.sort(key=lambda item: (-item[0], item[1]))
 
-        out: List[ScreenerCandidate] = []
+        out: list[ScreenerCandidate] = []
         for rank_idx, (to_val, sym) in enumerate(ranked[:limit], start=1):
             pc = prev_closes[sym]
             d_open = reg_open[sym]
