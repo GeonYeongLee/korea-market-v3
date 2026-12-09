@@ -4,6 +4,7 @@ Supports `all_weather`, `anchor_overnight`, and `combined` relay execution with
 durable overnight position persistence (`JsonPositionStore`), 07:55/08:55 smart pre-open
 wake, and 15:31 closing-auction settlement window.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -102,7 +103,11 @@ async def run_v4_live_async(
 
     market_data = KisMarketDataAdapter()
     broker = KisLiveBrokerAdapter(
-        cfg=cfg, client=rest_client, clock=clock, initial_capital=capital, venue=market_data.venue,
+        cfg=cfg,
+        client=rest_client,
+        clock=clock,
+        initial_capital=capital,
+        venue=market_data.venue,
     )
     intraday_strat = next((s for s in strategies if not s.allow_overnight), strategies[0])
     raw_cond = KisConditionSearchAdapter(client=rest_client, venue=market_data.venue)
@@ -110,10 +115,18 @@ async def run_v4_live_async(
         inner=raw_cond,
         min_turnover_fn=intraday_strat.scanner.effective_min_turnover,
     )
-    screener = KisScreenerAdapter(client=rest_client, market_data=market_data, venue=market_data.venue) if has_overnight else None
+    screener = (
+        KisScreenerAdapter(client=rest_client, market_data=market_data, venue=market_data.venue)
+        if has_overnight
+        else None
+    )
     position_store = JsonPositionStore(Path(cfg.logs_dir) / "positions_ledger.json")
     feed = KisRealtimeFeed(
-        cfg=cfg, broker=broker, clock=clock, poll_interval_sec=0.0, venue=market_data.venue,
+        cfg=cfg,
+        broker=broker,
+        clock=clock,
+        poll_interval_sec=0.0,
+        venue=market_data.venue,
     )
 
     open_events = await broker.sync_open_orders()
@@ -133,7 +146,9 @@ async def run_v4_live_async(
     feed.market_open_time = session.market_open_time
     feed.market_close_time = session.market_close_time
     if has_overnight:
-        feed.session_end_time = (datetime.combine(today, session.market_close_time) + timedelta(minutes=1)).time()
+        feed.session_end_time = (
+            datetime.combine(today, session.market_close_time) + timedelta(minutes=1)
+        ).time()
 
     protected_syms = set(broker.get_positions().keys()) | {
         ev.symbol for ev in open_events if ev.symbol
@@ -189,7 +204,9 @@ async def run_v4_live_async(
         if has_overnight:
             position_store.save(broker.get_positions())
         logger.info("v4 live session completed cleanly. Total closed trades: %d", len(trades))
-        out.print(f"[bold green]✓ Session completed. Total closed trades: {len(trades)}[/bold green]")
+        out.print(
+            f"[bold green]✓ Session completed. Total closed trades: {len(trades)}[/bold green]"
+        )
     finally:
         audit_sink.close()
         await feed.stop()

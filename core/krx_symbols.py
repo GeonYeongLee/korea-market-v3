@@ -3,6 +3,7 @@ KRX Symbol and Name Resolution Utilities.
 Extracts official KIS/KRX master file symbol names and code mappings.
 Provides bidirectional lookup (symbol -> name, name -> symbol) with caching.
 """
+
 from __future__ import annotations
 
 import io
@@ -40,10 +41,12 @@ def load_market_map(path: str | Path | None = None) -> dict[str, str]:
     candidates: list[Path] = []
     if path:
         candidates.append(Path(path))
-    candidates.extend([
-        settings.data_dir / "metadata" / "market_map.json",
-        Path(__file__).resolve().parent.parent / "data" / "metadata" / "market_map.json",
-    ])
+    candidates.extend(
+        [
+            settings.data_dir / "metadata" / "market_map.json",
+            Path(__file__).resolve().parent.parent / "data" / "metadata" / "market_map.json",
+        ]
+    )
     seen: set[Path] = set()
     for p in candidates:
         if p in seen:

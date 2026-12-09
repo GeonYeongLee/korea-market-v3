@@ -1,6 +1,7 @@
 """
 Self-contained synchronous broker/context stub for Stage-4 CompositeStrategyV4 audit.
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -36,7 +37,9 @@ class _AuditContext:
         if pos is not None and pos.quantity > 0:
             pos.current_price = bar.close
             pos.high_water_mark = max(pos.high_water_mark, bar.high)
-            pos.low_water_mark = min(pos.low_water_mark, bar.low) if pos.low_water_mark > 0.0 else bar.low
+            pos.low_water_mark = (
+                min(pos.low_water_mark, bar.low) if pos.low_water_mark > 0.0 else bar.low
+            )
 
     def get_balance(self) -> AccountBalance:
         equity = self.cash + sum(p.quantity * p.current_price for p in self._positions.values())

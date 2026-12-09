@@ -3,6 +3,7 @@ KIS WebSocket Frame Parser for Korea Market v4.
 Handles multi-record (`cnt > 1`) `H0UNCNT0`/`H0STCNT0` tick frames, AES-encrypted
 `H0STCNI0`/`H0STCNI9` execution notices, and JSON control/subscription frames.
 """
+
 from __future__ import annotations
 
 import base64
@@ -40,14 +41,16 @@ def _parse_hhmmss(hhmmss: str, base_dt: datetime) -> datetime:
     return base_dt
 
 
-def parse_tick_records(
-    tr_id: str, cnt: int, data_str: str, base_dt: datetime
-) -> list[TickEvent]:
+def parse_tick_records(tr_id: str, cnt: int, data_str: str, base_dt: datetime) -> list[TickEvent]:
     """Parses single or multi-record (`cnt > 1`) KIS WS tick payloads into `TickEvent`s."""
     fields = data_str.split("^")
     n_cnt = max(1, int(cnt))
     if n_cnt > 1:
-        stride = (len(fields) // n_cnt) if (len(fields) >= n_cnt * 18 and len(fields) % n_cnt == 0) else 46
+        stride = (
+            (len(fields) // n_cnt)
+            if (len(fields) >= n_cnt * 18 and len(fields) % n_cnt == 0)
+            else 46
+        )
         records = [fields[i * stride : (i + 1) * stride] for i in range(n_cnt)]
     else:
         records = [fields]
@@ -123,7 +126,9 @@ def parse_execution_notice(
             return None
         try:
             cipher = AES.new(aes_key.encode("utf-8"), AES.MODE_CBC, aes_iv.encode("utf-8"))
-            payload = unpad(cipher.decrypt(base64.b64decode(data_str)), AES.block_size).decode("utf-8")
+            payload = unpad(cipher.decrypt(base64.b64decode(data_str)), AES.block_size).decode(
+                "utf-8"
+            )
         except (ValueError, TypeError, UnicodeDecodeError) as exc:
             logger.error(f"Failed to decrypt execution notice: {exc}", exc_info=True)
             return None
@@ -166,15 +171,17 @@ def parse_execution_notice(
 
 def build_ws_sub_payload(symbol: str, tr_id: str, tr_type: str, approval_key: str) -> str:
     """Builds JSON subscription payload for KIS WebSocket."""
-    return json.dumps({
-        "header": {
-            "approval_key": approval_key,
-            "custtype": "P",
-            "tr_type": tr_type,
-            "content-type": "utf-8",
-        },
-        "body": {"input": {"tr_id": tr_id, "tr_key": symbol}},
-    })
+    return json.dumps(
+        {
+            "header": {
+                "approval_key": approval_key,
+                "custtype": "P",
+                "tr_type": tr_type,
+                "content-type": "utf-8",
+            },
+            "body": {"input": {"tr_id": tr_id, "tr_key": symbol}},
+        }
+    )
 
 
 def parse_ws_control_frame(raw: str) -> dict[str, Any]:

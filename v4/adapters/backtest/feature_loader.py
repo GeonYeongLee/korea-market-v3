@@ -2,6 +2,7 @@
 Parquet Daily Feature, ATR20 & Prev-Close Loader for Korea Market v4.
 Provides causal t-1 feature computation and predicate-pushdown parquet reading.
 """
+
 from __future__ import annotations
 
 import logging
@@ -21,7 +22,9 @@ from v4.adapters.backtest._krx_daily import load_krx_regular_prev_closes
 logger = logging.getLogger("korea_market.v4.adapters.backtest.feature_loader")
 
 
-def choose_cutoff(daily_file: str, start_date: date | None, target_date: date | None) -> date | None:
+def choose_cutoff(
+    daily_file: str, start_date: date | None, target_date: date | None
+) -> date | None:
     """Selects causal lookback cutoff date for daily parquet predicate pushdown."""
     if start_date is not None:
         ref = min(start_date, target_date) if target_date else start_date
@@ -62,7 +65,9 @@ def read_filtered_daily(
         return pd.read_parquet(daily_file, columns=cols)
 
 
-def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: dict[str, dict[str, float]]) -> None:
+def populate_prev_closes(
+    df: pd.DataFrame, prev_closes_by_date: dict[str, dict[str, float]]
+) -> None:
     """Populates `prev_closes_by_date[YYYY-MM-DD][symbol]` from a daily DataFrame."""
     prev_closes_by_date.clear()
     if df.empty or "prev_close" not in df.columns:
@@ -102,7 +107,10 @@ def populate_features_and_prev_closes(
         return
 
     df["date_str"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
-    populate_prev_closes(df[["date_str", "symbol", "prev_close"]].rename(columns={"date_str": "date"}), prev_closes_by_date)
+    populate_prev_closes(
+        df[["date_str", "symbol", "prev_close"]].rename(columns={"date_str": "date"}),
+        prev_closes_by_date,
+    )
     if daily_closes_by_date is not None and "close" in df.columns:
         valid_c = df.dropna(subset=["close"])
         valid_c = valid_c[valid_c["close"] > 0.0]
@@ -122,7 +130,9 @@ def populate_features_and_prev_closes(
     )
     grp = df.groupby("symbol", sort=False)
     df["atr20"] = grp["tr"].rolling(20, min_periods=5).mean().reset_index(level=0, drop=True)
-    df["prior_atr20_pct"] = (grp["atr20"].shift(1) / grp["close"].shift(1)).replace([np.inf, -np.inf], np.nan)
+    df["prior_atr20_pct"] = (grp["atr20"].shift(1) / grp["close"].shift(1)).replace(
+        [np.inf, -np.inf], np.nan
+    )
     df["prior_adto20"] = grp["adto20"].shift(1)
     if prev_60d_high_by_date is not None:
         roll60 = grp["high"].rolling(60, min_periods=1).max().reset_index(level=0, drop=True)
@@ -153,15 +163,22 @@ def populate_features_and_prev_closes(
 
     feature_provider._sorted_stock_dates = sorted(by_date.keys())
     feature_provider._is_loaded = True
-    if hasattr(feature_provider, "_latest_settled_features") and hasattr(feature_provider, "_latest_settled_stock_date"):
-        eod = df.assign(eod_atr=(df["atr20"] / df["close"]).replace([np.inf, -np.inf], np.nan)).dropna(
-            subset=["eod_atr", "adto20", "close"]
-        )
+    if hasattr(feature_provider, "_latest_settled_features") and hasattr(
+        feature_provider, "_latest_settled_stock_date"
+    ):
+        eod = df.assign(
+            eod_atr=(df["atr20"] / df["close"]).replace([np.inf, -np.inf], np.nan)
+        ).dropna(subset=["eod_atr", "adto20", "close"])
         settled: dict[str, SymbolDynamicFeatures] = {}
         if not eod.empty:
             last_sym = eod.groupby("symbol", sort=False).last()
             for s, row in last_sym.iterrows():
-                if np.isfinite(row["eod_atr"]) and row["eod_atr"] > 0.0 and np.isfinite(row["adto20"]) and row["adto20"] > 0.0:
+                if (
+                    np.isfinite(row["eod_atr"])
+                    and row["eod_atr"] > 0.0
+                    and np.isfinite(row["adto20"])
+                    and row["adto20"] > 0.0
+                ):
                     settled[str(s)] = SymbolDynamicFeatures(
                         prior_atr20_pct=float(row["eod_atr"]), prior_adto20=float(row["adto20"])
                     )
@@ -190,7 +207,8 @@ def overlay_krx_regular_prev_closes(
         dates = sorted(set(target_dates))
     else:
         dates = [
-            d for d in all_dates
+            d
+            for d in all_dates
             if (start_date is None or d >= start_date) and (end_date is None or d <= end_date)
         ]
     if not dates:

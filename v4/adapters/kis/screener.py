@@ -3,6 +3,7 @@ KIS Live Cross-Sectional Universe Screener Adapter for Korea Market v4.
 Implements `IScreenerPort` using `get_volume_rank(UN)`, shared `is_valid_krx_common_stock`,
 strict `"J"` regular-session OHLC (`get_current_price(sym, "J")`), and causal `prev_60d_high`.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -54,7 +55,8 @@ class KisScreenerAdapter(IScreenerPort):
                 for row in bars
             ]
             highs = [
-                hp for dt_s, hp in sorted(valid_rows, key=lambda x: x[0], reverse=True)
+                hp
+                for dt_s, hp in sorted(valid_rows, key=lambda x: x[0], reverse=True)
                 if len(dt_s) == 8 and dt_s < trade_date_str and hp > 0.0
             ][:60]
             val = max(highs) if highs else 0.0
@@ -75,9 +77,9 @@ class KisScreenerAdapter(IScreenerPort):
 
         filtered: list[tuple[str, str, float, float]] = []
         for item in raw_items:
-            sym = str(
-                item.get("mksc_shrn_iscd") or item.get("stck_shrn_iscd") or ""
-            ).strip().zfill(6)
+            sym = (
+                str(item.get("mksc_shrn_iscd") or item.get("stck_shrn_iscd") or "").strip().zfill(6)
+            )
             name = str(item.get("hts_kor_isnm") or "").strip()
             if not is_valid_krx_common_stock(sym, name):
                 continue

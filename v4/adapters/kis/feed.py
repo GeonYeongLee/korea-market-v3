@@ -4,6 +4,7 @@ Implements `IRealtimeFeedPort` with strict `H0UNCNT0` (NXT) / `H0STCNT0` (non-NX
 40-slot shared cap with position + pending-order eviction protection, `cnt > 1` frame parsing,
 30s silence watchdog, `PINGPONG`/`AUTH_FAILED` handling, and `M+1:00.1` quiet bar rollover.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -137,10 +138,14 @@ class KisRealtimeFeed(IRealtimeFeedPort):
                 protected = self._protected_symbols()
                 evict_sym = next((s for s in self._subscriptions if s not in protected), None)
                 if evict_sym is None:
-                    logger.warning("WS 40-slot cap reached and all symbols are protected; rejecting %s", symbol)
+                    logger.warning(
+                        "WS 40-slot cap reached and all symbols are protected; rejecting %s", symbol
+                    )
                     return False
                 await self._unsubscribe_unlocked(evict_sym)
-                logger.info("Evicted unprotected WS symbol %s to make room for %s", evict_sym, symbol)
+                logger.info(
+                    "Evicted unprotected WS symbol %s to make room for %s", evict_sym, symbol
+                )
 
             tr_id = self._resolve_tr_id(symbol, is_nxt)
             self._subscriptions[symbol] = tr_id
@@ -188,7 +193,9 @@ class KisRealtimeFeed(IRealtimeFeedPort):
 
     async def hard_reconnect(self) -> None:
         logger.warning("Initiating hard WS reconnect (silence watchdog / auth reset)...")
-        telemetry.record_ws_frame(frame_type="DISCONNECT", tr_id="WS", data={"reason": "hard_reconnect"})
+        telemetry.record_ws_frame(
+            frame_type="DISCONNECT", tr_id="WS", data={"reason": "hard_reconnect"}
+        )
         await asyncio.to_thread(self.token_mgr.invalidate_approval_key)
         self.connection_state = "DISCONNECTED"
         await self._close_ws()
@@ -202,7 +209,9 @@ class KisRealtimeFeed(IRealtimeFeedPort):
     async def _pulse_and_watchdog_loop(self) -> None:
         await run_pulse_and_watchdog_loop(self)
 
-    async def stream_events(self, start_date: date | None = None, end_date: date | None = None) -> AsyncIterator[MarketEvent]:
+    async def stream_events(
+        self, start_date: date | None = None, end_date: date | None = None
+    ) -> AsyncIterator[MarketEvent]:
         await self.start()
         while self._running or not self._queue.empty():
             ev = await self._queue.get()

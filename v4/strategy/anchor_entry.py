@@ -2,6 +2,7 @@
 Anchor Close Entry (15:20~15:29 KRX Closing Call Auction) for Korea Market v4.
 Pure synchronous, zero I/O, KRX tick compliant, and zero 15:30 lookahead.
 """
+
 from __future__ import annotations
 
 from datetime import date, datetime, time
@@ -71,7 +72,10 @@ class AnchorCloseEntryV4(IEntryComponent):
     ) -> float:
         """Concentrates up to `single_slot_allocation_pct` when only 1 candidate qualifies."""
         if selected_count == 1 and self.single_slot_allocation_pct > 0.0:
-            return min(effective_capital, max(default_slot_notional, effective_capital * self.single_slot_allocation_pct))
+            return min(
+                effective_capital,
+                max(default_slot_notional, effective_capital * self.single_slot_allocation_pct),
+            )
         return default_slot_notional
 
     def rollback_entered_symbol(self, symbol: str) -> None:
@@ -85,7 +89,11 @@ class AnchorCloseEntryV4(IEntryComponent):
         slot_notional: float | None = None,
     ) -> EntrySignal | None:
         """Builds a KRX closing-auction LIMIT BUY signal strictly from <= 15:19 reference price."""
-        eff_notional = float(slot_notional) if (slot_notional is not None and slot_notional > 0.0) else self.target_notional
+        eff_notional = (
+            float(slot_notional)
+            if (slot_notional is not None and slot_notional > 0.0)
+            else self.target_notional
+        )
         if self._auction_disabled_today or eff_notional <= 0.0:
             return None
         if cand.symbol in self._entered_symbols_today:
@@ -110,7 +118,9 @@ class AnchorCloseEntryV4(IEntryComponent):
         is_nxt = (
             bool(cand.is_nxt_eligible)
             if cand.is_nxt_eligible is not None
-            else (bool(feat.is_nxt_eligible) if feat and feat.is_nxt_eligible is not None else False)
+            else (
+                bool(feat.is_nxt_eligible) if feat and feat.is_nxt_eligible is not None else False
+            )
         )
         meta: dict[str, Any] = {
             "trigger_price": trigger_price,

@@ -3,6 +3,7 @@ Live TP Limit-Exit Policy & Timeout/Adverse-Drop Market Fallback Tracker.
 Upgrades bar-close TP exits to `LIMIT (close - 1 KRX tick)` in live mode while leaving
 strategy/backtest exit logic and intra-bar SL immediate MARKET execution untouched.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,11 +29,13 @@ def step_down_krx_tick(price: float, ticks: int = 1) -> int:
 class TpLimitExitPolicy:
     """Data-backed parameters for bar-close TP limit-sell + short market fallback."""
 
-    eligible_reasons: frozenset[str] = frozenset({
-        "REALTIME_TP_FALLBACK_STOP",
-        "SMART_TP_CLOSE_1M_NORMAL",
-        "SMART_STEP_UP_MATURED_EXIT",
-    })
+    eligible_reasons: frozenset[str] = frozenset(
+        {
+            "REALTIME_TP_FALLBACK_STOP",
+            "SMART_TP_CLOSE_1M_NORMAL",
+            "SMART_STEP_UP_MATURED_EXIT",
+        }
+    )
     ticks_below_close: int = 1
     timeout_sec: float = 15.0
     adverse_drop_pct: float = 0.010

@@ -2,6 +2,7 @@
 Account-Level Circuit Breaker for Korea Market v4.
 Implements IRiskGuard with exact parity to v3 RiskManager.
 """
+
 from __future__ import annotations
 
 from datetime import date
@@ -18,7 +19,10 @@ class DailyRiskGuard(IRiskGuard):
     def for_strategy(cls, strategy: Any) -> DailyRiskGuard:
         """Builds risk guard matching overnight vs intraday strategy contract."""
         if getattr(strategy, "allow_overnight", False):
-            return cls(max_daily_loss=float(getattr(strategy, "total_capital", 10_000_000.0)), max_consecutive_losses=999)
+            return cls(
+                max_daily_loss=float(getattr(strategy, "total_capital", 10_000_000.0)),
+                max_consecutive_losses=999,
+            )
         return cls()
 
     def __init__(

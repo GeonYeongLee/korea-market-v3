@@ -3,6 +3,7 @@ Live HTS Condition Search (`HHKST03900400`) & Causal Snapshot Adapter for Korea 
 Implements `IConditionSearchPort` with dynamic KIS API TPS rate limiting and KRX/NXT
 regular-session `day_open`/`day_low`/`day_high` isolation from 08:00~08:50 premarket.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -42,13 +43,17 @@ class KisConditionSearchAdapter(IConditionSearchPort):
         elif isinstance(client_limiter, RateLimiter):
             self.limiter = client_limiter
         else:
-            self.limiter = get_rate_limiter(getattr(getattr(self.client, "cfg", None), "env", "real"))
+            self.limiter = get_rate_limiter(
+                getattr(getattr(self.client, "cfg", None), "env", "real")
+            )
         self.rest_call_count: int = 0
         self._last_dropped_log_key: dict[str, tuple] = {}
 
     def compute_min_cycle_sec(self, calls_in_cycle: int = 1) -> float:
         """Computes minimum condition-poll cycle seconds from active KIS API TPS."""
-        return compute_condition_poll_min_cycle_sec(self.limiter.rate, calls_in_cycle=calls_in_cycle)
+        return compute_condition_poll_min_cycle_sec(
+            self.limiter.rate, calls_in_cycle=calls_in_cycle
+        )
 
     def set_market_open_time(self, market_open_time: time) -> None:
         """Updates regular-session open time (e.g., 10:00 on CSAT/New Year days)."""
@@ -102,7 +107,10 @@ class KisConditionSearchAdapter(IConditionSearchPort):
                 self._last_dropped_log_key[seq_key] = dedup_key
                 logger.info(
                     "poll_candidates(seq=%s) filtered non-6digit symbols: raw_count=%d kept=%d dropped=%s",
-                    seq_key, len(raw_rows), len(candidates), dropped_codes[:10],
+                    seq_key,
+                    len(raw_rows),
+                    len(candidates),
+                    dropped_codes[:10],
                 )
         return candidates
 
@@ -226,12 +234,16 @@ class KisConditionSearchAdapter(IConditionSearchPort):
             )
         return parsed
 
-    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> list[MinuteBar]:
+    async def get_recent_minute_bars(
+        self, symbol: str, as_of: datetime, limit: int = 30
+    ) -> list[MinuteBar]:
         """Fetches regular-session (>= market_open_time, volume > 0) 1m bars up to `as_of`."""
         to_hour = as_of.strftime("%H%M%S")
         fn = self.client.get_today_minute_bars
         # Disable internal fallback on real KISRestClient so ordered divs never double-loop (e.g. UN->J then J->UN).
-        disable_inner_fallback = getattr(fn, "__func__", None) is KISRestClient.get_today_minute_bars
+        disable_inner_fallback = (
+            getattr(fn, "__func__", None) is KISRestClient.get_today_minute_bars
+        )
         parsed: list[MinuteBar] = []
         for m_div in self.venue.minute_bar_divs(symbol):
             try:
@@ -242,7 +254,9 @@ class KisConditionSearchAdapter(IConditionSearchPort):
                 else:
                     raw_bars = await asyncio.to_thread(fn, symbol, to_hour, m_div)
             except Exception as exc:
-                logger.warning("get_today_minute_bars(%s, %s) failed: %s", symbol, m_div, exc, exc_info=True)
+                logger.warning(
+                    "get_today_minute_bars(%s, %s) failed: %s", symbol, m_div, exc, exc_info=True
+                )
                 continue
             if not raw_bars:
                 continue

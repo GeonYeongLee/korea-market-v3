@@ -7,6 +7,7 @@ Verifies:
   3. Strategy evaluation logging (Scanner, Entry, Exit) with complete numeric metrics.
   4. Execution lifecycle logging with order fill slippage (KRW and bp) and latencies.
 """
+
 import json
 from unittest.mock import MagicMock, patch
 
@@ -159,12 +160,43 @@ def test_psearch_successful_polls_compact_to_minute_summary(tmp_path):
     tm.set_audit_enabled(True)
     endpoint = "/uapi/domestic-stock/v1/quotations/psearch-result"
 
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=200, rt_cd="0", latency_ms=42.0)
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "1"}, status_code=200, rt_cd="1", latency_ms=55.0, extra={"msg_cd": "MCA05918"})
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=200, rt_cd="0", latency_ms=61.0)
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "0"},
+        status_code=200,
+        rt_cd="0",
+        latency_ms=42.0,
+    )
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "1"},
+        status_code=200,
+        rt_cd="1",
+        latency_ms=55.0,
+        extra={"msg_cd": "MCA05918"},
+    )
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "0"},
+        status_code=200,
+        rt_cd="0",
+        latency_ms=61.0,
+    )
 
     # Error records still land immediately and carry the running poll counts.
-    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=500, rt_cd="1", msg1="server error", latency_ms=10.0, extra={"msg_cd": "MCA00000"})
+    tm.record_api_call(
+        endpoint=endpoint,
+        method="GET",
+        params={"seq": "0"},
+        status_code=500,
+        rt_cd="1",
+        msg1="server error",
+        latency_ms=10.0,
+        extra={"msg_cd": "MCA00000"},
+    )
 
     tm.flush()
 
@@ -185,7 +217,3 @@ def test_psearch_successful_polls_compact_to_minute_summary(tmp_path):
     assert summary["max_latency"] == 61.0
     assert summary["last_rt"] == "0"
     assert summary["minute"]
-
-
-
-

@@ -2,6 +2,7 @@
 Unified Async Trading Loop for Korea Market v4 (Live & Backtest).
 Communicates strictly through `v4/interfaces.py` ports and `CompositeStrategyV4`.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +80,9 @@ class UnifiedTradingRunner:
         self.is_live_tick_driven = is_live_tick_driven
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
         self.condition_poll_interval_sec: float | None = (
-            max(0.0, float(condition_poll_interval_sec)) if condition_poll_interval_sec is not None else None
+            max(0.0, float(condition_poll_interval_sec))
+            if condition_poll_interval_sec is not None
+            else None
         )
         self.screener: IScreenerPort | None = screener
         self.position_store: IPositionStore | None = position_store
@@ -137,16 +140,24 @@ class UnifiedTradingRunner:
                 calls_before = int(getattr(self.condition_search, "rest_call_count", 0))
                 try:
                     await process_condition_candidates(
-                        self.strategy, self.condition_search, self.feed,
-                        self._day_features, self._day_prev_closes, now_dt, seq,
-                        audit_sink=self.audit_sink, should_abort=self._should_abort_condition_poll,
+                        self.strategy,
+                        self.condition_search,
+                        self.feed,
+                        self._day_features,
+                        self._day_prev_closes,
+                        now_dt,
+                        seq,
+                        audit_sink=self.audit_sink,
+                        should_abort=self._should_abort_condition_poll,
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     logger.error("Condition poll loop error: %s", exc, exc_info=True)
                 elapsed = max(0.0, pytime.monotonic() - cycle_start)
-                calls_in_cycle = max(1, int(getattr(self.condition_search, "rest_call_count", 0)) - calls_before)
+                calls_in_cycle = max(
+                    1, int(getattr(self.condition_search, "rest_call_count", 0)) - calls_before
+                )
                 compute_min_cycle = getattr(self.condition_search, "compute_min_cycle_sec", None)
                 target_cycle = (
                     max(self.condition_poll_interval_sec, float(compute_min_cycle(calls_in_cycle)))
@@ -156,14 +167,20 @@ class UnifiedTradingRunner:
                 min_yield = 0.05 if target_cycle >= 0.1 else 0.0
                 await self.clock.sleep(max(min_yield, target_cycle - elapsed))
             else:
-                await self.clock.sleep(min(0.25, max(0.05, self.condition_poll_interval_sec or 0.25)))
+                await self.clock.sleep(
+                    min(0.25, max(0.05, self.condition_poll_interval_sec or 0.25))
+                )
 
-    async def run(self, start_date: date | None = None, end_date: date | None = None) -> list[TradeRecord]:
+    async def run(
+        self, start_date: date | None = None, end_date: date | None = None
+    ) -> list[TradeRecord]:
         await self.feed.start()
         self._running = True
         poll_task: asyncio.Task[None] | None = None
         if self.condition_poll_interval_sec is not None and self.screener is None:
-            poll_task = asyncio.create_task(self._condition_poll_loop(), name=f"ConditionPoll_{self.strategy.strategy_id}")
+            poll_task = asyncio.create_task(
+                self._condition_poll_loop(), name=f"ConditionPoll_{self.strategy.strategy_id}"
+            )
         try:
             async for ev in self.feed.stream_events(start_date=start_date, end_date=end_date):
                 try:
@@ -171,7 +188,9 @@ class UnifiedTradingRunner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    logger.error("Event dispatch error (%s): %s", type(ev).__name__, exc, exc_info=True)
+                    logger.error(
+                        "Event dispatch error (%s): %s", type(ev).__name__, exc, exc_info=True
+                    )
             await self.finish_run()
         finally:
             self._running = False

@@ -3,6 +3,7 @@ Entry Contract Verifier.
 Validates IEntryComponent components for ghost-bar lookahead zero, statutory KRX tick conformance,
 collar-cap slippage defense, and single-fire daily execution.
 """
+
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -49,7 +50,9 @@ class EntryContractVerifier:
 
         # Baseline: High breakout (+5%), close finishes near high (+4.8%)
         entry.on_day_open(d)
-        bar_bull = self._create_bar("005930", open_p=50000.0, high_p=52500.0, low_p=49800.0, close_p=52400.0)
+        bar_bull = self._create_bar(
+            "005930", open_p=50000.0, high_p=52500.0, low_p=49800.0, close_p=52400.0
+        )
         sig_baseline = entry.evaluate_entry("005930", bar_bull)
 
         if sig_baseline is None:
@@ -62,7 +65,9 @@ class EntryContractVerifier:
 
         # Ghost Tampered: Same breakout high, but future close finishes in a crash (-3.0%)
         entry.on_day_open(d)
-        bar_tampered = self._create_bar("005930", open_p=50000.0, high_p=52500.0, low_p=48500.0, close_p=48500.0)
+        bar_tampered = self._create_bar(
+            "005930", open_p=50000.0, high_p=52500.0, low_p=48500.0, close_p=48500.0
+        )
         sig_tampered = entry.evaluate_entry("005930", bar_tampered)
 
         if sig_tampered is None:
@@ -98,19 +103,21 @@ class EntryContractVerifier:
         """
         d = date(2024, 10, 21)
         test_prices = [
-            (1_500.0, 1),       # Tier 1: < 2,000 KRW (1 KRW)
-            (3_500.0, 5),       # Tier 2: 2,000 ~ 5,000 KRW (5 KRW)
-            (12_350.0, 10),     # Tier 3: 5,000 ~ 20,000 KRW (10 KRW)
-            (34_500.0, 50),     # Tier 4: 20,000 ~ 50,000 KRW (50 KRW)
-            (87_500.0, 100),    # Tier 5: 50,000 ~ 200,000 KRW (100 KRW)
-            (345_000.0, 500),   # Tier 6: 200,000 ~ 500,000 KRW (500 KRW)
-            (789_000.0, 1_000), # Tier 7: >= 500,000 KRW (1,000 KRW)
+            (1_500.0, 1),  # Tier 1: < 2,000 KRW (1 KRW)
+            (3_500.0, 5),  # Tier 2: 2,000 ~ 5,000 KRW (5 KRW)
+            (12_350.0, 10),  # Tier 3: 5,000 ~ 20,000 KRW (10 KRW)
+            (34_500.0, 50),  # Tier 4: 20,000 ~ 50,000 KRW (50 KRW)
+            (87_500.0, 100),  # Tier 5: 50,000 ~ 200,000 KRW (100 KRW)
+            (345_000.0, 500),  # Tier 6: 200,000 ~ 500,000 KRW (500 KRW)
+            (789_000.0, 1_000),  # Tier 7: >= 500,000 KRW (1,000 KRW)
         ]
 
         for open_p, _expected_tick in test_prices:
             entry.on_day_open(d)
             high_p = open_p * 1.06  # +6% breakout
-            bar = self._create_bar("005930", open_p=open_p, high_p=high_p, low_p=open_p * 0.99, close_p=high_p)
+            bar = self._create_bar(
+                "005930", open_p=open_p, high_p=high_p, low_p=open_p * 0.99, close_p=high_p
+            )
             sig = entry.evaluate_entry("005930", bar)
 
             if not sig:
@@ -157,7 +164,9 @@ class EntryContractVerifier:
         """
         d = date(2024, 10, 21)
         entry.on_day_open(d)
-        bar = self._create_bar("005930", open_p=50000.0, high_p=53000.0, low_p=49800.0, close_p=52500.0)
+        bar = self._create_bar(
+            "005930", open_p=50000.0, high_p=53000.0, low_p=49800.0, close_p=52500.0
+        )
         sig = entry.evaluate_entry("005930", bar)
 
         if not sig:

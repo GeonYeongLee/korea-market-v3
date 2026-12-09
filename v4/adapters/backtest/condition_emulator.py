@@ -3,6 +3,7 @@ Causal Backtest HTS Condition Search & Snapshot Emulator for Korea Market v4.
 Implements `IConditionSearchPort` with zero lookahead, strict 08:00 premarket
 isolation for `day_open`/`krx_day_low`, and `seq="0"` vs `seq="1"` surge semantics.
 """
+
 from __future__ import annotations
 
 import math
@@ -62,7 +63,9 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
     async def prepare_day(self, trade_date: date, day_idx: DayBarIndex | None = None) -> None:
         """Initializes day index and loads causal prev_close / NXT metadata."""
-        if self._state.current_date != trade_date or (day_idx is not None and self._state.day_idx is not day_idx):
+        if self._state.current_date != trade_date or (
+            day_idx is not None and self._state.day_idx is not day_idx
+        ):
             self._state.reset(trade_date, day_idx)
         await self._ensure_day_metadata(trade_date)
 
@@ -91,7 +94,11 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         st = self._state
         if st.day_idx is None or st.current_date != d:
             day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
-            idx = self.day_store.get_or_load(day_dir, d) if Path(day_dir).is_dir() else DayBarIndex(trade_date=d)
+            idx = (
+                self.day_store.get_or_load(day_dir, d)
+                if Path(day_dir).is_dir()
+                else DayBarIndex(trade_date=d)
+            )
             st.reset(d, idx)
 
         if st.current_min is not None and target_min < st.current_min:
@@ -107,17 +114,35 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         return (bar.high - bar.open) / bar.open >= self.min_surge_pct
 
     def _build_candidate(
-        self, sym: str, m_dt: datetime, as_of: datetime, seq: str,
-        day_open: float, prev_close: float, krx_day_low: float, prior_low: float,
-        curr_bar: MinuteBar | None, curr_ok: bool, prev_ok: bool,
+        self,
+        sym: str,
+        m_dt: datetime,
+        as_of: datetime,
+        seq: str,
+        day_open: float,
+        prev_close: float,
+        krx_day_low: float,
+        prior_low: float,
+        curr_bar: MinuteBar | None,
+        curr_ok: bool,
+        prev_ok: bool,
     ) -> ConditionCandidate:
         st = self._state
         cur_p = curr_bar.close if curr_bar is not None else st.latest_reg_price.get(sym, day_open)
-        chgrate = ((cur_p - prev_close) / prev_close * 100.0) if (prev_close > 0.0 and cur_p > 0.0) else 0.0
+        chgrate = (
+            ((cur_p - prev_close) / prev_close * 100.0)
+            if (prev_close > 0.0 and cur_p > 0.0)
+            else 0.0
+        )
         return ConditionCandidate(
-            symbol=sym, name=sym, day_open=day_open, krx_day_low=krx_day_low,
-            prior_krx_day_low=prior_low, krx_cum_turnover=st.cum_turnover.get(sym, 0.0),
-            current_price=cur_p, prev_close=prev_close,
+            symbol=sym,
+            name=sym,
+            day_open=day_open,
+            krx_day_low=krx_day_low,
+            prior_krx_day_low=prior_low,
+            krx_cum_turnover=st.cum_turnover.get(sym, 0.0),
+            current_price=cur_p,
+            prev_close=prev_close,
             bar_open=curr_bar.open if curr_bar is not None else 0.0,
             bar_high=curr_bar.high if curr_bar is not None else 0.0,
             bar_low=curr_bar.low if curr_bar is not None else 0.0,
@@ -125,8 +150,12 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
             bar_volume=curr_bar.volume if curr_bar is not None else 0,
             bar_turnover=curr_bar.turnover if curr_bar is not None else 0.0,
             bar_dt=curr_bar.dt if curr_bar is not None else m_dt,
-            curr_bar_surge_ok=curr_ok, prev_bar_surge_ok=prev_ok,
-            is_nxt_eligible=self._nxt_flags.get(sym), seq=seq, as_of=as_of, chgrate=chgrate,
+            curr_bar_surge_ok=curr_ok,
+            prev_bar_surge_ok=prev_ok,
+            is_nxt_eligible=self._nxt_flags.get(sym),
+            seq=seq,
+            as_of=as_of,
+            chgrate=chgrate,
         )
 
     async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
@@ -150,14 +179,24 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
             prev_close = self._prev_closes.get(sym, 0.0)
             if prev_close > 0.0 and (self.min_gap_pct is not None or self.max_gap_pct is not None):
                 gap = (day_open - prev_close) / prev_close
-                if not math.isfinite(gap) or (self.min_gap_pct is not None and gap < self.min_gap_pct) or (
-                    self.max_gap_pct is not None and gap > self.max_gap_pct
+                if (
+                    not math.isfinite(gap)
+                    or (self.min_gap_pct is not None and gap < self.min_gap_pct)
+                    or (self.max_gap_pct is not None and gap > self.max_gap_pct)
                 ):
                     continue
 
             krx_day_low = st.krx_day_low.get(sym, 0.0)
-            prior_low = st.prior_low_before_min.get(sym, 0.0) if st.last_reg_min.get(sym) == m_dt else krx_day_low
-            mae_low = (prior_low if prior_low > 0.0 else day_open) if (self.execution_mode == "optimistic" and self.optimistic_prior_mae) else krx_day_low
+            prior_low = (
+                st.prior_low_before_min.get(sym, 0.0)
+                if st.last_reg_min.get(sym) == m_dt
+                else krx_day_low
+            )
+            mae_low = (
+                (prior_low if prior_low > 0.0 else day_open)
+                if (self.execution_mode == "optimistic" and self.optimistic_prior_mae)
+                else krx_day_low
+            )
             if self.max_mae_pct is not None and mae_low > 0.0:
                 mae = (mae_low - day_open) / day_open
                 if not math.isfinite(mae) or mae < self.max_mae_pct:
@@ -165,8 +204,10 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
             bars = st.reg_bars_by_sym.get(sym, ())
             curr_bar = bars[-1] if (bars and bars[-1].dt == m_dt) else None
-            prev_bar = bars[-1] if (bars and bars[-1].dt == prev_m_dt) else (
-                bars[-2] if (len(bars) >= 2 and bars[-2].dt == prev_m_dt) else None
+            prev_bar = (
+                bars[-1]
+                if (bars and bars[-1].dt == prev_m_dt)
+                else (bars[-2] if (len(bars) >= 2 and bars[-2].dt == prev_m_dt) else None)
             )
             curr_ok = self._bar_surged(curr_bar)
             prev_ok = self._bar_surged(prev_bar, min_time=open_plus_1m)
@@ -175,7 +216,17 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
             out.append(
                 self._build_candidate(
-                    sym, m_dt, as_of, seq, day_open, prev_close, krx_day_low, prior_low, curr_bar, curr_ok, prev_ok
+                    sym,
+                    m_dt,
+                    as_of,
+                    seq,
+                    day_open,
+                    prev_close,
+                    krx_day_low,
+                    prior_low,
+                    curr_bar,
+                    curr_ok,
+                    prev_ok,
                 )
             )
 

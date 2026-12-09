@@ -3,6 +3,7 @@ Exit Policy Contract Verifier.
 Validates IExitComponent components for ratchet SL monotonicity, ambiguous bar defense,
 and 15:15 hard timeout liquidation.
 """
+
 from __future__ import annotations
 
 from datetime import datetime, time
@@ -31,7 +32,15 @@ class ExitContractVerifier:
             high_water_mark=avg_price,
             entry_dt=dt,
             phase=1,
-            metadata={"ref_bar": {"open": 50000.0, "high": 52500.0, "low": 49800.0, "close": 52000.0, "dt": dt}},
+            metadata={
+                "ref_bar": {
+                    "open": 50000.0,
+                    "high": 52500.0,
+                    "low": 49800.0,
+                    "close": 52000.0,
+                    "dt": dt,
+                }
+            },
         )
 
     def verify_ratchet_sl_monotonicity(self, exit_policy: IExitComponent) -> ContractCheckResult:
@@ -56,22 +65,30 @@ class ExitContractVerifier:
 
         # Multi-stage price path:
         # Step 1: Promotion to Phase 2 (Bar 1 at 09:03)
-        bar_p2 = MinuteBar("005930", datetime(2024, 10, 21, 9, 3), 52000.0, 52800.0, 51800.0, 52500.0, 5000)
+        bar_p2 = MinuteBar(
+            "005930", datetime(2024, 10, 21, 9, 3), 52000.0, 52800.0, 51800.0, 52500.0, 5000
+        )
         exit_policy.evaluate_exit(pos, bar_p2)
         recorded_sls.append(pos.stop_loss_price)
 
         # Step 2: High surge (+4.0%) -> Triggers Step-1 trailing lock
-        bar_surge = MinuteBar("005930", datetime(2024, 10, 21, 9, 4), 52500.0, 53500.0, 52400.0, 53200.0, 8000)
+        bar_surge = MinuteBar(
+            "005930", datetime(2024, 10, 21, 9, 4), 52500.0, 53500.0, 52400.0, 53200.0, 8000
+        )
         exit_policy.evaluate_exit(pos, bar_surge)
         recorded_sls.append(pos.stop_loss_price)
 
         # Step 3: Sharp intraday pullback (price drops but remains above locked SL)
-        bar_drop = MinuteBar("005930", datetime(2024, 10, 21, 9, 5), 53200.0, 53200.0, 50800.0, 51000.0, 7000)
+        bar_drop = MinuteBar(
+            "005930", datetime(2024, 10, 21, 9, 5), 53200.0, 53200.0, 50800.0, 51000.0, 7000
+        )
         exit_policy.evaluate_exit(pos, bar_drop)
         recorded_sls.append(pos.stop_loss_price)
 
         # Step 4: High volatility sawtooth
-        bar_sawtooth = MinuteBar("005930", datetime(2024, 10, 21, 9, 6), 51000.0, 52000.0, 50600.0, 51500.0, 6000)
+        bar_sawtooth = MinuteBar(
+            "005930", datetime(2024, 10, 21, 9, 6), 51000.0, 52000.0, 50600.0, 51500.0, 6000
+        )
         exit_policy.evaluate_exit(pos, bar_sawtooth)
         recorded_sls.append(pos.stop_loss_price)
 
@@ -118,9 +135,9 @@ class ExitContractVerifier:
         # Price 50,000 -> SL is -2.0% (49,000). Ambiguous bar has High=53,000 (+6%), Low=48,000 (-4%)
         ambiguous_bar = MinuteBar(
             symbol="005930",
-            dt=datetime(2024, 10, 21, 9, 2), # Bar 0 in-flight
+            dt=datetime(2024, 10, 21, 9, 2),  # Bar 0 in-flight
             open=50000.0,
-            high=53500.0, # +7.0% (Would trigger any TP)
+            high=53500.0,  # +7.0% (Would trigger any TP)
             low=48000.0,  # -4.0% (Touches Emergency SL 49,000)
             close=52000.0,
             volume=20000,
@@ -146,7 +163,11 @@ class ExitContractVerifier:
                 message=f"Pessimistic failure: Take-profit was awarded on ambiguous bar ({sig.reason}).",
             )
 
-        if "SL" not in reason_upper and "STOP" not in reason_upper and "EMERGENCY" not in reason_upper:
+        if (
+            "SL" not in reason_upper
+            and "STOP" not in reason_upper
+            and "EMERGENCY" not in reason_upper
+        ):
             return ContractCheckResult(
                 category="Exit",
                 name="Ambiguous Bar Pessimistic Defense",
@@ -176,7 +197,15 @@ class ExitContractVerifier:
         # 1 minute before cutoff -> Position is healthy, no timeout expected
         pre_minute = timeout.minute - 1 if timeout.minute > 0 else 59
         pre_hour = timeout.hour if timeout.minute > 0 else timeout.hour - 1
-        bar_pre = MinuteBar("005930", datetime(2024, 10, 21, pre_hour, pre_minute), 51000.0, 51200.0, 50900.0, 51100.0, 1000)
+        bar_pre = MinuteBar(
+            "005930",
+            datetime(2024, 10, 21, pre_hour, pre_minute),
+            51000.0,
+            51200.0,
+            50900.0,
+            51100.0,
+            1000,
+        )
         sig_pre = exit_policy.evaluate_exit(pos, bar_pre)
         if sig_pre and "TIMEOUT" in sig_pre.reason.upper():
             return ContractCheckResult(
@@ -187,7 +216,15 @@ class ExitContractVerifier:
             )
 
         # At cutoff -> Hard timeout MUST trigger
-        bar_timeout = MinuteBar("005930", datetime(2024, 10, 21, timeout.hour, timeout.minute), 51000.0, 51200.0, 50900.0, 51100.0, 1000)
+        bar_timeout = MinuteBar(
+            "005930",
+            datetime(2024, 10, 21, timeout.hour, timeout.minute),
+            51000.0,
+            51200.0,
+            50900.0,
+            51100.0,
+            1000,
+        )
         sig_timeout = exit_policy.evaluate_exit(pos, bar_timeout)
 
         if not sig_timeout:

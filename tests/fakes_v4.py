@@ -1,4 +1,5 @@
 """In-memory fake ports implementing v4/interfaces.py for deterministic unit/integration tests."""
+
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
@@ -92,7 +93,9 @@ class FakeConditionSearch(IConditionSearchPort):
         self.snapshot_calls.append(symbol)
         return self.snapshots.get(symbol)
 
-    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> list[MinuteBar]:
+    async def get_recent_minute_bars(
+        self, symbol: str, as_of: datetime, limit: int = 30
+    ) -> list[MinuteBar]:
         self.recent_bar_calls.append(symbol)
         return list(self.recent_bars.get(symbol, []))[-limit:]
 
@@ -113,7 +116,11 @@ class FakeFeed(IRealtimeFeedPort):
         self.stopped = True
 
     async def subscribe(self, symbol: str, is_nxt: bool | None = None) -> bool:
-        if symbol not in self.subscriptions and self.max_subscriptions is not None and len(self.subscriptions) >= self.max_subscriptions:
+        if (
+            symbol not in self.subscriptions
+            and self.max_subscriptions is not None
+            and len(self.subscriptions) >= self.max_subscriptions
+        ):
             return False
         self.subscriptions[symbol] = is_nxt
         return True
@@ -161,7 +168,12 @@ class FakeBroker(IBrokerPort):
 
     def get_balance(self) -> AccountBalance:
         eq = self.cash + sum(p.current_price * p.quantity for p in self.positions.values())
-        return AccountBalance(total_equity=eq, cash=self.cash, positions=dict(self.positions), initial_capital=self.initial_capital)
+        return AccountBalance(
+            total_equity=eq,
+            cash=self.cash,
+            positions=dict(self.positions),
+            initial_capital=self.initial_capital,
+        )
 
     def get_positions(self) -> dict[str, Position]:
         return dict(self.positions)
@@ -192,7 +204,9 @@ class FakeBroker(IBrokerPort):
         if pos:
             pos.current_price = bar.close
             pos.high_water_mark = max(pos.high_water_mark, bar.high)
-            pos.low_water_mark = min(pos.low_water_mark, bar.low) if pos.low_water_mark > 0 else bar.low
+            pos.low_water_mark = (
+                min(pos.low_water_mark, bar.low) if pos.low_water_mark > 0 else bar.low
+            )
 
     def on_tick(self, tick: TickEvent) -> None:
         self.latest_prices[tick.symbol] = tick.price
@@ -201,7 +215,9 @@ class FakeBroker(IBrokerPort):
         if pos:
             pos.current_price = tick.price
             pos.high_water_mark = max(pos.high_water_mark, tick.price)
-            pos.low_water_mark = min(pos.low_water_mark, tick.price) if pos.low_water_mark > 0 else tick.price
+            pos.low_water_mark = (
+                min(pos.low_water_mark, tick.price) if pos.low_water_mark > 0 else tick.price
+            )
 
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
         self.submitted_requests.append(req)
@@ -212,18 +228,38 @@ class FakeBroker(IBrokerPort):
         dt = req.created_at or self._current_dt or datetime.now()
 
         if req.side == OrderSide.BUY and self.buy_outcomes.get(req.symbol) == OrderStatus.REJECTED:
-            ev = OrderEvent(order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.REJECTED, dt=dt, message="TEST_REJECT")
+            ev = OrderEvent(
+                order_id=oid,
+                symbol=req.symbol,
+                side=req.side,
+                status=OrderStatus.REJECTED,
+                dt=dt,
+                message="TEST_REJECT",
+            )
             if self.emit_on_submit:
                 self.emit(ev)
             return ev
         if req.side == OrderSide.BUY and self.buy_outcomes.get(req.symbol) == OrderStatus.PENDING:
-            ev = OrderEvent(order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.PENDING, requested_price=req.price or 0.0, requested_quantity=req.quantity, unfilled_quantity=req.quantity, submitted_at=dt, dt=dt, tag=req.tag)
+            ev = OrderEvent(
+                order_id=oid,
+                symbol=req.symbol,
+                side=req.side,
+                status=OrderStatus.PENDING,
+                requested_price=req.price or 0.0,
+                requested_quantity=req.quantity,
+                unfilled_quantity=req.quantity,
+                submitted_at=dt,
+                dt=dt,
+                tag=req.tag,
+            )
             self.pending[oid] = ev
             if self.emit_on_submit:
                 self.emit(ev)
             return ev
 
-        base = req.price if (req.price and req.price > 0) else self.latest_prices.get(req.symbol, 0.0)
+        base = (
+            req.price if (req.price and req.price > 0) else self.latest_prices.get(req.symbol, 0.0)
+        )
         fill_p = (
             round_to_krx_tick(base * (1.0 + self.slippage_rate), "BUY", "ceil")
             if req.side == OrderSide.BUY
@@ -235,15 +271,50 @@ class FakeBroker(IBrokerPort):
         net_pnl = 0.0
         if req.side == OrderSide.BUY:
             self.cash -= amt + comm
-            self.positions[req.symbol] = Position(symbol=req.symbol, quantity=req.quantity, avg_price=fill_p, current_price=fill_p, entry_dt=dt)
+            self.positions[req.symbol] = Position(
+                symbol=req.symbol,
+                quantity=req.quantity,
+                avg_price=fill_p,
+                current_price=fill_p,
+                entry_dt=dt,
+            )
         else:
             self.cash += amt - comm - tax
             pos = self.positions.pop(req.symbol, None)
             if pos:
                 gross = (fill_p - pos.avg_price) * pos.quantity
                 net_pnl = gross - comm - tax - (pos.avg_price * pos.quantity * self.comm_rate)
-                self.completed_trades.append(TradeRecord(len(self.completed_trades) + 1, req.symbol, pos.entry_dt or dt, dt, pos.avg_price, fill_p, pos.quantity, "BUY", gross, net_pnl, (fill_p - pos.avg_price) / pos.avg_price, 0.0, req.tag))
-        ev = OrderEvent(order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.FILLED, filled_price=fill_p, filled_quantity=req.quantity, cum_filled_quantity=req.quantity, commission=comm, tax=tax, net_pnl=net_pnl, dt=dt, tag=req.tag)
+                self.completed_trades.append(
+                    TradeRecord(
+                        len(self.completed_trades) + 1,
+                        req.symbol,
+                        pos.entry_dt or dt,
+                        dt,
+                        pos.avg_price,
+                        fill_p,
+                        pos.quantity,
+                        "BUY",
+                        gross,
+                        net_pnl,
+                        (fill_p - pos.avg_price) / pos.avg_price,
+                        0.0,
+                        req.tag,
+                    )
+                )
+        ev = OrderEvent(
+            order_id=oid,
+            symbol=req.symbol,
+            side=req.side,
+            status=OrderStatus.FILLED,
+            filled_price=fill_p,
+            filled_quantity=req.quantity,
+            cum_filled_quantity=req.quantity,
+            commission=comm,
+            tax=tax,
+            net_pnl=net_pnl,
+            dt=dt,
+            tag=req.tag,
+        )
         if self.emit_on_submit:
             self.emit(ev)
         return ev
@@ -252,7 +323,14 @@ class FakeBroker(IBrokerPort):
         pend = self.pending.pop(order_id, None)
         if pend is None:
             return False
-        ev = OrderEvent(order_id=order_id, symbol=pend.symbol, side=pend.side, status=OrderStatus.CANCELLED, cum_filled_quantity=pend.cum_filled_quantity, dt=self._current_dt)
+        ev = OrderEvent(
+            order_id=order_id,
+            symbol=pend.symbol,
+            side=pend.side,
+            status=OrderStatus.CANCELLED,
+            cum_filled_quantity=pend.cum_filled_quantity,
+            dt=self._current_dt,
+        )
         self.emit(ev)
         return True
 
@@ -268,7 +346,9 @@ class FakeBroker(IBrokerPort):
         return []
 
 
-def make_v4_strategy(mode: str = "pessimistic", max_pos: int = 2, shift: bool = True) -> CompositeStrategyV4:
+def make_v4_strategy(
+    mode: str = "pessimistic", max_pos: int = 2, shift: bool = True
+) -> CompositeStrategyV4:
     return CompositeStrategyV4(
         scanner=AllWeatherScannerV4(shift_to_market_open=shift, execution_mode=mode),
         entry=AllWeatherEntryV4(shift_to_market_open=shift),

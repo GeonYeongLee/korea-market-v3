@@ -2,6 +2,7 @@
 Order, Signal, Position & Account Data Models for Korea Market v4.
 Slotted dataclasses and str-Enums shared across broker adapters, strategy components, and audit harness.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ class OrderStatus(StrEnum):
 @dataclass(slots=True)
 class EntrySignal:
     """Emitted by IEntryComponent when entry conditions hold."""
+
     symbol: str
     dt: datetime
     trigger_price: float
@@ -48,6 +50,7 @@ class EntrySignal:
 @dataclass(slots=True)
 class ExitSignal:
     """Emitted by IExitComponent when a position must be liquidated."""
+
     symbol: str
     dt: datetime
     order_type: OrderType = OrderType.MARKET
@@ -69,6 +72,7 @@ class OrderRequest:
       in backtest, `price > 0` (e.g. stop/timeout target or bar ref) is used as the
       deterministic base reference before adverse slippage + tick rounding.
     """
+
     symbol: str
     side: OrderSide
     order_type: OrderType
@@ -90,6 +94,7 @@ class OrderEvent:
     `net_pnl` MUST be populated on `SELL` `FILLED` events in both backtest and live
     (`gross_pnl - sell_commission - sell_tax - pro_rata_buy_commission`) for `IRiskGuard`.
     """
+
     order_id: str
     symbol: str
     side: OrderSide
@@ -118,6 +123,7 @@ class Position:
     `phase == 1`: Bar 0 in-flight (ONLY `GRACE_EMERGENCY_SL` permitted).
     `phase == 2`: Bar 1+ completed ref bar (`LOCKED_SL`, `SMART_STEP_UP`, `HARD_TIMEOUT_1521`).
     """
+
     symbol: str
     quantity: int = 0
     avg_price: float = 0.0
@@ -143,12 +149,17 @@ class Position:
 
     @property
     def return_pct(self) -> float:
-        return ((self.current_price - self.avg_price) / self.avg_price) if self.avg_price > 0.0 else 0.0
+        return (
+            ((self.current_price - self.avg_price) / self.avg_price)
+            if self.avg_price > 0.0
+            else 0.0
+        )
 
 
 @dataclass(slots=True)
 class AccountBalance:
     """Account cash & mark-to-market equity snapshot."""
+
     total_equity: float
     cash: float
     positions: dict[str, Position] = field(default_factory=dict)
@@ -158,6 +169,7 @@ class AccountBalance:
 @dataclass(slots=True)
 class TradeRecord:
     """Completed round-trip trade record for reconciliation and metrics."""
+
     trade_id: int
     symbol: str
     entry_dt: datetime

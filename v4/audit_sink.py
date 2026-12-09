@@ -2,6 +2,7 @@
 Structured Audit Trail Sinks for Korea Market v4 (Live & Backtest).
 Provides `NullAuditSink` (zero-overhead no-op) and `JsonlAuditSink` (compact JSONL).
 """
+
 from __future__ import annotations
 
 import json
@@ -48,7 +49,12 @@ class JsonlAuditSink(IAuditSink):
             if symbol:
                 payload["symbol"] = symbol
             payload.update(data)
-            self._fp.write(json.dumps(_compact_value(payload), ensure_ascii=False, separators=(",", ":"), default=str) + "\n")
+            self._fp.write(
+                json.dumps(
+                    _compact_value(payload), ensure_ascii=False, separators=(",", ":"), default=str
+                )
+                + "\n"
+            )
             if event_type in ("ENTRY_SIGNAL", "ORDER_EVENT"):
                 self._fp.flush()
         except Exception as exc:

@@ -1,6 +1,7 @@
 """
 Unit tests for trade reporter: symbol mapping, CSV export, and Rich table rendering.
 """
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -76,10 +77,21 @@ def test_export_trades_to_csv(tmp_path):
 
     header = lines[0].split(",")
     expected_headers = [
-        "trade_id", "symbol", "name", "entry_dt", "entry_price",
-        "exit_dt", "exit_price", "quantity", "holding_min",
-        "return_pct", "gross_pnl", "net_pnl", "exit_reason",
-        "mae_pct", "mfe_pct",
+        "trade_id",
+        "symbol",
+        "name",
+        "entry_dt",
+        "entry_price",
+        "exit_dt",
+        "exit_price",
+        "quantity",
+        "holding_min",
+        "return_pct",
+        "gross_pnl",
+        "net_pnl",
+        "exit_reason",
+        "mae_pct",
+        "mfe_pct",
     ]
     assert header == expected_headers
     assert len(lines) == 3  # Header + 2 trades

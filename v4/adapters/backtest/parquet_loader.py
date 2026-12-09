@@ -4,6 +4,7 @@ Reads `YYYYMMDD/*.parquet`, accumulates canonical integrated `cum_turnover`
 starting from 08:00:00, separates regular-session bars (>= market_open_time),
 and sorts per minute by `(dt ASC, turnover DESC, symbol ASC)`.
 """
+
 from __future__ import annotations
 
 import logging
@@ -76,9 +77,18 @@ class DayBarIndex:
         b = self._bar_cache.get(idx)
         if b is None:
             b = MinuteBar(
-                symbol=self.syms[idx], dt=self.dts[idx], open=self.opens[idx], high=self.highs[idx],
-                low=self.lows[idx], close=self.closes[idx], volume=self.vols[idx], turnover=self.tos[idx],
-                vwap=self.vwaps[idx], cum_turnover=self.cum_tos[idx], is_premarket=self.is_pms[idx], source="parquet",
+                symbol=self.syms[idx],
+                dt=self.dts[idx],
+                open=self.opens[idx],
+                high=self.highs[idx],
+                low=self.lows[idx],
+                close=self.closes[idx],
+                volume=self.vols[idx],
+                turnover=self.tos[idx],
+                vwap=self.vwaps[idx],
+                cum_turnover=self.cum_tos[idx],
+                is_premarket=self.is_pms[idx],
+                source="parquet",
             )
             self._bar_cache[idx] = b
         return b
@@ -165,7 +175,9 @@ def _read_day_table(
             try:
                 return _query_dataset([packed_path], trade_date, columns, symbols)
             except (pa.ArrowInvalid, OSError) as exc:
-                logger.warning(f"Packed parquet read failed ({packed_path}): {exc}; falling back to raw dir.")
+                logger.warning(
+                    f"Packed parquet read failed ({packed_path}): {exc}; falling back to raw dir."
+                )
     if not Path(day_dir).is_dir():
         return None
     files = [str(p) for p in Path(day_dir).iterdir() if p.name.endswith(".parquet")]
@@ -176,7 +188,9 @@ def _read_day_table(
     try:
         return _query_dataset(files, trade_date, columns, symbols)
     except (pa.ArrowInvalid, OSError) as exc:
-        logger.warning(f"Parquet batch read failed in {day_dir} ({exc}); filtering corrupted files.")
+        logger.warning(
+            f"Parquet batch read failed in {day_dir} ({exc}); filtering corrupted files."
+        )
         valid = [p for p in files if _has_parquet_magic(p)]
         if not valid:
             return None
@@ -210,7 +224,18 @@ def load_day_bar_index(
     symbols: set[str] | None = None,
 ) -> DayBarIndex:
     """Loads, sorts, accumulates `cum_turnover`, and indexes a single trading day."""
-    req_cols = ["symbol", "timestamp", "open", "high", "low", "close", "volume", "turnover", "vwap", "is_premarket"]
+    req_cols = [
+        "symbol",
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "turnover",
+        "vwap",
+        "is_premarket",
+    ]
     table = _read_day_table(day_dir, trade_date, req_cols, symbols=symbols)
     if table is None or table.num_rows == 0:
         return DayBarIndex(trade_date=trade_date)
@@ -224,6 +249,7 @@ def load_day_bar_index(
     dts, times = _extract_minute_dts(table["timestamp"])
     syms = [str(s) for s in table["symbol"].to_pylist()]
     from v4.adapters.backtest._krx_daily import dedup_sorted_day_table
+
     table, deduped = dedup_sorted_day_table(table, dts, syms)
     if deduped:
         n = table.num_rows
@@ -231,8 +257,17 @@ def load_day_bar_index(
         syms = [str(s) for s in table["symbol"].to_pylist()]
     raw_pms = table["is_premarket"].to_pylist() if "is_premarket" in avail else None
     m_open, m_close = _resolve_session_bounds(times, raw_pms)
-    opens, highs, lows, closes, tos, vwaps = (_col_floats(table, c, avail, n) for c in ("open", "high", "low", "close", "turnover", "vwap"))
-    vols = (np.nan_to_num(table["volume"].combine_chunks().to_numpy(zero_copy_only=False), nan=0.0).astype(np.int64, copy=False).tolist() if "volume" in avail else [0] * n)
+    opens, highs, lows, closes, tos, vwaps = (
+        _col_floats(table, c, avail, n)
+        for c in ("open", "high", "low", "close", "turnover", "vwap")
+    )
+    vols = (
+        np.nan_to_num(table["volume"].combine_chunks().to_numpy(zero_copy_only=False), nan=0.0)
+        .astype(np.int64, copy=False)
+        .tolist()
+        if "volume" in avail
+        else [0] * n
+    )
 
     cum_tos, is_pms = [0.0] * n, [False] * n
     cum_tracker: dict[str, float] = {}
@@ -256,10 +291,22 @@ def load_day_bar_index(
         minute_slices[cur_min] = (cur_start, n)
 
     return DayBarIndex(
-        trade_date=trade_date, market_open_time=m_open, market_close_time=m_close,
-        sorted_minutes=sorted_minutes, minute_slices=minute_slices,
-        syms=syms, dts=dts, opens=opens, highs=highs, lows=lows, closes=closes,
-        vols=vols, tos=tos, vwaps=vwaps, cum_tos=cum_tos, is_pms=is_pms,
+        trade_date=trade_date,
+        market_open_time=m_open,
+        market_close_time=m_close,
+        sorted_minutes=sorted_minutes,
+        minute_slices=minute_slices,
+        syms=syms,
+        dts=dts,
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        vols=vols,
+        tos=tos,
+        vwaps=vwaps,
+        cum_tos=cum_tos,
+        is_pms=is_pms,
     )
 
 
@@ -276,9 +323,7 @@ class CurrentDayStore:
             return self._index
         return None
 
-    def get_or_load(
-        self, day_dir: str, d: date, symbols: set[str] | None = None
-    ) -> DayBarIndex:
+    def get_or_load(self, day_dir: str, d: date, symbols: set[str] | None = None) -> DayBarIndex:
         sym_key = frozenset(symbols) if symbols is not None else None
         if self._date == d and self._index is not None and self._symbols == sym_key:
             return self._index

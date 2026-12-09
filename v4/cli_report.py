@@ -1,6 +1,7 @@
 """
 Rich Console & CSV Report Rendering for Korea Market v4 Backtest CLI.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -28,7 +29,9 @@ def _strategy_label(args: argparse.Namespace) -> str:
     try:
         return resolve_strategy_name(args)
     except ValueError:
-        logger.debug("resolve_strategy_name rejected args; falling back to raw label fields", exc_info=True)
+        logger.debug(
+            "resolve_strategy_name rejected args; falling back to raw label fields", exc_info=True
+        )
         return str(getattr(args, "strategy", None) or getattr(args, "scanner", "all_weather"))
 
 
@@ -82,7 +85,9 @@ def render_init_banner(
     elif strat_name == "combined":
         slots_info = f"Relay (all_weather 15:15 + anchor_overnight {slots or 2} slots)"
     else:
-        slots_info = "Dynamic (2 slots / All-Weather)" if slots is None else f"Fixed ({slots} slots)"
+        slots_info = (
+            "Dynamic (2 slots / All-Weather)" if slots is None else f"Fixed ({slots} slots)"
+        )
     parity_info = " | Parity: [red]STRICT_V3[/red]" if strict_parity else ""
 
     out.print(
@@ -112,7 +117,9 @@ def render_single_report(
     render_strategy_attribution(out, summary.trades, capital)
     out.print(render_trades_table(summary.trades))
     if not args.no_export:
-        save_backtest_reports(summary.trades, strat_name, args.start, args.end, args.mode, args.export_csv, out)
+        save_backtest_reports(
+            summary.trades, strat_name, args.start, args.end, args.mode, args.export_csv, out
+        )
 
 
 def render_dual_report(
@@ -128,8 +135,12 @@ def render_dual_report(
     out.print(render_dual_bounds_table(pess, opti))
     out.print("")
     out.print(render_exit_distribution_table(pess, opti))
-    render_strategy_attribution(out, pess.trades, capital, label="Strategy Attribution (Pessimistic)")
-    render_strategy_attribution(out, opti.trades, capital, label="Strategy Attribution (Optimistic)")
+    render_strategy_attribution(
+        out, pess.trades, capital, label="Strategy Attribution (Pessimistic)"
+    )
+    render_strategy_attribution(
+        out, opti.trades, capital, label="Strategy Attribution (Optimistic)"
+    )
 
     pnl_spread = opti.total_net_pnl - pess.total_net_pnl
     spread_pct = (pnl_spread / capital) * 100.0 if capital > 0.0 else 0.0
@@ -138,7 +149,9 @@ def render_dual_report(
     elif spread_pct <= 10.0:
         verdict = f"[bold yellow]⚠️ Moderate Sensitivity (Ambiguity Spread: {spread_pct:.2f}%)[/bold yellow]"
     else:
-        verdict = f"[bold red]🚨 High Ambiguity Warning (Ambiguity Spread: {spread_pct:.2f}%)[/bold red]"
+        verdict = (
+            f"[bold red]🚨 High Ambiguity Warning (Ambiguity Spread: {spread_pct:.2f}%)[/bold red]"
+        )
     out.print(Panel(verdict, title="Verdict", expand=False))
 
     out.print("")
@@ -149,5 +162,9 @@ def render_dual_report(
         p_path = Path(base_csv) if base_csv else None
         p_custom = f"{p_path.with_suffix('')}_pessimistic{p_path.suffix}" if p_path else None
         o_custom = f"{p_path.with_suffix('')}_optimistic{p_path.suffix}" if p_path else None
-        save_backtest_reports(pess.trades, strat_name, args.start, args.end, "pessimistic", p_custom, out)
-        save_backtest_reports(opti.trades, strat_name, args.start, args.end, "optimistic", o_custom, out)
+        save_backtest_reports(
+            pess.trades, strat_name, args.start, args.end, "pessimistic", p_custom, out
+        )
+        save_backtest_reports(
+            opti.trades, strat_name, args.start, args.end, "optimistic", o_custom, out
+        )

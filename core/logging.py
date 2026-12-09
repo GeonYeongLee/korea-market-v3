@@ -1,4 +1,5 @@
 """Logging configuration with Rich formatting."""
+
 from __future__ import annotations
 
 import logging
@@ -23,4 +24,3 @@ def setup_logger(name: str = "korea_market", level: str = "INFO") -> logging.Log
         logger.addHandler(console_handler)
 
     return logger
-

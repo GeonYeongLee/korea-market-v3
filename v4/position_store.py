@@ -2,6 +2,7 @@
 Durable JSON Position Ledger for Korea Market v4 Overnight & Multi-Strategy Continuity.
 Preserves `strategy_id`, Day T-1 `entry_dt`, `venue`, and `metadata` across restarts.
 """
+
 from __future__ import annotations
 
 import json
@@ -57,7 +58,11 @@ class JsonPositionStore(IPositionStore):
             entries = raw.get("positions", {}) if isinstance(raw, dict) else {}
             out: dict[str, Position] = {}
             for key, item in entries.items():
-                if isinstance(item, dict) and item.get("symbol") and int(item.get("quantity", 0)) > 0:
+                if (
+                    isinstance(item, dict)
+                    and item.get("symbol")
+                    and int(item.get("quantity", 0)) > 0
+                ):
                     out[str(key)] = _deserialize_position(item)
             return out
 
@@ -73,7 +78,12 @@ class JsonPositionStore(IPositionStore):
             }
             tmp_path = self.path.with_suffix(".json.tmp")
             tmp_path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2, default=lambda o: o.isoformat() if hasattr(o, "isoformat") else str(o)),
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    indent=2,
+                    default=lambda o: o.isoformat() if hasattr(o, "isoformat") else str(o),
+                ),
                 encoding="utf-8",
             )
             tmp_path.replace(self.path)
@@ -88,11 +98,17 @@ class JsonPositionStore(IPositionStore):
     def remove(self, symbol: str, strategy_id: str = "") -> None:
         with self._lock:
             data = self.load()
-            for k in ([_ledger_key(symbol, strategy_id)] if strategy_id else [k for k, p in data.items() if p.symbol == symbol]):
+            for k in (
+                [_ledger_key(symbol, strategy_id)]
+                if strategy_id
+                else [k for k, p in data.items() if p.symbol == symbol]
+            ):
                 data.pop(k, None)
             self.save(data)
 
-    def reconcile_with_broker_positions(self, broker_positions: dict[str, Position]) -> dict[str, Position]:
+    def reconcile_with_broker_positions(
+        self, broker_positions: dict[str, Position]
+    ) -> dict[str, Position]:
         """Restores `entry_dt`, `strategy_id`, and `metadata` onto authoritative broker holdings."""
         with self._lock:
             by_sym = {p.symbol: p for p in self.load().values()}
@@ -116,7 +132,11 @@ class JsonPositionStore(IPositionStore):
                     bpos.metadata = {**saved.metadata, **bpos.metadata}
                 elif not bpos.strategy_id:
                     bpos.strategy_id = "external"
-                    logger.warning("Broker holds %s (qty=%d) absent from ledger -> tagged 'external'", sym, bpos.quantity)
+                    logger.warning(
+                        "Broker holds %s (qty=%d) absent from ledger -> tagged 'external'",
+                        sym,
+                        bpos.quantity,
+                    )
                 updated[_ledger_key(sym, bpos.strategy_id)] = bpos
             self.save(updated)
             return broker_positions

@@ -1,6 +1,7 @@
 """
 Broker Position, Balance Reconciliation & Order Fill State Helpers for Korea Market v4.
 """
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -20,10 +21,19 @@ from v4.models import (
 
 
 def apply_fill_state(
-    positions: dict[str, Position], completed_trades: list[TradeRecord], trade_seq: int,
-    latest_balance: AccountBalance | None, initial_capital: float,
-    commission_rate: float, tax_rate: float, symbol: str, qty: int, price: float,
-    side: OrderSide, dt: datetime, exit_reason: str = "",
+    positions: dict[str, Position],
+    completed_trades: list[TradeRecord],
+    trade_seq: int,
+    latest_balance: AccountBalance | None,
+    initial_capital: float,
+    commission_rate: float,
+    tax_rate: float,
+    symbol: str,
+    qty: int,
+    price: float,
+    side: OrderSide,
+    dt: datetime,
+    exit_reason: str = "",
 ) -> tuple[int, AccountBalance, float, float, float]:
     """Mutates `positions`/`completed_trades` on fill; returns `(trade_seq, balance, comm, tax, net_pnl)`."""
     comm = price * qty * commission_rate
@@ -36,8 +46,15 @@ def apply_fill_state(
         pos = positions[symbol]
         sell_qty = min(qty, pos.quantity) if pos.quantity > 0 else qty
         record, comm, tax, net_pnl = build_sell_trade_record(
-            trade_seq, pos, price, sell_qty, dt, commission_rate, tax_rate,
-            side="BUY", exit_reason=exit_reason or "LIVE_SELL",
+            trade_seq,
+            pos,
+            price,
+            sell_qty,
+            dt,
+            commission_rate,
+            tax_rate,
+            side="BUY",
+            exit_reason=exit_reason or "LIVE_SELL",
         )
         completed_trades.append(record)
         trade_seq += 1
@@ -46,22 +63,39 @@ def apply_fill_state(
             positions.pop(symbol, None)
 
     cash = latest_balance.cash if latest_balance is not None else initial_capital
-    cash = max(0.0, cash - price * qty - comm) if side == OrderSide.BUY else (cash + price * qty - comm - tax)
+    cash = (
+        max(0.0, cash - price * qty - comm)
+        if side == OrderSide.BUY
+        else (cash + price * qty - comm - tax)
+    )
     pos_val = sum(p.current_price * p.quantity for p in positions.values())
     balance = AccountBalance(
-        total_equity=cash + pos_val, cash=cash, positions=dict(positions), initial_capital=initial_capital,
+        total_equity=cash + pos_val,
+        cash=cash,
+        positions=dict(positions),
+        initial_capital=initial_capital,
     )
     return trade_seq, balance, comm, tax, net_pnl
 
 
 def reconcile_balance_state(
-    positions: dict[str, Position], bal: dict[str, Any] | None, initial_capital: float, now_dt: datetime,
+    positions: dict[str, Position],
+    bal: dict[str, Any] | None,
+    initial_capital: float,
+    now_dt: datetime,
 ) -> AccountBalance:
     """Reconciles `get_balance()` holdings (`output1`) and cash/equity (`output2`) into `positions`."""
     holdings = (bal or {}).get("holdings", []) or []
     summary = (bal or {}).get("summary", {}) or {}
 
-    cash_val = next((v for k in ("ord_psbl_cash", "dnca_tot_amt") if (v := parse_optional_float(summary.get(k))) is not None), None)
+    cash_val = next(
+        (
+            v
+            for k in ("ord_psbl_cash", "dnca_tot_amt")
+            if (v := parse_optional_float(summary.get(k))) is not None
+        ),
+        None,
+    )
     cash = cash_val if cash_val is not None else initial_capital
     eq_val = parse_optional_float(summary.get("tot_evlu_amt"))
     equity = eq_val if eq_val is not None else cash
@@ -79,23 +113,39 @@ def reconcile_balance_state(
             pos = positions[code]
             pos.quantity, pos.avg_price, pos.current_price = qty, avg_p, cur_p
             pos.high_water_mark = max(pos.high_water_mark, cur_p)
-            pos.low_water_mark = min(pos.low_water_mark, cur_p) if pos.low_water_mark > 0.0 else cur_p
+            pos.low_water_mark = (
+                min(pos.low_water_mark, cur_p) if pos.low_water_mark > 0.0 else cur_p
+            )
         else:
             positions[code] = Position(
-                symbol=code, quantity=qty, avg_price=avg_p, current_price=cur_p,
-                high_water_mark=cur_p, low_water_mark=cur_p, entry_dt=now_dt,
+                symbol=code,
+                quantity=qty,
+                avg_price=avg_p,
+                current_price=cur_p,
+                high_water_mark=cur_p,
+                low_water_mark=cur_p,
+                entry_dt=now_dt,
             )
 
     for code in list(positions.keys()):
         if code not in seen:
             positions.pop(code, None)
 
-    return AccountBalance(total_equity=equity, cash=cash, positions=dict(positions), initial_capital=initial_capital)
+    return AccountBalance(
+        total_equity=equity, cash=cash, positions=dict(positions), initial_capital=initial_capital
+    )
 
 
 def reconcile_submit_ack(
-    broker: Any, req: OrderRequest, odno: str, org_no: str, p2_qty: int,
-    p2_px: float, req_px: float, resp_msg: str, now_dt: datetime,
+    broker: Any,
+    req: OrderRequest,
+    odno: str,
+    org_no: str,
+    p2_qty: int,
+    p2_px: float,
+    req_px: float,
+    resp_msg: str,
+    now_dt: datetime,
 ) -> tuple[OrderEvent, bool]:
     """Reconciles a successful REST order ack with Phase-2/WS state; returns `(event, should_emit)`."""
     with broker._lock:
@@ -122,10 +172,18 @@ def reconcile_submit_ack(
         cum_q = broker._order_cum_filled.get(odno, 0)
         if cum_q <= 0:
             ev = OrderEvent(
-                order_id=odno, symbol=req.symbol, side=req.side, status=OrderStatus.PENDING,
-                unfilled_quantity=req.quantity, requested_price=req_px, requested_quantity=req.quantity,
-                dt=now_dt, submitted_at=now_dt, client_order_id=req.client_order_id,
-                message=resp_msg or "PENDING", tag=req.tag,
+                order_id=odno,
+                symbol=req.symbol,
+                side=req.side,
+                status=OrderStatus.PENDING,
+                unfilled_quantity=req.quantity,
+                requested_price=req_px,
+                requested_quantity=req.quantity,
+                dt=now_dt,
+                submitted_at=now_dt,
+                client_order_id=req.client_order_id,
+                message=resp_msg or "PENDING",
+                tag=req.tag,
             )
             broker._pending_orders[odno] = ev
             return ev, True
@@ -147,12 +205,23 @@ def reconcile_submit_ack(
         else:
             msg = "WS_EARLY_FILLED" if rem == 0 else "WS_EARLY_PARTIAL_FILL"
         ev = build_fill_event(
-            odno, req.symbol, req.side, status,
-            price=avg_px, delta_qty=ev_qty, unfilled_qty=rem, cum_qty=cum_q,
-            req_price=req_px, req_qty=req.quantity,
-            cum_comm=broker._order_cum_comm.get(odno, 0.0), cum_tax=broker._order_cum_tax.get(odno, 0.0),
-            cum_pnl=broker._order_cum_pnl.get(odno, 0.0), dt=now_dt, msg=msg,
-            client_order_id=req.client_order_id, tag=req.tag,
+            odno,
+            req.symbol,
+            req.side,
+            status,
+            price=avg_px,
+            delta_qty=ev_qty,
+            unfilled_qty=rem,
+            cum_qty=cum_q,
+            req_price=req_px,
+            req_qty=req.quantity,
+            cum_comm=broker._order_cum_comm.get(odno, 0.0),
+            cum_tax=broker._order_cum_tax.get(odno, 0.0),
+            cum_pnl=broker._order_cum_pnl.get(odno, 0.0),
+            dt=now_dt,
+            msg=msg,
+            client_order_id=req.client_order_id,
+            tag=req.tag,
         )
         if status == OrderStatus.PARTIALLY_FILLED:
             broker._pending_orders[odno] = ev
@@ -167,7 +236,11 @@ def promote_deferred_ws_fill(
     """Promotes a matching in-flight deferred WS fill when REST returns a non-zero rejection."""
     with broker._lock:
         odno = next(
-            (k for k, v in broker._deferred_ws_fills.items() if v[0] == req.symbol and v[1] == req.side),
+            (
+                k
+                for k, v in broker._deferred_ws_fills.items()
+                if v[0] == req.symbol and v[1] == req.side
+            ),
             None,
         )
         if odno is None:
@@ -188,13 +261,23 @@ def promote_deferred_ws_fill(
         avg_px = broker._order_cum_notional.get(odno, 0.0) / cum_q
         req_px = float(rounded_price or req.price or 0.0)
         ev = build_fill_event(
-            odno, sym, side, status,
-            price=avg_px, delta_qty=cum_q, unfilled_qty=rem, cum_qty=cum_q,
-            req_price=req_px, req_qty=req.quantity,
-            cum_comm=broker._order_cum_comm.get(odno, 0.0), cum_tax=broker._order_cum_tax.get(odno, 0.0),
-            cum_pnl=broker._order_cum_pnl.get(odno, 0.0), dt=ws_dt or now_dt,
+            odno,
+            sym,
+            side,
+            status,
+            price=avg_px,
+            delta_qty=cum_q,
+            unfilled_qty=rem,
+            cum_qty=cum_q,
+            req_price=req_px,
+            req_qty=req.quantity,
+            cum_comm=broker._order_cum_comm.get(odno, 0.0),
+            cum_tax=broker._order_cum_tax.get(odno, 0.0),
+            cum_pnl=broker._order_cum_pnl.get(odno, 0.0),
+            dt=ws_dt or now_dt,
             msg="WS_FILL_OVERRIDED_REST_REJECT",
-            client_order_id=req.client_order_id, tag=req.tag,
+            client_order_id=req.client_order_id,
+            tag=req.tag,
         )
         if status == OrderStatus.PARTIALLY_FILLED:
             broker._pending_orders[odno] = ev
@@ -217,11 +300,21 @@ def drain_deferred_ws_fills(broker: Any, symbol: str, side: OrderSide) -> list[O
             broker._early_ws_emitted[odno] = OrderStatus.FILLED
             to_emit.append(
                 build_fill_event(
-                    odno, sym, s, OrderStatus.FILLED,
-                    price=avg_px, delta_qty=cum_q, unfilled_qty=0, cum_qty=cum_q,
-                    req_price=avg_px, req_qty=cum_q,
-                    cum_comm=broker._order_cum_comm.get(odno, 0.0), cum_tax=broker._order_cum_tax.get(odno, 0.0),
-                    cum_pnl=broker._order_cum_pnl.get(odno, 0.0), dt=dt, msg="WS_EXECUTION_FILLED",
+                    odno,
+                    sym,
+                    s,
+                    OrderStatus.FILLED,
+                    price=avg_px,
+                    delta_qty=cum_q,
+                    unfilled_qty=0,
+                    cum_qty=cum_q,
+                    req_price=avg_px,
+                    req_qty=cum_q,
+                    cum_comm=broker._order_cum_comm.get(odno, 0.0),
+                    cum_tax=broker._order_cum_tax.get(odno, 0.0),
+                    cum_pnl=broker._order_cum_pnl.get(odno, 0.0),
+                    dt=dt,
+                    msg="WS_EXECUTION_FILLED",
                     tag=broker._order_tags.get(odno, ""),
                 )
             )
@@ -229,8 +322,13 @@ def drain_deferred_ws_fills(broker: Any, symbol: str, side: OrderSide) -> list[O
 
 
 def reconcile_cancel_ccld(
-    broker: Any, order_id: str, sym: str, side: OrderSide, req_qty: int,
-    info: dict[str, Any], now_dt: datetime,
+    broker: Any,
+    order_id: str,
+    sym: str,
+    side: OrderSide,
+    req_qty: int,
+    info: dict[str, Any],
+    now_dt: datetime,
 ) -> tuple[OrderEvent | None, tuple[str, int] | None]:
     """Reconciles cancel rejection against `inquire_daily_ccld`; returns `(fill_ev, cancel_info)`."""
     fq, fp, rmn = info["filled_qty"], info["filled_price"], info["rmn_qty"]
@@ -242,14 +340,27 @@ def reconcile_cancel_ccld(
             cur_req_qty = broker._order_req_qty.get(order_id, req_qty)
             delta = max(0, fq - broker._order_cum_filled.get(order_id, 0))
             if delta > 0:
-                cum_q, cum_c, cum_t, cum_pnl = broker._record_fill_delta(order_id, sym, delta, fp, side, now_dt)
+                cum_q, cum_c, cum_t, cum_pnl = broker._record_fill_delta(
+                    order_id, sym, delta, fp, side, now_dt
+                )
                 st = OrderStatus.PARTIALLY_FILLED if is_open else OrderStatus.FILLED
                 ev_fill = build_fill_event(
-                    order_id, sym, side, st,
-                    price=fp, delta_qty=delta, unfilled_qty=rmn or 0, cum_qty=cum_q,
-                    req_price=fp, req_qty=cur_req_qty or (cum_q + (rmn or 0)),
-                    cum_comm=cum_c, cum_tax=cum_t, cum_pnl=cum_pnl,
-                    dt=now_dt, msg="FILLED_ON_CANCEL_REJECT", tag=broker._order_tags.get(order_id, ""),
+                    order_id,
+                    sym,
+                    side,
+                    st,
+                    price=fp,
+                    delta_qty=delta,
+                    unfilled_qty=rmn or 0,
+                    cum_qty=cum_q,
+                    req_price=fp,
+                    req_qty=cur_req_qty or (cum_q + (rmn or 0)),
+                    cum_comm=cum_c,
+                    cum_tax=cum_t,
+                    cum_pnl=cum_pnl,
+                    dt=now_dt,
+                    msg="FILLED_ON_CANCEL_REJECT",
+                    tag=broker._order_tags.get(order_id, ""),
                 )
             if is_open and ev_fill is not None:
                 broker._pending_orders[order_id] = ev_fill
@@ -259,13 +370,22 @@ def reconcile_cancel_ccld(
                     if fq >= cur_req_qty > 0:
                         if order_id not in broker._filled_emitted:
                             ev_fill = build_fill_event(
-                                order_id, sym, side, OrderStatus.FILLED,
-                                price=fp, delta_qty=0, unfilled_qty=0, cum_qty=fq,
-                                req_price=fp, req_qty=cur_req_qty,
+                                order_id,
+                                sym,
+                                side,
+                                OrderStatus.FILLED,
+                                price=fp,
+                                delta_qty=0,
+                                unfilled_qty=0,
+                                cum_qty=fq,
+                                req_price=fp,
+                                req_qty=cur_req_qty,
                                 cum_comm=broker._order_cum_comm.get(order_id, 0.0),
                                 cum_tax=broker._order_cum_tax.get(order_id, 0.0),
                                 cum_pnl=broker._order_cum_pnl.get(order_id, 0.0),
-                                dt=now_dt, msg="FILLED_ON_CANCEL_REJECT", tag=broker._order_tags.get(order_id, ""),
+                                dt=now_dt,
+                                msg="FILLED_ON_CANCEL_REJECT",
+                                tag=broker._order_tags.get(order_id, ""),
                             )
                     else:
                         cancel_info = ("CANCELLED_PARTIAL_CONFIRMED_BY_CCLD", fq)
@@ -275,7 +395,9 @@ def reconcile_cancel_ccld(
     return None, None
 
 
-def apply_ws_execution_notice(broker: Any, notice: dict[str, Any], now_dt: datetime) -> OrderEvent | None:
+def apply_ws_execution_notice(
+    broker: Any, notice: dict[str, Any], now_dt: datetime
+) -> OrderEvent | None:
     """Processes WS `H0STCNI0`/`H0STCNI9` notice under `broker._lock`; returns event to emit or None."""
     odno = str(notice.get("order_no", "")).strip()
     sym = str(notice.get("symbol", "")).strip()
@@ -287,7 +409,10 @@ def apply_ws_execution_notice(broker: Any, notice: dict[str, Any], now_dt: datet
         if odno:
             broker._order_symbols.setdefault(odno, sym)
             broker._order_sides.setdefault(odno, side)
-        req_qty, prev_cum = broker._order_req_qty.get(odno, 0), broker._order_cum_filled.get(odno, 0)
+        req_qty, prev_cum = (
+            broker._order_req_qty.get(odno, 0),
+            broker._order_cum_filled.get(odno, 0),
+        )
         delta = min(qty, max(0, req_qty - prev_cum)) if req_qty > 0 else qty
         if delta <= 0:
             return None
@@ -310,9 +435,20 @@ def apply_ws_execution_notice(broker: Any, notice: dict[str, Any], now_dt: datet
             broker._early_ws_emitted[odno] = status
         tag = broker._order_tags.get(odno, "")
     return build_fill_event(
-        odno, sym, side, status,
-        price=px, delta_qty=delta, unfilled_qty=rem, cum_qty=cum_q,
-        req_price=px, req_qty=req_qty or cum_q,
-        cum_comm=cum_c, cum_tax=cum_t, cum_pnl=cum_pnl,
-        dt=now_dt, msg=f"WS_EXECUTION_{status.value}", tag=tag,
+        odno,
+        sym,
+        side,
+        status,
+        price=px,
+        delta_qty=delta,
+        unfilled_qty=rem,
+        cum_qty=cum_q,
+        req_price=px,
+        req_qty=req_qty or cum_q,
+        cum_comm=cum_c,
+        cum_tax=cum_t,
+        cum_pnl=cum_pnl,
+        dt=now_dt,
+        msg=f"WS_EXECUTION_{status.value}",
+        tag=tag,
     )

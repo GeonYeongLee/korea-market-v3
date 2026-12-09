@@ -239,6 +239,7 @@ sequenceDiagram
    from strategy.base import IExitPolicy
    from engine.models import ExitSignal, OrderType
 
+
    class TrailingStepExit(IExitPolicy):
        name = "trailing_step_exit"
        # 구현 로직...

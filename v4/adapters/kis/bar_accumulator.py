@@ -2,6 +2,7 @@
 Quiet-Bar Wall-Clock 1-Minute Bar Accumulator for KIS Live WebSocket Feed.
 Builds 1-minute bars from live ticks and flushes quiet bars at `M+1:00.1`.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -91,7 +92,10 @@ class BarAccumulator:
         closed: list[BarCloseEvent] = []
         for sym in list(self._bars.keys()):
             st = self._bars[sym]
-            if st.bar_dt < cur_min and (now_dt - (st.bar_dt + timedelta(minutes=1))).total_seconds() >= 0.1:
+            if (
+                st.bar_dt < cur_min
+                and (now_dt - (st.bar_dt + timedelta(minutes=1))).total_seconds() >= 0.1
+            ):
                 closed.append(self._to_event(self._bars.pop(sym)))
         return closed
 

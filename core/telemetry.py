@@ -10,6 +10,7 @@ Persists zero-gap audit trails for post-market backtest reconciliation:
   - logs/scanner_1min_YYYYMMDD.jsonl       : Minutely candidate snapshots (backward compatible)
   - logs/trading_YYYYMMDD.log              : Human-readable application stream log
 """
+
 from __future__ import annotations
 
 import logging
@@ -82,7 +83,12 @@ class TelemetryManager:
         if not any(isinstance(h, logging.FileHandler) for h in root_logger.handlers):
             fh = logging.FileHandler(self.app_log_file, encoding="utf-8")
             fh.setLevel(level)
-            fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
+            fh.setFormatter(
+                logging.Formatter(
+                    "%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+                    datefmt="%Y-%m-%d %H:%M:%S",
+                )
+            )
             root_logger.addHandler(fh)
         self._logging_configured = True
         return self.app_log_file
@@ -90,19 +96,31 @@ class TelemetryManager:
     def _psearch_minute_key(self, now: datetime | None = None) -> datetime:
         return (now or datetime.now(_KST)).replace(second=0, microsecond=0)
 
-    def _accumulate_psearch(self, endpoint: str, rt_cd: str, msg_cd: str, latency_ms: float) -> None:
+    def _accumulate_psearch(
+        self, endpoint: str, rt_cd: str, msg_cd: str, latency_ms: float
+    ) -> None:
         minute = self._psearch_minute_key()
         current = self._psearch_summary.get("minute")
         if current is None:
             self._psearch_summary = {
-                "minute": minute, "endpoint": endpoint, "calls": 0, "empty_calls": 0,
-                "max_latency_ms": 0.0, "last_rt_cd": rt_cd, "last_msg_cd": msg_cd,
+                "minute": minute,
+                "endpoint": endpoint,
+                "calls": 0,
+                "empty_calls": 0,
+                "max_latency_ms": 0.0,
+                "last_rt_cd": rt_cd,
+                "last_msg_cd": msg_cd,
             }
         elif current != minute:
             self.flush_psearch_summary()
             self._psearch_summary = {
-                "minute": minute, "endpoint": endpoint, "calls": 0, "empty_calls": 0,
-                "max_latency_ms": 0.0, "last_rt_cd": rt_cd, "last_msg_cd": msg_cd,
+                "minute": minute,
+                "endpoint": endpoint,
+                "calls": 0,
+                "empty_calls": 0,
+                "max_latency_ms": 0.0,
+                "last_rt_cd": rt_cd,
+                "last_msg_cd": msg_cd,
             }
         s = self._psearch_summary
         s["calls"] += 1
@@ -147,7 +165,11 @@ class TelemetryManager:
         if not self.audit_enabled:
             return
         msg_cd = str((extra or {}).get("msg_cd", ""))
-        if endpoint.endswith("/psearch-result") and status_code == 200 and (str(rt_cd) == "0" or msg_cd == "MCA05918"):
+        if (
+            endpoint.endswith("/psearch-result")
+            and status_code == 200
+            and (str(rt_cd) == "0" or msg_cd == "MCA05918")
+        ):
             self._accumulate_psearch(endpoint, str(rt_cd), msg_cd, latency_ms)
             return
         is_ok = status_code == 200 and (str(rt_cd) == "0" or msg_cd == "MCA05918")
@@ -198,7 +220,7 @@ class TelemetryManager:
         self,
         eval_type: str,  # 'SCANNER', 'ENTRY', 'EXIT'
         symbol: str,
-        decision: str,   # 'PASS', 'REJECT', 'HOLDING', 'TRIGGER'
+        decision: str,  # 'PASS', 'REJECT', 'HOLDING', 'TRIGGER'
         reason: str,
         metrics: dict[str, Any],
         dt: datetime | None = None,
@@ -275,12 +297,18 @@ class TelemetryManager:
         if not self.audit_enabled:
             return
         rec = {
-            "timestamp": datetime.now(_KST).isoformat(), "symbol": symbol, "name": name,
-            "open_gain_pct": round(open_gain_pct, 2), "turnover_krw": round(turnover_krw),
-            "turnover_eok": round(turnover_krw / 1e8, 2), "day_open": day_open,
-            "current_price": current_price, "day_low": day_low,
+            "timestamp": datetime.now(_KST).isoformat(),
+            "symbol": symbol,
+            "name": name,
+            "open_gain_pct": round(open_gain_pct, 2),
+            "turnover_krw": round(turnover_krw),
+            "turnover_eok": round(turnover_krw / 1e8, 2),
+            "day_open": day_open,
+            "current_price": current_price,
+            "day_low": day_low,
             "mae_pct": round(mae_pct, 2) if mae_pct is not None else None,
-            "decision": decision, "reason": reason,
+            "decision": decision,
+            "reason": reason,
         }
         if extra:
             rec.update(extra)
@@ -288,9 +316,13 @@ class TelemetryManager:
 
         # Mirror into live_strategy_eval for unified reconciliation
         metrics = {
-            "name": name, "open_gain_pct": round(open_gain_pct, 2),
-            "turnover_krw": round(turnover_krw), "turnover_eok": round(turnover_krw / 1e8, 2),
-            "day_open": day_open, "current_price": current_price, "day_low": day_low,
+            "name": name,
+            "open_gain_pct": round(open_gain_pct, 2),
+            "turnover_krw": round(turnover_krw),
+            "turnover_eok": round(turnover_krw / 1e8, 2),
+            "day_open": day_open,
+            "current_price": current_price,
+            "day_low": day_low,
             "mae_pct": round(mae_pct, 2) if mae_pct is not None else None,
         }
         self.record_strategy_eval("SCANNER", symbol, decision, reason, metrics, extra=extra)
@@ -310,9 +342,16 @@ class TelemetryManager:
         now_iso = now_kst.isoformat()
         today = now_kst.date().isoformat()
         summary = {
-            "record_type": "1MIN_SUMMARY", "timestamp": now_iso, "date": today, "minute": minute_str,
-            "total_candidates": len(candidates), "active_symbols": list(active_symbols), "promoted_count": len(active_symbols),
-            "rejected_turnover_count": sum(1 for c in candidates if "TURNOVER" in str(c.get("status", ""))),
+            "record_type": "1MIN_SUMMARY",
+            "timestamp": now_iso,
+            "date": today,
+            "minute": minute_str,
+            "total_candidates": len(candidates),
+            "active_symbols": list(active_symbols),
+            "promoted_count": len(active_symbols),
+            "rejected_turnover_count": sum(
+                1 for c in candidates if "TURNOVER" in str(c.get("status", ""))
+            ),
             "rejected_mae_count": sum(1 for c in candidates if "MAE" in str(c.get("status", ""))),
             "rejected_gain_count": sum(1 for c in candidates if "GAIN" in str(c.get("status", ""))),
         }
@@ -320,13 +359,25 @@ class TelemetryManager:
 
         for c in candidates:
             cand = {
-                "record_type": "CANDIDATE", "timestamp": now_iso, "date": today, "minute": minute_str,
-                "rank": c.get("rank"), "symbol": c.get("symbol"), "name": c.get("name"), "pool_origin": c.get("pool_origin", ""),
-                "open_gain_pct": round(float(c.get("open_gain_pct", 0.0)), 2), "turnover_krw": round(float(c.get("turnover_krw", 0.0))),
-                "turnover_eok": round(float(c.get("turnover_eok", 0.0)), 2), "day_open": float(c.get("day_open", 0.0)),
-                "current_price": float(c.get("current_price", 0.0)), "day_low": float(c.get("day_low", 0.0)),
-                "mae_pct": round(float(c.get("mae_pct", 0.0)), 2) if c.get("mae_pct") is not None else None,
-                "status": c.get("status"), "reason": c.get("reason"),
+                "record_type": "CANDIDATE",
+                "timestamp": now_iso,
+                "date": today,
+                "minute": minute_str,
+                "rank": c.get("rank"),
+                "symbol": c.get("symbol"),
+                "name": c.get("name"),
+                "pool_origin": c.get("pool_origin", ""),
+                "open_gain_pct": round(float(c.get("open_gain_pct", 0.0)), 2),
+                "turnover_krw": round(float(c.get("turnover_krw", 0.0))),
+                "turnover_eok": round(float(c.get("turnover_eok", 0.0)), 2),
+                "day_open": float(c.get("day_open", 0.0)),
+                "current_price": float(c.get("current_price", 0.0)),
+                "day_low": float(c.get("day_low", 0.0)),
+                "mae_pct": round(float(c.get("mae_pct", 0.0)), 2)
+                if c.get("mae_pct") is not None
+                else None,
+                "status": c.get("status"),
+                "reason": c.get("reason"),
             }
             async_writer.write(self.scanner_1min_file, cand)
 

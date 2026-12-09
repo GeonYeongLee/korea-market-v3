@@ -2,6 +2,7 @@
 Korea Exchange (KRX) Statutory Tick Size and Price Rounding Utilities.
 Conforms to statutory KRX equity market price increment regulations.
 """
+
 from __future__ import annotations
 
 import math
@@ -10,7 +11,7 @@ import math
 def get_krx_tick_size(price: float) -> int:
     """
     Returns statutory KRX tick size (호가단위) for a given stock price.
-    
+
     KRX Equity Tick Table:
       - Price < 2,000 KRW            : 1 KRW
       - 2,000 <= Price < 5,000 KRW   : 5 KRW
@@ -43,7 +44,7 @@ def round_to_krx_tick(
 ) -> int:
     """
     Rounds a floating-point target price to the nearest valid KRX tick increment.
-    
+
     Args:
         price: Raw target price (e.g. 52350.7).
         side: Order side ('BUY' or 'SELL').
@@ -51,7 +52,7 @@ def round_to_krx_tick(
                     If None:
                       - BUY defaults to 'floor' (never exceed limit buying price).
                       - SELL defaults to 'ceil' (never sell below limit selling price).
-    
+
     Returns:
         Exact integer price compliant with KRX tick tables.
     """
@@ -83,4 +84,3 @@ def add_krx_ticks(price: float, ticks: int, side: str = "BUY") -> int:
         else:
             curr = max(1, curr - step)
     return curr
-

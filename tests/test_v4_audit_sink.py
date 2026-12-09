@@ -1,4 +1,5 @@
 """Unit tests for v4 IAuditSink (NullAuditSink, JsonlAuditSink) and runner audit trail."""
+
 from __future__ import annotations
 
 import asyncio
@@ -23,41 +24,98 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
     cond = FakeConditionSearch()
     cond.polls[dt_pulse] = [
         ConditionCandidate(
-            "005930", day_open=50_000.0, krx_day_low=49_900.0, prior_krx_day_low=49_900.0,
-            krx_cum_turnover=1_500_000_000.0, bar_open=52_000.0, bar_high=54_500.0,
-            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=True,
+            "005930",
+            day_open=50_000.0,
+            krx_day_low=49_900.0,
+            prior_krx_day_low=49_900.0,
+            krx_cum_turnover=1_500_000_000.0,
+            bar_open=52_000.0,
+            bar_high=54_500.0,
+            curr_bar_surge_ok=True,
+            seq="0",
+            as_of=dt_pulse,
+            is_nxt_eligible=True,
         ),
         ConditionCandidate(
-            "000660", day_open=60_000.0, krx_day_low=59_900.0, prior_krx_day_low=59_900.0,
-            krx_cum_turnover=1_500_000_000.0, bar_open=60_000.0, bar_high=62_500.0,
-            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=False,
+            "000660",
+            day_open=60_000.0,
+            krx_day_low=59_900.0,
+            prior_krx_day_low=59_900.0,
+            krx_cum_turnover=1_500_000_000.0,
+            bar_open=60_000.0,
+            bar_high=62_500.0,
+            curr_bar_surge_ok=True,
+            seq="0",
+            as_of=dt_pulse,
+            is_nxt_eligible=False,
         ),  # GAP_OUT vs prev_close 50_000 (+20%)
         ConditionCandidate(
-            "035420", day_open=50_000.0, krx_day_low=48_000.0, prior_krx_day_low=48_000.0,
-            krx_cum_turnover=1_500_000_000.0, bar_open=50_000.0, bar_high=52_500.0,
-            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=True,
+            "035420",
+            day_open=50_000.0,
+            krx_day_low=48_000.0,
+            prior_krx_day_low=48_000.0,
+            krx_cum_turnover=1_500_000_000.0,
+            bar_open=50_000.0,
+            bar_high=52_500.0,
+            curr_bar_surge_ok=True,
+            seq="0",
+            as_of=dt_pulse,
+            is_nxt_eligible=True,
         ),  # MAE_BREACH (-4%)
         ConditionCandidate(
-            "035720", day_open=50_000.0, krx_day_low=49_900.0, prior_krx_day_low=49_900.0,
-            krx_cum_turnover=100_000_000.0, bar_open=50_000.0, bar_high=52_500.0,
-            curr_bar_surge_ok=True, seq="0", as_of=dt_pulse, is_nxt_eligible=True,
+            "035720",
+            day_open=50_000.0,
+            krx_day_low=49_900.0,
+            prior_krx_day_low=49_900.0,
+            krx_cum_turnover=100_000_000.0,
+            bar_open=50_000.0,
+            bar_high=52_500.0,
+            curr_bar_surge_ok=True,
+            seq="0",
+            as_of=dt_pulse,
+            is_nxt_eligible=True,
         ),  # TURNOVER_LOW
     ]
     bar0 = MinuteBar(
-        "005930", dt_pulse, 52_000.0, 54_500.0, 51_800.0, 54_200.0,
-        10_000, 500_000_000.0, cum_turnover=1_500_000_000.0,
+        "005930",
+        dt_pulse,
+        52_000.0,
+        54_500.0,
+        51_800.0,
+        54_200.0,
+        10_000,
+        500_000_000.0,
+        cum_turnover=1_500_000_000.0,
     )
     bar1 = MinuteBar(
-        "005930", dt_bar1, 53_700.0, 53_800.0, 53_500.0, 53_600.0,
-        5_000, 300_000_000.0, cum_turnover=1_800_000_000.0,
+        "005930",
+        dt_bar1,
+        53_700.0,
+        53_800.0,
+        53_500.0,
+        53_600.0,
+        5_000,
+        300_000_000.0,
+        cum_turnover=1_800_000_000.0,
     )
 
     out_path = tmp_path / "audit.jsonl"
     sink = JsonlAuditSink(out_path)
     runner = make_v4_runner(
-        [MinutePulseEvent(dt_pulse), BarCloseEvent("005930", dt_pulse, bar0), BarCloseEvent("005930", dt_bar1, bar1)],
+        [
+            MinutePulseEvent(dt_pulse),
+            BarCloseEvent("005930", dt_pulse, bar0),
+            BarCloseEvent("005930", dt_bar1, bar1),
+        ],
         cond=cond,
-        market_data=FakeMarketData(prev_closes={"005930": 49_000.0, "000660": 50_000.0, "035420": 49_000.0, "035720": 49_000.0}),
+        market_data=FakeMarketData(
+            prev_closes={
+                "005930": 49_000.0,
+                "000660": 50_000.0,
+                "035420": 49_000.0,
+                "035720": 49_000.0,
+            }
+        ),
         audit_sink=sink,
     )
     try:
@@ -66,7 +124,11 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
         sink.close()
 
     assert len(trades) == 1
-    records = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    records = [
+        json.loads(line)
+        for line in out_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     events_by_type: dict[str, list[dict]] = {}
     for rec in records:
         assert {"event", "dt"}.issubset(rec.keys())
@@ -81,7 +143,16 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
     gates = {g["symbol"]: g for g in events_by_type.get("CANDIDATE_GATE", [])}
     assert set(gates.keys()) == {"005930", "000660", "035420", "035720"}
     for g in gates.values():
-        assert {"seq", "passed", "reason", "day_open", "krx_day_low", "cum_turnover", "eff_min_turnover", "is_nxt"}.issubset(g.keys())
+        assert {
+            "seq",
+            "passed",
+            "reason",
+            "day_open",
+            "krx_day_low",
+            "cum_turnover",
+            "eff_min_turnover",
+            "is_nxt",
+        }.issubset(g.keys())
     assert gates["005930"]["passed"] is True and gates["005930"]["reason"] == "PASSED"
     assert gates["000660"]["passed"] is False and gates["000660"]["reason"] == "GAP_OUT"
     assert gates["035420"]["passed"] is False and gates["035420"]["reason"] == "MAE_BREACH"
@@ -97,7 +168,15 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
     orders = events_by_type.get("ORDER_EVENT", [])
     assert len(orders) >= 2
     for o in orders:
-        assert {"side", "status", "requested_price", "filled_price", "filled_quantity", "net_pnl", "tag"}.issubset(o.keys())
+        assert {
+            "side",
+            "status",
+            "requested_price",
+            "filled_price",
+            "filled_quantity",
+            "net_pnl",
+            "tag",
+        }.issubset(o.keys())
     assert any(o["side"] == "BUY" and o["status"] == "FILLED" for o in orders)
     assert any(o["side"] == "SELL" and o["status"] == "FILLED" for o in orders)
 

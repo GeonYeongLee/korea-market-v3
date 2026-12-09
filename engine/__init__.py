@@ -8,4 +8,3 @@ __all__ = [
     "render_trades_table",
     "save_backtest_reports",
 ]
-

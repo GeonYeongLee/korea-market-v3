@@ -2,6 +2,7 @@
 Trade-by-Trade Reporting and CSV Export Engine for Korea Market v4.
 Provides Rich console visualization and BOM-encoded CSV export for Excel compatibility.
 """
+
 from __future__ import annotations
 
 import csv
@@ -73,9 +74,13 @@ def export_trades_to_csv(
                 "symbol": t.symbol,
                 "name": symbol_map.get(t.symbol, t.symbol),
                 "entry_dt": t.entry_dt.strftime("%Y-%m-%d %H:%M"),
-                "entry_price": round(t.entry_price) if t.entry_price.is_integer() else round(t.entry_price, 2),
+                "entry_price": round(t.entry_price)
+                if t.entry_price.is_integer()
+                else round(t.entry_price, 2),
                 "exit_dt": t.exit_dt.strftime("%Y-%m-%d %H:%M"),
-                "exit_price": round(t.exit_price) if t.exit_price.is_integer() else round(t.exit_price, 2),
+                "exit_price": round(t.exit_price)
+                if t.exit_price.is_integer()
+                else round(t.exit_price, 2),
                 "quantity": t.quantity,
                 "holding_min": holding_min,
                 "return_pct": round(t.return_pct * 100, 2),
@@ -123,7 +128,6 @@ def render_trades_table(
     if not trades:
         table.caption = "[yellow]체결된 거래 내역이 없습니다.[/yellow]"
         return table
-
 
     total_count = len(trades)
     display_trades = trades[-max_display:] if total_count > max_display else trades
@@ -178,4 +182,3 @@ def save_backtest_reports(
             f"[bold green]📁 {mode_label}체결 내역 저장 완료:[/] [cyan]{csv_path}[/] (총 {len(trades)}건)"
         )
     return csv_path
-

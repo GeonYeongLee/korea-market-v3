@@ -4,6 +4,7 @@ Asynchronous Non-Blocking JSON Lines Telemetry Writer
 Ensures zero-delay trading by offloading file I/O to a background worker thread.
 Guarantees <0.01ms overhead on trading threads and lossless graceful shutdown.
 """
+
 from __future__ import annotations
 
 import atexit
@@ -21,7 +22,9 @@ class AsyncJsonLinesWriter:
     """Non-blocking background JSON Lines file writer."""
 
     def __init__(self, max_queue_size: int = 100_000) -> None:
-        self._queue: queue.Queue[tuple[Path, dict[str, Any]] | None] = queue.Queue(maxsize=max_queue_size)
+        self._queue: queue.Queue[tuple[Path, dict[str, Any]] | None] = queue.Queue(
+            maxsize=max_queue_size
+        )
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
         self._start_worker()
@@ -39,6 +42,7 @@ class AsyncJsonLinesWriter:
     def write(self, file_path: Path, record: dict[str, Any]) -> None:
         """Pushes a record to the async queue with near-zero latency (~1 microsecond)."""
         import os
+
         if self._stop_event.is_set() or os.environ.get("PYTEST_CURRENT_TEST"):
             self._direct_write(file_path, record)
             return
@@ -46,7 +50,9 @@ class AsyncJsonLinesWriter:
         try:
             self._queue.put_nowait((file_path, record))
         except queue.Full:
-            logger.warning("Telemetry queue full! Dropping oldest record or fallback to direct write.")
+            logger.warning(
+                "Telemetry queue full! Dropping oldest record or fallback to direct write."
+            )
             self._direct_write(file_path, record)
 
     def _process_queue(self) -> None:
@@ -92,7 +98,8 @@ class AsyncJsonLinesWriter:
             if joiner.is_alive():
                 logger.warning(
                     "Telemetry flush timed out after %.3fs with %d unfinished task(s) pending",
-                    timeout, self._queue.unfinished_tasks,
+                    timeout,
+                    self._queue.unfinished_tasks,
                 )
         except Exception:
             logger.debug("Telemetry flush failed", exc_info=True)
@@ -146,8 +153,17 @@ def _compact_value(value: Any) -> Any:
 
 
 _SENSITIVE_KEYS = {
-    "appkey", "appsecret", "authorization", "token", "approval_key",
-    "cano", "acnt_prdt_cd", "account_no", "hashkey", "hts_id", "secret"
+    "appkey",
+    "appsecret",
+    "authorization",
+    "token",
+    "approval_key",
+    "cano",
+    "acnt_prdt_cd",
+    "account_no",
+    "hashkey",
+    "hts_id",
+    "secret",
 }
 
 
@@ -179,11 +195,11 @@ def shorten_endpoint(endpoint: str) -> str:
 def compact_params(params: dict[str, Any] | None) -> dict[str, Any]:
     """Masked params minus empty values and the constant ``user_id``."""
     return {
-        k: v for k, v in mask_sensitive_dict(params or {}).items()
+        k: v
+        for k, v in mask_sensitive_dict(params or {}).items()
         if v not in ("", None) and k != "user_id"
     }
 
 
 # Global singleton instance
 async_writer = AsyncJsonLinesWriter()
-

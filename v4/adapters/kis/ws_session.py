@@ -1,6 +1,7 @@
 """
 WebSocket Session, Message Dispatch & Pulse/Watchdog Loop Helpers for `KisRealtimeFeed`.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -38,7 +39,9 @@ async def handle_ws_raw_message(feed: Any, raw: str) -> None:
         elif ctrl.get("auth_failed"):
             feed.connection_state = "AUTH_FAILED"
             await asyncio.to_thread(feed.token_mgr.invalidate_approval_key)
-            logger.error("WS AUTH_FAILED frame: msg_cd=%s msg1=%s", ctrl.get("msg_cd"), ctrl.get("msg1"))
+            logger.error(
+                "WS AUTH_FAILED frame: msg_cd=%s msg1=%s", ctrl.get("msg_cd"), ctrl.get("msg1")
+            )
             telemetry.record_ws_frame(
                 frame_type="AUTH_FAILED",
                 tr_id=str(ctrl.get("tr_id") or "AUTH_FAILED"),
@@ -173,7 +176,9 @@ async def run_pulse_and_watchdog_loop(feed: Any) -> None:
                 last_min_key = cur_min
                 end_cutoff = getattr(feed, "session_end_time", None) or feed.market_close_time
                 is_end = now_dt.time() >= end_cutoff
-                await feed._queue.put(MinutePulseEvent(dt=cur_min, is_minute_boundary=True, is_session_end=is_end))
+                await feed._queue.put(
+                    MinutePulseEvent(dt=cur_min, is_minute_boundary=True, is_session_end=is_end)
+                )
                 if is_end:
                     await feed._queue.put(None)
                     break
@@ -192,12 +197,17 @@ async def run_pulse_and_watchdog_loop(feed: Any) -> None:
                         try:
                             pending = feed.broker.get_pending_orders()
                         except Exception:
-                            logger.debug("broker.get_pending_orders() failed; treating as no pending orders", exc_info=True)
+                            logger.debug(
+                                "broker.get_pending_orders() failed; treating as no pending orders",
+                                exc_info=True,
+                            )
                             pending = []
                         if pending:
                             last_housekeep_mono = now_mono
                             await feed._queue.put(
-                                MinutePulseEvent(dt=now_dt, is_minute_boundary=False, is_session_end=False)
+                                MinutePulseEvent(
+                                    dt=now_dt, is_minute_boundary=False, is_session_end=False
+                                )
                             )
 
             market_open = getattr(feed, "market_open_time", time(9, 0))

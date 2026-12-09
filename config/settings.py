@@ -2,6 +2,7 @@
 System Configuration & KIS Open API Endpoint Definitions
 Korea Market v3
 """
+
 from __future__ import annotations
 
 import os
@@ -34,6 +35,7 @@ else:
 
 class KISEndpoints(BaseModel):
     """Endpoints and TR configuration for VTS (Mock) and REAL (Live) environments."""
+
     env: Literal["vts", "real"] = "vts"
     rest_url: str = ""
     ws_url: str = ""
@@ -52,21 +54,21 @@ class KISEndpoints(BaseModel):
                 env="real",
                 rest_url="https://openapi.koreainvestment.com:9443",
                 ws_url="ws://ops.koreainvestment.com:21000",
-                tr_buy="TTTC0012U",      # 실전 현금 매수 (신규 SOR/대체거래소 대응)
-                tr_sell="TTTC0011U",     # 실전 현금 매도 (신규 SOR/대체거래소 대응)
-                tr_cancel="TTTC0013U",   # 실전 주문 정정/취소
+                tr_buy="TTTC0012U",  # 실전 현금 매수 (신규 SOR/대체거래소 대응)
+                tr_sell="TTTC0011U",  # 실전 현금 매도 (신규 SOR/대체거래소 대응)
+                tr_cancel="TTTC0013U",  # 실전 주문 정정/취소
                 tr_balance="TTTC8434R",  # 실전 주식 잔고
-                tr_ccld="TTTC0081R",     # 실전 주식 일별 주문 체결 조회 (통합/NXT 대응)
+                tr_ccld="TTTC0081R",  # 실전 주식 일별 주문 체결 조회 (통합/NXT 대응)
             )
         return cls(
             env="vts",
             rest_url="https://openapivts.koreainvestment.com:29443",
             ws_url="ws://ops.koreainvestment.com:31000",
-            tr_buy="VTTC0012U",      # 모의 현금 매수 (신규 SOR/대체거래소 대응)
-            tr_sell="VTTC0011U",     # 모의 현금 매도 (신규 SOR/대체거래소 대응)
-            tr_cancel="VTTC0013U",   # 모의 주문 정정/취소
+            tr_buy="VTTC0012U",  # 모의 현금 매수 (신규 SOR/대체거래소 대응)
+            tr_sell="VTTC0011U",  # 모의 현금 매도 (신규 SOR/대체거래소 대응)
+            tr_cancel="VTTC0013U",  # 모의 주문 정정/취소
             tr_balance="VTTC8434R",  # 모의 주식 잔고
-            tr_ccld="VTTC0081R",     # 모의 주식 일별 주문 체결 조회 (통합 대응)
+            tr_ccld="VTTC0081R",  # 모의 주식 일별 주문 체결 조회 (통합 대응)
         )
 
 
@@ -82,16 +84,22 @@ class Settings(BaseModel):
     # VTS explicit settings
     kis_vts_app_key: str = Field(default_factory=lambda: os.getenv("KIS_VTS_APP_KEY", ""))
     kis_vts_app_secret: str = Field(default_factory=lambda: os.getenv("KIS_VTS_APP_SECRET", ""))
-    kis_vts_cano: str = Field(default_factory=lambda: os.getenv("KIS_VTS_CANO", os.getenv("KIS_CANO", "")))
+    kis_vts_cano: str = Field(
+        default_factory=lambda: os.getenv("KIS_VTS_CANO", os.getenv("KIS_CANO", ""))
+    )
     kis_vts_acnt_prdt_cd: str = Field(
-        default_factory=lambda: os.getenv("KIS_VTS_ACNT_PRDT_CD", os.getenv("KIS_ACNT_PRDT_CD", "01"))
+        default_factory=lambda: os.getenv(
+            "KIS_VTS_ACNT_PRDT_CD", os.getenv("KIS_ACNT_PRDT_CD", "01")
+        )
     )
 
     # REAL explicit settings
     kis_real_app_key: str = Field(default_factory=lambda: os.getenv("KIS_REAL_APP_KEY", ""))
     kis_real_app_secret: str = Field(default_factory=lambda: os.getenv("KIS_REAL_APP_SECRET", ""))
     kis_real_cano: str = Field(default_factory=lambda: os.getenv("KIS_REAL_CANO", ""))
-    kis_real_acnt_prdt_cd: str = Field(default_factory=lambda: os.getenv("KIS_REAL_ACNT_PRDT_CD", "01"))
+    kis_real_acnt_prdt_cd: str = Field(
+        default_factory=lambda: os.getenv("KIS_REAL_ACNT_PRDT_CD", "01")
+    )
 
     # Active environment & credentials resolution
     env: Literal["vts", "real"] = Field(
@@ -105,36 +113,63 @@ class Settings(BaseModel):
     app_key: str = Field(
         default_factory=lambda: (
             os.getenv("KIS_REAL_APP_KEY")
-            if (os.getenv("KIS_ENV", "").lower() == "real" or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false")
+            if (
+                os.getenv("KIS_ENV", "").lower() == "real"
+                or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false"
+            )
             else (os.getenv("KIS_VTS_APP_KEY") or os.getenv("KIS_APP_KEY", ""))
         )
     )
     app_secret: str = Field(
         default_factory=lambda: (
             os.getenv("KIS_REAL_APP_SECRET")
-            if (os.getenv("KIS_ENV", "").lower() == "real" or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false")
+            if (
+                os.getenv("KIS_ENV", "").lower() == "real"
+                or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false"
+            )
             else (os.getenv("KIS_VTS_APP_SECRET") or os.getenv("KIS_APP_SECRET", ""))
         )
     )
     account_no: str = Field(
         default_factory=lambda: (
             (os.getenv("KIS_REAL_CANO") or os.getenv("KIS_REAL_ACCOUNT_NO"))
-            if (os.getenv("KIS_ENV", "").lower() == "real" or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false")
-            else (os.getenv("KIS_VTS_CANO") or os.getenv("KIS_CANO") or os.getenv("KIS_ACCOUNT_NO", ""))
+            if (
+                os.getenv("KIS_ENV", "").lower() == "real"
+                or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false"
+            )
+            else (
+                os.getenv("KIS_VTS_CANO")
+                or os.getenv("KIS_CANO")
+                or os.getenv("KIS_ACCOUNT_NO", "")
+            )
         )
     )
     cano: str = Field(
         default_factory=lambda: (
             (os.getenv("KIS_REAL_CANO") or os.getenv("KIS_REAL_ACCOUNT_NO"))
-            if (os.getenv("KIS_ENV", "").lower() == "real" or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false")
-            else (os.getenv("KIS_VTS_CANO") or os.getenv("KIS_CANO") or os.getenv("KIS_ACCOUNT_NO", ""))
+            if (
+                os.getenv("KIS_ENV", "").lower() == "real"
+                or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false"
+            )
+            else (
+                os.getenv("KIS_VTS_CANO")
+                or os.getenv("KIS_CANO")
+                or os.getenv("KIS_ACCOUNT_NO", "")
+            )
         )
     )
     account_prdt_cd: str = Field(
         default_factory=lambda: (
             (os.getenv("KIS_REAL_ACNT_PRDT_CD") or os.getenv("KIS_REAL_ACCOUNT_PRDT_CD"))
-            if (os.getenv("KIS_ENV", "").lower() == "real" or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false")
-            else (os.getenv("KIS_VTS_ACNT_PRDT_CD") or os.getenv("KIS_ACNT_PRDT_CD") or os.getenv("KIS_ACCOUNT_PRDT_CD", "01"))
+            if (
+                os.getenv("KIS_ENV", "").lower() == "real"
+                or os.getenv("KIS_IS_VIRTUAL", "true").lower() == "false"
+            )
+            else (
+                os.getenv("KIS_VTS_ACNT_PRDT_CD")
+                or os.getenv("KIS_ACNT_PRDT_CD")
+                or os.getenv("KIS_ACCOUNT_PRDT_CD", "01")
+            )
         )
     )
     hts_id: str = Field(default_factory=lambda: os.getenv("KIS_HTS_ID") or os.getenv("HTS_ID", ""))
@@ -148,7 +183,8 @@ class Settings(BaseModel):
     token_cache_dir: Path = BASE_DIR / ".kis_tokens"
     data_dir: Path = Field(
         default_factory=lambda: Path(
-            os.getenv("DATA_DIR") or (str(SHARED_DATA_DIR) if SHARED_DATA_DIR.exists() else str(BASE_DIR / "data"))
+            os.getenv("DATA_DIR")
+            or (str(SHARED_DATA_DIR) if SHARED_DATA_DIR.exists() else str(BASE_DIR / "data"))
         )
     )
     logs_dir: Path = BASE_DIR / "logs"
@@ -176,10 +212,12 @@ class Settings(BaseModel):
         """Switch active environment to 'vts' or 'real' and re-resolve credentials."""
         self.env = new_env
         self.kis_env = new_env
-        self.kis_is_virtual = (new_env == "vts")
+        self.kis_is_virtual = new_env == "vts"
         if new_env == "real":
             self.app_key = os.getenv("KIS_REAL_APP_KEY") or self.kis_real_app_key or self.app_key
-            self.app_secret = os.getenv("KIS_REAL_APP_SECRET") or self.kis_real_app_secret or self.app_secret
+            self.app_secret = (
+                os.getenv("KIS_REAL_APP_SECRET") or self.kis_real_app_secret or self.app_secret
+            )
             self.account_no = (
                 os.getenv("KIS_REAL_CANO")
                 or os.getenv("KIS_REAL_ACCOUNT_NO")

@@ -2,6 +2,7 @@
 Anchor Overnight Exit Policy (NXT 08:00~08:50 Early TP + KRX 09:00 Open Exit) for Korea Market v4.
 Pure synchronous, zero I/O, KRX tick compliant, with Dual-Bounds NXT simulation support.
 """
+
 from __future__ import annotations
 
 from datetime import date, datetime, time
@@ -65,7 +66,9 @@ class AnchorOvernightExitV4(IExitComponent):
         if execution_mode is not None:
             self.execution_mode = execution_mode
         self._market_open_time = market_open_time
-        self._eff_krx_auction_submit_time = shift_from_0900(self.base_krx_auction_submit_time, market_open_time)
+        self._eff_krx_auction_submit_time = shift_from_0900(
+            self.base_krx_auction_submit_time, market_open_time
+        )
         self._eff_open_exit_time = shift_from_0900(self.base_open_exit_time, market_open_time)
         self._nxt_tp_submitted.clear()
         self._krx_open_submitted.clear()
@@ -83,7 +86,11 @@ class AnchorOvernightExitV4(IExitComponent):
     def compute_nxt_tp_price(self, position: Position) -> float:
         if position.avg_price <= 0.0:
             return 0.0
-        return float(round_to_krx_tick(position.avg_price * (1.0 + self.nxt_tp_pct), side="SELL", round_mode="ceil"))
+        return float(
+            round_to_krx_tick(
+                position.avg_price * (1.0 + self.nxt_tp_pct), side="SELL", round_mode="ceil"
+            )
+        )
 
     def on_position_opened(self, position: Position) -> None:
         position.phase = 1
@@ -96,7 +103,9 @@ class AnchorOvernightExitV4(IExitComponent):
         return position.entry_dt is not None and eval_date > position.entry_dt.date()
 
     def _can_use_nxt_premarket(self, position: Position) -> bool:
-        return self._market_open_time == time(9, 0) and bool(position.metadata.get("is_nxt_eligible", False))
+        return self._market_open_time == time(9, 0) and bool(
+            position.metadata.get("is_nxt_eligible", False)
+        )
 
     def planned_live_exit_actions(
         self, positions: dict[str, Position], dt: datetime
@@ -113,25 +122,39 @@ class AnchorOvernightExitV4(IExitComponent):
                     if tp_price > 0.0:
                         self._nxt_tp_submitted.add(sym)
                         self._nxt_attempts[sym] = self._nxt_attempts.get(sym, 0) + 1
-                        actions.append((
-                            ExitSignal(
-                                symbol=sym, dt=dt, order_type=OrderType.LIMIT, target_price=tp_price,
-                                exchange="NXT", is_auction=False, reason="NXT_0800_EARLY_TAKE_PROFIT",
-                                strategy_id=pos.strategy_id,
-                            ),
-                            False,
-                        ))
+                        actions.append(
+                            (
+                                ExitSignal(
+                                    symbol=sym,
+                                    dt=dt,
+                                    order_type=OrderType.LIMIT,
+                                    target_price=tp_price,
+                                    exchange="NXT",
+                                    is_auction=False,
+                                    reason="NXT_0800_EARLY_TAKE_PROFIT",
+                                    strategy_id=pos.strategy_id,
+                                ),
+                                False,
+                            )
+                        )
             elif t >= self._eff_krx_auction_submit_time and sym not in self._krx_open_submitted:
                 self._krx_open_submitted.add(sym)
                 self._krx_attempts[sym] = self._krx_attempts.get(sym, 0) + 1
-                actions.append((
-                    ExitSignal(
-                        symbol=sym, dt=dt, order_type=OrderType.MARKET, target_price=None,
-                        exchange="KRX", is_auction=True, reason="KRX_0900_OPEN_EXIT",
-                        strategy_id=pos.strategy_id,
-                    ),
-                    True,
-                ))
+                actions.append(
+                    (
+                        ExitSignal(
+                            symbol=sym,
+                            dt=dt,
+                            order_type=OrderType.MARKET,
+                            target_price=None,
+                            exchange="KRX",
+                            is_auction=True,
+                            reason="KRX_0900_OPEN_EXIT",
+                            strategy_id=pos.strategy_id,
+                        ),
+                        True,
+                    )
+                )
         return actions
 
     def evaluate_exit(
@@ -151,7 +174,10 @@ class AnchorOvernightExitV4(IExitComponent):
             return None
 
         eval_time = eval_dt.time()
-        if self._can_use_nxt_premarket(position) and self.nxt_start_time <= eval_time < self.nxt_end_time:
+        if (
+            self._can_use_nxt_premarket(position)
+            and self.nxt_start_time <= eval_time < self.nxt_end_time
+        ):
             tp_price = self.compute_nxt_tp_price(position)
             if tp_price > 0.0 and b_vol > 0 and b_high >= tp_price:
                 exec_p = (
@@ -160,8 +186,13 @@ class AnchorOvernightExitV4(IExitComponent):
                     else tp_price
                 )
                 return ExitSignal(
-                    symbol=position.symbol, dt=eval_dt, order_type=OrderType.LIMIT, target_price=exec_p,
-                    exchange="NXT", is_auction=False, reason="NXT_0800_EARLY_TAKE_PROFIT",
+                    symbol=position.symbol,
+                    dt=eval_dt,
+                    order_type=OrderType.LIMIT,
+                    target_price=exec_p,
+                    exchange="NXT",
+                    is_auction=False,
+                    reason="NXT_0800_EARLY_TAKE_PROFIT",
                     strategy_id=position.strategy_id,
                 )
             return None
@@ -169,10 +200,19 @@ class AnchorOvernightExitV4(IExitComponent):
         if eval_time >= self._eff_open_exit_time:
             if bar is not None and bar.volume <= 0:
                 return None
-            exec_p = b_open if bar is not None else (tick.price if tick is not None else position.current_price)
+            exec_p = (
+                b_open
+                if bar is not None
+                else (tick.price if tick is not None else position.current_price)
+            )
             return ExitSignal(
-                symbol=position.symbol, dt=eval_dt, order_type=OrderType.MARKET, target_price=exec_p,
-                exchange="KRX", is_auction=True, reason="KRX_0900_OPEN_EXIT",
+                symbol=position.symbol,
+                dt=eval_dt,
+                order_type=OrderType.MARKET,
+                target_price=exec_p,
+                exchange="KRX",
+                is_auction=True,
+                reason="KRX_0900_OPEN_EXIT",
                 strategy_id=position.strategy_id,
             )
         return None

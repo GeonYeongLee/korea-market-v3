@@ -2,6 +2,7 @@
 Performance Metrics and Reporting Engine.
 Calculates key quant metrics: Net PnL, Win Rate, Profit Factor, MDD, and Expectancy.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -35,15 +36,25 @@ class PerformanceSummary:
 
         table.add_row("Total Trades", f"{self.total_trades}")
         win_color = "green" if self.win_rate >= 0.5 else "yellow"
-        table.add_row("Win Rate", f"[{win_color}]{self.win_rate * 100:.1f}%[/{win_color}] ({self.winning_trades}W / {self.losing_trades}L)")
+        table.add_row(
+            "Win Rate",
+            f"[{win_color}]{self.win_rate * 100:.1f}%[/{win_color}] ({self.winning_trades}W / {self.losing_trades}L)",
+        )
         pnl_color = "green" if self.total_net_pnl >= 0 else "red"
         table.add_row("Total Net PnL", f"[{pnl_color}]{self.total_net_pnl:+,.0f} KRW[/{pnl_color}]")
         table.add_row("Profit Factor", f"{self.profit_factor:.2f}")
-        table.add_row("Max Drawdown (MDD)", f"[red]-{self.max_drawdown_amount:,.0f} KRW ({self.max_drawdown_pct * 100:.2f}%)[/red]")
+        table.add_row(
+            "Max Drawdown (MDD)",
+            f"[red]-{self.max_drawdown_amount:,.0f} KRW ({self.max_drawdown_pct * 100:.2f}%)[/red]",
+        )
         table.add_row("Avg Trade PnL", f"{self.avg_trade_pnl:+,.0f} KRW")
         table.add_row("Avg Holding Time", f"{self.avg_holding_minutes:.1f} min")
 
-        return Panel(table, title="[bold green]📊 Quantitative Performance Summary[/bold green]", expand=False)
+        return Panel(
+            table,
+            title="[bold green]📊 Quantitative Performance Summary[/bold green]",
+            expand=False,
+        )
 
 
 def render_dual_bounds_table(
@@ -141,14 +152,24 @@ def render_exit_distribution_table(
     return table
 
 
-def calculate_performance(trades: list[TradeRecord], initial_capital: float = 10_000_000.0) -> PerformanceSummary:
+def calculate_performance(
+    trades: list[TradeRecord], initial_capital: float = 10_000_000.0
+) -> PerformanceSummary:
     if not trades:
         return PerformanceSummary(
-            total_trades=0, winning_trades=0, losing_trades=0,
-            win_rate=0.0, profit_factor=0.0, total_gross_pnl=0.0,
-            total_net_pnl=0.0, max_drawdown_amount=0.0, max_drawdown_pct=0.0,
-            avg_trade_pnl=0.0, avg_holding_minutes=0.0,
-            exit_reasons={}, trades=[],
+            total_trades=0,
+            winning_trades=0,
+            losing_trades=0,
+            win_rate=0.0,
+            profit_factor=0.0,
+            total_gross_pnl=0.0,
+            total_net_pnl=0.0,
+            max_drawdown_amount=0.0,
+            max_drawdown_pct=0.0,
+            avg_trade_pnl=0.0,
+            avg_holding_minutes=0.0,
+            exit_reasons={},
+            trades=[],
         )
 
     wins = [t for t in trades if t.net_pnl > 0]

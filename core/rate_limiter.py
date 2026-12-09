@@ -2,6 +2,7 @@
 Token Bucket Rate Limiter
 Ensures KIS Open API rate limits (20 req/s max) and sub-second burst windows are never breached.
 """
+
 from __future__ import annotations
 
 import asyncio

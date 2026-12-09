@@ -3,6 +3,7 @@ Daily Single-File Parquet Packer for Korea Market v4 Backtesting.
 Consolidates thousands of per-symbol `.parquet` files into one presorted
 `daily_packed/YYYYMMDD.parquet` per trading day without touching raw `daily/`.
 """
+
 from __future__ import annotations
 
 import logging
@@ -16,7 +17,18 @@ from v4.adapters.backtest.parquet_loader import _read_day_table, _sort_day_table
 
 logger = logging.getLogger("korea_market.v4.adapters.backtest.packer")
 
-PACK_COLS = ["symbol", "timestamp", "open", "high", "low", "close", "volume", "turnover", "vwap", "is_premarket"]
+PACK_COLS = [
+    "symbol",
+    "timestamp",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "turnover",
+    "vwap",
+    "is_premarket",
+]
 
 
 def pack_trading_days(

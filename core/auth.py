@@ -2,6 +2,7 @@
 KIS Open API Authentication & Token Management
 Handles OAuth 2.0 Access Token & WebSocket Approval Key with atomic file caching.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -66,7 +67,9 @@ class TokenManager:
                 try:
                     temp_file.unlink()
                 except Exception:
-                    logger.debug("Failed to remove stale temp cache file %s", temp_file, exc_info=True)
+                    logger.debug(
+                        "Failed to remove stale temp cache file %s", temp_file, exc_info=True
+                    )
 
     def get_access_token(self, force_refresh: bool = False) -> str:
         """
@@ -121,14 +124,18 @@ class TokenManager:
             if expired_str:
                 try:
                     # KIS expiry strings carry no offset; they are KST market time.
-                    expires_at = datetime.strptime(expired_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=_KST)
+                    expires_at = datetime.strptime(expired_str, "%Y-%m-%d %H:%M:%S").replace(
+                        tzinfo=_KST
+                    )
                 except ValueError:
                     expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
             else:
                 expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
 
             self._save_token(access_token, expires_at)
-            logger.info(f"[{self.cfg.env.upper()}] Successfully issued new token, expires at {expires_at}")
+            logger.info(
+                f"[{self.cfg.env.upper()}] Successfully issued new token, expires at {expires_at}"
+            )
             return access_token
 
     def _load_cached_token(self) -> str | None:
@@ -186,7 +193,9 @@ class TokenManager:
                     f"[{self.cfg.env.upper()}] KIS AppKey or AppSecret is missing for WebSocket Approval."
                 )
 
-            logger.info(f"[{self.cfg.env.upper()}] Requesting fresh in-memory WebSocket approval key...")
+            logger.info(
+                f"[{self.cfg.env.upper()}] Requesting fresh in-memory WebSocket approval key..."
+            )
             url = f"{self.cfg.endpoints.rest_url}/oauth2/Approval"
             headers = {"content-type": "application/json"}
             payload = {
@@ -213,10 +222,14 @@ class TokenManager:
 
             approval_key = data.get("approval_key")
             if not approval_key:
-                raise RuntimeError(f"WebSocket Approval response did not contain approval_key: {data}")
+                raise RuntimeError(
+                    f"WebSocket Approval response did not contain approval_key: {data}"
+                )
 
             self._cached_approval_key = approval_key
-            logger.info(f"[{self.cfg.env.upper()}] In-memory WebSocket approval key acquired successfully.")
+            logger.info(
+                f"[{self.cfg.env.upper()}] In-memory WebSocket approval key acquired successfully."
+            )
             return approval_key
 
     def invalidate_approval_key(self) -> None:

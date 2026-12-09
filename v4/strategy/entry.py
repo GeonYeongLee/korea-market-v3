@@ -3,6 +3,7 @@ All-Weather Morning Breakout Entry Rule for Korea Market v4.
 Pure synchronous IEntryComponent with Bar 0 causal integrity (no bar.close dependency)
 and statutory KRX tick alignment.
 """
+
 from __future__ import annotations
 
 from datetime import date, time

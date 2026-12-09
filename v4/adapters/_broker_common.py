@@ -1,6 +1,7 @@
 """
 Shared pure broker helpers for Korea Market v4 (Backtest & KIS Live adapters).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -123,7 +124,9 @@ def apply_buy_position(
         positions[symbol] = pos
         return pos
     tot_qty = pos.quantity + qty
-    pos.avg_price = ((pos.avg_price * pos.quantity) + (price * qty)) / tot_qty if tot_qty > 0 else price
+    pos.avg_price = (
+        ((pos.avg_price * pos.quantity) + (price * qty)) / tot_qty if tot_qty > 0 else price
+    )
     pos.quantity = tot_qty
     pos.current_price = price
     pos.high_water_mark = max(pos.high_water_mark, price)
@@ -197,16 +200,43 @@ def build_sell_trade_record(
 
 
 def build_fill_event(
-    order_id: str, symbol: str, side: OrderSide, status: OrderStatus, *,
-    price: float, delta_qty: int, unfilled_qty: int, cum_qty: int, req_price: float, req_qty: int,
-    cum_comm: float, cum_tax: float, cum_pnl: float, dt: datetime, msg: str,
-    client_order_id: str = "", tag: str = "",
+    order_id: str,
+    symbol: str,
+    side: OrderSide,
+    status: OrderStatus,
+    *,
+    price: float,
+    delta_qty: int,
+    unfilled_qty: int,
+    cum_qty: int,
+    req_price: float,
+    req_qty: int,
+    cum_comm: float,
+    cum_tax: float,
+    cum_pnl: float,
+    dt: datetime,
+    msg: str,
+    client_order_id: str = "",
+    tag: str = "",
 ) -> OrderEvent:
     """Builds a canonical `FILLED` or `PARTIALLY_FILLED` `OrderEvent`."""
     return OrderEvent(
-        order_id=order_id, symbol=symbol, side=side, status=status,
-        filled_price=price, filled_quantity=delta_qty, unfilled_quantity=unfilled_qty,
-        cum_filled_quantity=cum_qty, requested_price=req_price, requested_quantity=req_qty,
-        commission=cum_comm, tax=cum_tax, net_pnl=cum_pnl, dt=dt, submitted_at=dt,
-        client_order_id=client_order_id, message=msg, tag=tag,
+        order_id=order_id,
+        symbol=symbol,
+        side=side,
+        status=status,
+        filled_price=price,
+        filled_quantity=delta_qty,
+        unfilled_quantity=unfilled_qty,
+        cum_filled_quantity=cum_qty,
+        requested_price=req_price,
+        requested_quantity=req_qty,
+        commission=cum_comm,
+        tax=cum_tax,
+        net_pnl=cum_pnl,
+        dt=dt,
+        submitted_at=dt,
+        client_order_id=client_order_id,
+        message=msg,
+        tag=tag,
     )

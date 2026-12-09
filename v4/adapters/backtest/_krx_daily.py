@@ -4,6 +4,7 @@ Reads `daily_packed/YYYYMMDD.parquet` via PyArrow column projection without
 modifying `data/dataset_2y/daily_bars_2y.parquet`. Handles optional `is_premarket`
 and duplicate `15:30:00` bars (selecting highest turnover = KRX closing auction).
 """
+
 from __future__ import annotations
 
 import logging
@@ -40,7 +41,9 @@ def _read_regular_table(
         if not set(req_cols).issubset(names):
             return None, False
         has_pm, has_to = "is_premarket" in names, "turnover" in names
-        cols = list(req_cols) + (["turnover"] if has_to else []) + (["is_premarket"] if has_pm else [])
+        cols = (
+            list(req_cols) + (["turnover"] if has_to else []) + (["is_premarket"] if has_pm else [])
+        )
         tbl = pf.read(columns=cols)
     except (pa.ArrowInvalid, OSError) as exc:
         logger.warning("Failed reading packed KRX file (%s): %s", packed_path, exc)
@@ -48,8 +51,12 @@ def _read_regular_table(
     if tbl.num_rows == 0:
         return None, has_to
     ts_type = tbl.schema.field("timestamp").type
-    t0 = pa.scalar(datetime(trade_date.year, trade_date.month, trade_date.day, 9, 0, 0), type=ts_type)
-    t1 = pa.scalar(datetime(trade_date.year, trade_date.month, trade_date.day, 15, 30, 0), type=ts_type)
+    t0 = pa.scalar(
+        datetime(trade_date.year, trade_date.month, trade_date.day, 9, 0, 0), type=ts_type
+    )
+    t1 = pa.scalar(
+        datetime(trade_date.year, trade_date.month, trade_date.day, 15, 30, 0), type=ts_type
+    )
     mask = pc.and_(pc.greater_equal(tbl["timestamp"], t0), pc.less_equal(tbl["timestamp"], t1))
     if has_pm:
         mask = pc.and_(mask, pc.invert(pc.fill_null(tbl["is_premarket"], False)))
@@ -66,7 +73,9 @@ def extract_krx_regular_day_closes(packed_path: str, trade_date: date) -> dict[s
     codes = enc.indices.to_numpy(zero_copy_only=False)
     syms = [str(s) for s in enc.dictionary.to_pylist()]
     ts = tbl["timestamp"].combine_chunks().cast(pa.int64()).to_numpy(zero_copy_only=False)
-    closes = tbl["close"].combine_chunks().to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+    closes = (
+        tbl["close"].combine_chunks().to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+    )
 
     n_syms = len(syms)
     max_ts = np.full(n_syms, np.iinfo(np.int64).min, dtype=np.int64)
@@ -75,20 +84,29 @@ def extract_krx_regular_day_closes(packed_path: str, trade_date: date) -> dict[s
     c_codes, c_closes = codes[at_max], closes[at_max]
     if has_to and len(c_codes) > n_syms:
         c_to = tbl["turnover"].combine_chunks().to_numpy(zero_copy_only=False)[at_max]
-        best_to, best_close = np.full(n_syms, -np.inf, dtype=np.float64), np.zeros(n_syms, dtype=np.float64)
+        best_to, best_close = (
+            np.full(n_syms, -np.inf, dtype=np.float64),
+            np.zeros(n_syms, dtype=np.float64),
+        )
         for code, cl, to in zip(c_codes.tolist(), c_closes.tolist(), c_to.tolist(), strict=True):
             if math.isfinite(cl) and cl > 0.0:
                 to_val = float(to) if math.isfinite(to) else -1.0
                 if to_val > best_to[code]:
                     best_to[code], best_close[code] = to_val, cl
         return {s: float(cl) for s, cl in zip(syms, best_close.tolist(), strict=True) if cl > 0.0}
-    return {syms[c]: float(cl) for c, cl in zip(c_codes.tolist(), c_closes.tolist(), strict=True) if math.isfinite(cl) and cl > 0.0}
+    return {
+        syms[c]: float(cl)
+        for c, cl in zip(c_codes.tolist(), c_closes.tolist(), strict=True)
+        if math.isfinite(cl) and cl > 0.0
+    }
 
 
 def extract_krx_regular_day_ohlc(packed_path: str, trade_date: date) -> pd.DataFrame:
     """Extracts KRX regular-session (`09:00~15:30`) daily OHLC and turnover per symbol."""
     empty_cols = ["date", "symbol", "open", "high", "low", "close", "turnover"]
-    tbl, has_to = _read_regular_table(packed_path, trade_date, ["symbol", "timestamp", "open", "high", "low", "close"])
+    tbl, has_to = _read_regular_table(
+        packed_path, trade_date, ["symbol", "timestamp", "open", "high", "low", "close"]
+    )
     if tbl is None:
         return pd.DataFrame(columns=empty_cols)
     df = tbl.to_pandas()
@@ -99,8 +117,11 @@ def extract_krx_regular_day_ohlc(packed_path: str, trade_date: date) -> pd.DataF
         df = df.sort_values("timestamp", ascending=True, kind="mergesort")
         df["turnover"] = 0.0
     agg = df.groupby("symbol", sort=False, as_index=False).agg(
-        open=("open", "first"), high=("high", "max"), low=("low", "min"),
-        close=("close", "last"), turnover=("turnover", "sum"),
+        open=("open", "first"),
+        high=("high", "max"),
+        low=("low", "min"),
+        close=("close", "last"),
+        turnover=("turnover", "sum"),
     )
     agg.insert(0, "date", trade_date)
     return agg
@@ -138,10 +159,14 @@ def load_krx_regular_prev_closes(
     else:
         workers = min(max_workers, len(prev_items), os.cpu_count() or 4)
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            results = list(ex.map(lambda item: extract_krx_regular_day_closes(item[1], item[0]), prev_items))
+            results = list(
+                ex.map(lambda item: extract_krx_regular_day_closes(item[1], item[0]), prev_items)
+            )
         closes_by_prev = {dp: res for (dp, _), res in zip(prev_items, results, strict=True)}
 
-    return {d.strftime("%Y-%m-%d"): closes_by_prev[dp] for d, dp in day_pairs if closes_by_prev.get(dp)}
+    return {
+        d.strftime("%Y-%m-%d"): closes_by_prev[dp] for d, dp in day_pairs if closes_by_prev.get(dp)
+    }
 
 
 def dedup_sorted_day_table(

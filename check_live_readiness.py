@@ -17,6 +17,7 @@ Usage:
   python check_live_readiness.py [--env {real,vts}] [--skip-ws]
   python main.py check-live [--env {real,vts}] [--skip-ws]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -51,18 +52,20 @@ console = Console(force_terminal=True, legacy_windows=False)
 logger = logging.getLogger("kis.preflight")
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 
-CHECKED_READ_ONLY_APIS = frozenset({
-    "get_access_token",
-    "get_approval_key",
-    "get_balance",
-    "inquire_psbl_order",
-    "get_current_price",
-    "get_volume_rank",
-    "get_daily_bars",
-    "get_today_minute_bars",
-    "get_condition_search_result",
-    "inquire_daily_ccld",
-})
+CHECKED_READ_ONLY_APIS = frozenset(
+    {
+        "get_access_token",
+        "get_approval_key",
+        "get_balance",
+        "inquire_psbl_order",
+        "get_current_price",
+        "get_volume_rank",
+        "get_daily_bars",
+        "get_today_minute_bars",
+        "get_condition_search_result",
+        "inquire_daily_ccld",
+    }
+)
 
 
 def mask_string(val: str, show_prefix: int = 4, show_suffix: int = 2) -> str:
@@ -174,7 +177,9 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
     # 5. Volume Rank (Integrated UN: KRX + NXT, aligned with KisScreenerAdapter exclude_target)
     t0 = time.time()
     try:
-        v_items = client.get_volume_rank(market="0000", rank_sort="3", market_div="UN", exclude_target="0000101101")
+        v_items = client.get_volume_rank(
+            market="0000", rank_sort="3", market_div="UN", exclude_target="0000101101"
+        )
         t_el = (time.time() - t0) * 1000
         results["volume_rank"] = {
             "status": "PASS",
@@ -341,7 +346,11 @@ async def test_websocket_handshake(cfg: Settings) -> tuple[bool, dict[str, Any]]
                 "hts_id": cfg.hts_id,
                 "hts_verified": hts_ack_ok,
             }
-        return False, {"status": "FAIL", "error": "WebSocket connection timed out (5s)", "url": cfg.endpoints.ws_url}
+        return False, {
+            "status": "FAIL",
+            "error": "WebSocket connection timed out (5s)",
+            "url": cfg.endpoints.ws_url,
+        }
     except Exception as e:
         try:
             await feed.stop()
@@ -360,21 +369,33 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
     env_title = "실전투자 (REAL)" if cfg.env == "real" else "모의투자 (VTS)"
 
     console.print()
-    console.print(Panel.fit(
-        f"[bold {env_color}]🚀 한국투자증권 Open API 실전매매 전 진단 검사 (Pre-Flight Healthcheck)[/bold {env_color}]\n"
-        f"[cyan]실행 환경:[/cyan] [bold {env_color}]{env_title}[/bold {env_color}]  |  "
-        f"[cyan]진단 시각:[/cyan] {datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M:%S')}",
-        border_style=env_color,
-    ))
+    console.print(
+        Panel.fit(
+            f"[bold {env_color}]🚀 한국투자증권 Open API 실전매매 전 진단 검사 (Pre-Flight Healthcheck)[/bold {env_color}]\n"
+            f"[cyan]실행 환경:[/cyan] [bold {env_color}]{env_title}[/bold {env_color}]  |  "
+            f"[cyan]진단 시각:[/cyan] {datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M:%S')}",
+            border_style=env_color,
+        )
+    )
 
     # 1. Credentials Summary
-    t_env = Table(title="1. 환경 및 계정 설정 정보 (Credentials & Configuration)", title_style="bold yellow")
+    t_env = Table(
+        title="1. 환경 및 계정 설정 정보 (Credentials & Configuration)", title_style="bold yellow"
+    )
     t_env.add_column("항목 (Key)", style="cyan", width=25)
     t_env.add_column("설정값 (Value)", style="white")
     t_env.add_column("비고 / 설명", style="dim")
 
-    t_env.add_row("환경 구분 (Environment)", f"[bold {env_color}]{cfg.env.upper()}[/bold {env_color}]", "real (실전) / vts (모의)")
-    t_env.add_row("계좌번호 (CANO)", f"{mask_string(cfg.account_no, 4, 2)}-{cfg.account_prdt_cd}", "마스킹 처리된 종합위탁 계좌")
+    t_env.add_row(
+        "환경 구분 (Environment)",
+        f"[bold {env_color}]{cfg.env.upper()}[/bold {env_color}]",
+        "real (실전) / vts (모의)",
+    )
+    t_env.add_row(
+        "계좌번호 (CANO)",
+        f"{mask_string(cfg.account_no, 4, 2)}-{cfg.account_prdt_cd}",
+        "마스킹 처리된 종합위탁 계좌",
+    )
     t_env.add_row("App Key", mask_string(cfg.app_key, 6, 4), "KIS 발급 고유 앱키")
     t_env.add_row("App Secret", mask_string(cfg.app_secret, 6, 4), "KIS 발급 시크릿키")
     t_env.add_row("HTS ID", cfg.hts_id or "[yellow]미설정 (실시간 체결통보용)[/yellow]", "HTS ID")
@@ -386,21 +407,39 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
     checklist: list[tuple[str, str, str]] = []
 
     # 2. Authentication Check
-    console.print("[bold yellow]2. 인증 토큰 검증 중 (OAuth 2.0 & WebSocket Approval)...[/bold yellow]")
+    console.print(
+        "[bold yellow]2. 인증 토큰 검증 중 (OAuth 2.0 & WebSocket Approval)...[/bold yellow]"
+    )
     _auth_ok, auth_res = test_auth(cfg)
     acc_tok = auth_res.get("access_token", {})
     ws_app = auth_res.get("ws_approval_key", {})
 
     if acc_tok.get("status") == "PASS":
-        checklist.append(("OAuth2 Access Token", "PASS", f"{acc_tok.get('latency_ms')}ms (만료: {acc_tok.get('expires_at')})"))
-        console.print(f"  [green]✓[/green] OAuth2 Access Token 정상 ({acc_tok.get('latency_ms')}ms, 만료: {acc_tok.get('expires_at')})")
+        checklist.append(
+            (
+                "OAuth2 Access Token",
+                "PASS",
+                f"{acc_tok.get('latency_ms')}ms (만료: {acc_tok.get('expires_at')})",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] OAuth2 Access Token 정상 ({acc_tok.get('latency_ms')}ms, 만료: {acc_tok.get('expires_at')})"
+        )
     else:
         checklist.append(("OAuth2 Access Token", "FAIL", acc_tok.get("error", "오류")))
         console.print(f"  [red]✗[/red] OAuth2 Access Token 실패: {acc_tok.get('error')}")
 
     if ws_app.get("status") == "PASS":
-        checklist.append(("WebSocket 승인키", "PASS", f"{ws_app.get('latency_ms')}ms (Key: {ws_app.get('key_masked')})"))
-        console.print(f"  [green]✓[/green] WebSocket Approval Key 정상 ({ws_app.get('latency_ms')}ms)")
+        checklist.append(
+            (
+                "WebSocket 승인키",
+                "PASS",
+                f"{ws_app.get('latency_ms')}ms (Key: {ws_app.get('key_masked')})",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] WebSocket Approval Key 정상 ({ws_app.get('latency_ms')}ms)"
+        )
     else:
         checklist.append(("WebSocket 승인키", "FAIL", ws_app.get("error", "오류")))
         console.print(f"  [red]✗[/red] WebSocket Approval Key 실패: {ws_app.get('error')}")
@@ -425,15 +464,25 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
         t_bal.add_column("금액 (Amount)", justify="right", style="bold white")
         t_bal.add_column("비고 / 전략 기준", style="green")
 
-        t_bal.add_row("D+2 예수금 (가용 현금)", f"{cash:,.0f} 원", f"전략 배팅 자본: [bold green]{cap_note}[/bold green]")
+        t_bal.add_row(
+            "D+2 예수금 (가용 현금)",
+            f"{cash:,.0f} 원",
+            f"전략 배팅 자본: [bold green]{cap_note}[/bold green]",
+        )
         t_bal.add_row("유가증권 평가금액", f"{scts:,.0f} 원", "보유 주식 평가액")
         t_bal.add_row("총 평가금액 (Total Equity)", f"{tot_eq:,.0f} 원", "순자산 합계")
         pnl_style = "green" if eval_pnl >= 0 else "red"
-        t_bal.add_row("당일 유가증권 평가손익", f"[{pnl_style}]{eval_pnl:+,.0f} 원[/{pnl_style}]", "미실현 손익")
+        t_bal.add_row(
+            "당일 유가증권 평가손익",
+            f"[{pnl_style}]{eval_pnl:+,.0f} 원[/{pnl_style}]",
+            "미실현 손익",
+        )
         console.print(t_bal)
 
         if holdings:
-            t_hld = Table(title=f"[현재 보유 주식 상세: {len(holdings)}종목]", title_style="bold magenta")
+            t_hld = Table(
+                title=f"[현재 보유 주식 상세: {len(holdings)}종목]", title_style="bold magenta"
+            )
             t_hld.add_column("종목코드", style="cyan")
             t_hld.add_column("종목명", style="bold white")
             t_hld.add_column("보유수량", justify="right")
@@ -451,10 +500,20 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
                 pnl = float(h.get("evlu_pfls_amt", 0))
                 rate = float(h.get("evlu_pfls_rt", 0))
                 st = "green" if pnl >= 0 else "red"
-                t_hld.add_row(code, name, f"{qty:,}주", f"{p_buy:,.0f}원", f"{p_cur:,.0f}원", f"[{st}]{pnl:+,.0f}원[/{st}]", f"[{st}]{rate:+.2f}%[/{st}]")
+                t_hld.add_row(
+                    code,
+                    name,
+                    f"{qty:,}주",
+                    f"{p_buy:,.0f}원",
+                    f"{p_cur:,.0f}원",
+                    f"[{st}]{pnl:+,.0f}원[/{st}]",
+                    f"[{st}]{rate:+.2f}%[/{st}]",
+                )
             console.print(t_hld)
         else:
-            console.print("  [dim]ℹ️ 현재 보유 중인 주식 잔고가 없습니다 (100% 현금 보유 상태).[/dim]")
+            console.print(
+                "  [dim]ℹ️ 현재 보유 중인 주식 잔고가 없습니다 (100% 현금 보유 상태).[/dim]"
+            )
     else:
         checklist.append(("계좌 잔고 & 예수금 조회", "FAIL", bal_res.get("error", "오류")))
         console.print(f"  [red]✗[/red] 계좌 잔고 조회 실패: {bal_res.get('error')}")
@@ -466,51 +525,101 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
 
     px_data = mkt_res.get("current_price", {})
     if px_data.get("status") == "PASS":
-        checklist.append(("현재가 시세 API (J/UN)", "PASS", f"{px_data.get('latency_ms')}ms ({px_data.get('symbol')} J:{px_data.get('price'):,.0f} / UN:{px_data.get('un_price', 0):,.0f}원)"))
-        console.print(f"  [green]✓[/green] 현재가 시세 API (J/UN) 수신 성공 ({px_data.get('latency_ms')}ms) | {px_data.get('symbol')}: J {px_data.get('price'):,.0f}원 / UN {px_data.get('un_price', 0):,.0f}원")
+        checklist.append(
+            (
+                "현재가 시세 API (J/UN)",
+                "PASS",
+                f"{px_data.get('latency_ms')}ms ({px_data.get('symbol')} J:{px_data.get('price'):,.0f} / UN:{px_data.get('un_price', 0):,.0f}원)",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] 현재가 시세 API (J/UN) 수신 성공 ({px_data.get('latency_ms')}ms) | {px_data.get('symbol')}: J {px_data.get('price'):,.0f}원 / UN {px_data.get('un_price', 0):,.0f}원"
+        )
     else:
         checklist.append(("현재가 시세 API (J/UN)", "FAIL", px_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 현재가 시세 API 실패: {px_data.get('error')}")
 
     v_data = mkt_res.get("volume_rank", {})
     if v_data.get("status") == "PASS":
-        checklist.append(("통합 거래대금 순위 API (UN)", "PASS", f"{v_data.get('latency_ms')}ms ({v_data.get('count')}개 종목 수신)"))
-        console.print(f"  [green]✓[/green] 통합 거래대금 순위 API (KRX+NXT) 수신 성공 ({v_data.get('latency_ms')}ms, {v_data.get('count')}개)")
+        checklist.append(
+            (
+                "통합 거래대금 순위 API (UN)",
+                "PASS",
+                f"{v_data.get('latency_ms')}ms ({v_data.get('count')}개 종목 수신)",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] 통합 거래대금 순위 API (KRX+NXT) 수신 성공 ({v_data.get('latency_ms')}ms, {v_data.get('count')}개)"
+        )
     else:
         checklist.append(("통합 거래대금 순위 API (UN)", "FAIL", v_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 통합 거래대금 순위 API 실패: {v_data.get('error')}")
 
     d_data = mkt_res.get("daily_bars", {})
     if d_data.get("status") == "PASS":
-        checklist.append(("기간별 일봉 조회 API (J)", "PASS", f"{d_data.get('latency_ms')}ms ({d_data.get('count')}일, 최신: {d_data.get('latest_date')})"))
-        console.print(f"  [green]✓[/green] 기간별 일봉 조회 API 수신 성공 ({d_data.get('latency_ms')}ms, {d_data.get('count')}일)")
+        checklist.append(
+            (
+                "기간별 일봉 조회 API (J)",
+                "PASS",
+                f"{d_data.get('latency_ms')}ms ({d_data.get('count')}일, 최신: {d_data.get('latest_date')})",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] 기간별 일봉 조회 API 수신 성공 ({d_data.get('latency_ms')}ms, {d_data.get('count')}일)"
+        )
     else:
         checklist.append(("기간별 일봉 조회 API (J)", "FAIL", d_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 기간별 일봉 조회 API 실패: {d_data.get('error')}")
 
     m_data = mkt_res.get("today_minute_bars", {})
     if m_data.get("status") == "PASS":
-        checklist.append(("당일 분봉 조회 API (J)", "PASS", f"{m_data.get('latency_ms')}ms ({m_data.get('count')}봉 수신)"))
-        console.print(f"  [green]✓[/green] 당일 분봉 조회 API 수신 성공 ({m_data.get('latency_ms')}ms, {m_data.get('count')}봉)")
+        checklist.append(
+            (
+                "당일 분봉 조회 API (J)",
+                "PASS",
+                f"{m_data.get('latency_ms')}ms ({m_data.get('count')}봉 수신)",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] 당일 분봉 조회 API 수신 성공 ({m_data.get('latency_ms')}ms, {m_data.get('count')}봉)"
+        )
     else:
         checklist.append(("당일 분봉 조회 API (J)", "FAIL", m_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 당일 분봉 조회 API 실패: {m_data.get('error')}")
 
     cs_data = mkt_res.get("condition_search", {})
     if cs_data.get("status") == "PASS":
-        checklist.append(("HTS 조건검색 API (seq=0/1)", "PASS", f"{cs_data.get('latency_ms')}ms (seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)"))
-        console.print(f"  [green]✓[/green] HTS 조건검색 API (seq='0'/'1') 수신 성공 ({cs_data.get('latency_ms')}ms, seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)")
+        checklist.append(
+            (
+                "HTS 조건검색 API (seq=0/1)",
+                "PASS",
+                f"{cs_data.get('latency_ms')}ms (seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] HTS 조건검색 API (seq='0'/'1') 수신 성공 ({cs_data.get('latency_ms')}ms, seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)"
+        )
     else:
         checklist.append(("HTS 조건검색 API (seq=0/1)", "FAIL", cs_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] HTS 조건검색 API 실패: {cs_data.get('error')}")
     console.print()
 
     # 5. Order Inquiry (Safe)
-    console.print("[bold yellow]5. 일별 주문 체결/미체결 내역 조회 점검 (주문 미발주)...[/bold yellow]")
+    console.print(
+        "[bold yellow]5. 일별 주문 체결/미체결 내역 조회 점검 (주문 미발주)...[/bold yellow]"
+    )
     ord_ok, ord_res = test_order_inquiry(client)
     if ord_ok:
-        checklist.append(("일별 주문체결 조회 API", "PASS", f"{ord_res.get('latency_ms')}ms (당일 주문: {ord_res.get('total_orders_today')}건)"))
-        console.print(f"  [green]✓[/green] 주문체결 조회 API 정상 작동 ({ord_res.get('latency_ms')}ms, 당일 주문: {ord_res.get('total_orders_today')}건)")
+        checklist.append(
+            (
+                "일별 주문체결 조회 API",
+                "PASS",
+                f"{ord_res.get('latency_ms')}ms (당일 주문: {ord_res.get('total_orders_today')}건)",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] 주문체결 조회 API 정상 작동 ({ord_res.get('latency_ms')}ms, 당일 주문: {ord_res.get('total_orders_today')}건)"
+        )
     else:
         checklist.append(("일별 주문체결 조회 API", "FAIL", ord_res.get("error", "오류")))
         console.print(f"  [red]✗[/red] 주문체결 조회 API 실패: {ord_res.get('error')}")
@@ -518,8 +627,11 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
 
     # 6. WebSocket Handshake Test
     if not skip_ws:
-        console.print("[bold yellow]6. 실시간 WebSocket 서버 연결 및 핸드셰이크 점검...[/bold yellow]")
+        console.print(
+            "[bold yellow]6. 실시간 WebSocket 서버 연결 및 핸드셰이크 점검...[/bold yellow]"
+        )
         import asyncio
+
         ws_ok, ws_res = asyncio.run(test_websocket_handshake(cfg))
         if ws_ok:
             detail_msg = f"{ws_res.get('latency_ms')}ms ({ws_res.get('url')})"
@@ -550,10 +662,20 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
     console.print()
 
     # 7. Final Go / No-Go Decision Table
-    all_passed = all(st == "PASS" for item_name, st, _ in checklist if item_name != "실시간 WebSocket 연결" or not skip_ws)
-    status_text = "[bold green]🎯 LIVE TRADING READY (실전매매 가동 적격)[/bold green]" if all_passed else "[bold red]⚠️ ACTION REQUIRED (일부 항목 점검 필요)[/bold red]"
+    all_passed = all(
+        st == "PASS"
+        for item_name, st, _ in checklist
+        if item_name != "실시간 WebSocket 연결" or not skip_ws
+    )
+    status_text = (
+        "[bold green]🎯 LIVE TRADING READY (실전매매 가동 적격)[/bold green]"
+        if all_passed
+        else "[bold red]⚠️ ACTION REQUIRED (일부 항목 점검 필요)[/bold red]"
+    )
 
-    t_final = Table(title="[최종 실전매매 가동 적격성 점검표 (Go / No-Go Checklist)]", title_style="bold white")
+    t_final = Table(
+        title="[최종 실전매매 가동 적격성 점검표 (Go / No-Go Checklist)]", title_style="bold white"
+    )
     t_final.add_column("검증 항목 (Inspection Item)", style="cyan", width=32)
     t_final.add_column("판정 (Result)", justify="center", width=12)
     t_final.add_column("세부 진단 결과", style="white")
@@ -563,20 +685,32 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
         t_final.add_row(item, f"[bold {color}]{status}[/bold {color}]", detail)
 
     console.print(t_final)
-    console.print(Panel.fit(
-        f"종합 판정: {status_text}\n"
-        f"가동 명령어:\n"
-        f"  - 실전투자 가동 (v4): [bold red]python main.py live --yes[/bold red]",
-        border_style="green" if all_passed else "red"
-    ))
+    console.print(
+        Panel.fit(
+            f"종합 판정: {status_text}\n"
+            f"가동 명령어:\n"
+            f"  - 실전투자 가동 (v4): [bold red]python main.py live --yes[/bold red]",
+            border_style="green" if all_passed else "red",
+        )
+    )
     console.print()
     return all_passed
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Korea Market v4 - Pre-Flight Live Trading Diagnostic")
-    parser.add_argument("--env", type=str, choices=["real", "vts"], default=None, help="Environment to test (defaults to .env setting)")
-    parser.add_argument("--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake test")
+    parser = argparse.ArgumentParser(
+        description="Korea Market v4 - Pre-Flight Live Trading Diagnostic"
+    )
+    parser.add_argument(
+        "--env",
+        type=str,
+        choices=["real", "vts"],
+        default=None,
+        help="Environment to test (defaults to .env setting)",
+    )
+    parser.add_argument(
+        "--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake test"
+    )
     args = parser.parse_args()
 
     all_passed = run_preflight_checks(env_override=args.env, skip_ws=args.skip_ws)

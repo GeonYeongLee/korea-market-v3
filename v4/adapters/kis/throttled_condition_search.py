@@ -3,6 +3,7 @@ Adaptive Turnover-Deficit Cooldown Decorator for `IConditionSearchPort`.
 Structurally reduces redundant KIS REST snapshot (`UN`+`J`) and minute-bar calls
 on low-turnover or intra-minute repeated candidates without touching strategy or gate logic.
 """
+
 from __future__ import annotations
 
 import math
@@ -47,7 +48,7 @@ class TurnoverDeficitCooldownPolicy:
         if deficit <= 0.0:
             return 0.0
         span = self.max_snapshot_cooldown_sec - self.min_snapshot_cooldown_sec
-        return self.min_snapshot_cooldown_sec + span * (deficit ** self.curve_exponent)
+        return self.min_snapshot_cooldown_sec + span * (deficit**self.curve_exponent)
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,9 @@ class ThrottledConditionSearchAdapter(IConditionSearchPort):
         eff_min_to = float(self._min_turnover_fn(symbol))
         entry = self._snapshot_cache.get(symbol)
         if entry is not None:
-            effective_to = max(entry.snapshot.cum_turnover, self._latest_krx_turnover.get(symbol, 0.0))
+            effective_to = max(
+                entry.snapshot.cum_turnover, self._latest_krx_turnover.get(symbol, 0.0)
+            )
             cooldown = self.policy.snapshot_cooldown_sec(effective_to, eff_min_to)
             elapsed = (as_of - entry.fetched_at).total_seconds()
             if 0.0 <= elapsed < cooldown:

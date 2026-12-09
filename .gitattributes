@@ -1,0 +1,4 @@
+# Ruff formatter (pyproject.toml: line-ending = "lf") requires LF in the
+# working tree on every platform; pin it here so Windows autocrlf checkouts
+# do not flip files back to CRLF and re-break `ruff format --check`.
+* text=auto eol=lf

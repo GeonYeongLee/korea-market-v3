@@ -11,6 +11,7 @@ including ex-dividend/split adjustments. Instead, live `prev_close` comes
 exclusively from KIS `inquire-price("J")` `stck_sdpr` (cached per symbol in
 memory by `candidate_gate`).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -88,7 +89,9 @@ class KisMarketDataAdapter(IMarketDataPort):
             if refreshed:
                 nxt_set = refreshed
         except Exception as exc:
-            logger.debug(f"refresh_nxt_symbols failed; falling back to local file: {exc}", exc_info=True)
+            logger.debug(
+                f"refresh_nxt_symbols failed; falling back to local file: {exc}", exc_info=True
+            )
         if not nxt_set:
             nxt_set = load_nxt_symbol_set(nxt_file)
         self.nxt_symbols: set[str] | None = nxt_set
@@ -135,16 +138,25 @@ class KisMarketDataAdapter(IMarketDataPort):
                 )
                 if not df.empty:
                     date_strs = df["date"].map(self.feature_provider._to_date_str).dropna().unique()
-                    parsed_dates = [dt for dt in (_parse_date(s) for s in date_strs) if dt is not None]
+                    parsed_dates = [
+                        dt for dt in (_parse_date(s) for s in date_strs) if dt is not None
+                    ]
                     if parsed_dates:
                         self._parquet_max_date = max(parsed_dates)
                     if "symbol" in df.columns and "high" in df.columns:
-                        df_h = df.sort_values(["symbol", "date"]).groupby("symbol", sort=False)["high"].apply(
-                            lambda s: float(s.tail(60).max())
+                        df_h = (
+                            df.sort_values(["symbol", "date"])
+                            .groupby("symbol", sort=False)["high"]
+                            .apply(lambda s: float(s.tail(60).max()))
                         )
-                        self._prev_60d_highs = {str(k): float(v) for k, v in df_h.items() if float(v) > 0.0}
+                        self._prev_60d_highs = {
+                            str(k): float(v) for k, v in df_h.items() if float(v) > 0.0
+                        }
             except Exception as exc:
-                logger.warning(f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}", exc_info=True)
+                logger.warning(
+                    f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}",
+                    exc_info=True,
+                )
         self._features_loaded = True
 
     @staticmethod
@@ -170,7 +182,9 @@ class KisMarketDataAdapter(IMarketDataPort):
         """
         await asyncio.to_thread(self._ensure_features_loaded)
         is_stale = self._check_parquet_staleness(d)
-        include_h60 = (not is_stale) and (self._parquet_max_date is None or self._parquet_max_date < d)
+        include_h60 = (not is_stale) and (
+            self._parquet_max_date is None or self._parquet_max_date < d
+        )
         dyn_feats = self.feature_provider.get_day_stock_features(d)
         nxt = self.nxt_symbols
 

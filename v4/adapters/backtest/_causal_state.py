@@ -2,6 +2,7 @@
 Causal Day State Accumulator for Backtest Condition Search & Snapshot Emulator.
 Maintains strictly point-in-time (`<= minute_dt`) premarket and regular-session maps.
 """
+
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -39,10 +40,19 @@ class CausalDayState:
         self.cursor_min_idx = 0
         self.current_min = None
         for store in (
-            self.day_open, self.krx_day_low, self.krx_day_high, self.prior_low_before_min,
-            self.last_reg_min, self.cum_turnover, self.cum_volume, self.pm_low,
-            self.pm_turnover, self.latest_price, self.latest_reg_price,
-            self.reg_bars_by_sym, self.min_reg_syms,
+            self.day_open,
+            self.krx_day_low,
+            self.krx_day_high,
+            self.prior_low_before_min,
+            self.last_reg_min,
+            self.cum_turnover,
+            self.cum_volume,
+            self.pm_low,
+            self.pm_turnover,
+            self.latest_price,
+            self.latest_reg_price,
+            self.reg_bars_by_sym,
+            self.min_reg_syms,
         ):
             store.clear()
 

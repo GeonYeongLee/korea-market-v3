@@ -2,6 +2,7 @@
 Shared pytest configuration & test isolation fixtures.
 Ensures unit tests never write telemetry records into production `logs/`.
 """
+
 from __future__ import annotations
 
 from collections.abc import Iterator

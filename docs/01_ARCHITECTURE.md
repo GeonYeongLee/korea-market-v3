@@ -359,11 +359,19 @@ sequenceDiagram
    from strategy.base import IExitPolicy
    from engine.models import ExitSignal, OrderType
 
+
    class TrailingHalfExit(IExitPolicy):
        name = "trailing_half_exit"
+
        def evaluate_exit(self, position, bar, tick=None):
            if bar.close <= position.high_water_mark * 0.985:
-               return ExitSignal(symbol=position.symbol, dt=bar.dt, order_type=OrderType.MARKET, target_price=bar.close, reason="TRAILING_1.5PCT")
+               return ExitSignal(
+                   symbol=position.symbol,
+                   dt=bar.dt,
+                   order_type=OrderType.MARKET,
+                   target_price=bar.close,
+                   reason="TRAILING_1.5PCT",
+               )
            return None
    ```
 2. **`strategy/registry.py`에 등록**:

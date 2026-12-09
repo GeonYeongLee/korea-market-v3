@@ -2,6 +2,7 @@
 Causal Point-in-Time Universe Screener Adapter for Korea Market v4 Backtesting.
 Implements `IScreenerPort` strictly using bars with `dt < as_of` (0% 15:30 lookahead).
 """
+
 from __future__ import annotations
 
 import logging
@@ -40,7 +41,10 @@ class BacktestScreenerAdapter(IScreenerPort):
                 for s, v in load_market_map().items()
             }
         except Exception:
-            logger.debug("Failed to load market map for screener name filtering; continuing without names", exc_info=True)
+            logger.debug(
+                "Failed to load market map for screener name filtering; continuing without names",
+                exc_info=True,
+            )
             self._name_map = {}
 
     def _find_cutoff_row(self, day_idx: DayBarIndex, as_of: datetime) -> int:

@@ -2,12 +2,25 @@
 Shared KRX Common-Stock Universe Filter.
 Identical logic used by both BacktestScreenerAdapter and KisScreenerAdapter to prevent parity drift.
 """
+
 from __future__ import annotations
 
 _EXCLUDED_SUBSTRINGS = ("스팩", "ETF", "ETN", "인버스", "레버리지")
 _EXCLUDED_PREFIXES = (
-    "KODEX", "TIGER", "KBSTAR", "ACE", "RISE", "SOL",
-    "ARIRANG", "HANARO", "PLUS", "TIMEFOLIO", "KOSEF", "KIWOOM", "WON", "KOACT",
+    "KODEX",
+    "TIGER",
+    "KBSTAR",
+    "ACE",
+    "RISE",
+    "SOL",
+    "ARIRANG",
+    "HANARO",
+    "PLUS",
+    "TIMEFOLIO",
+    "KOSEF",
+    "KIWOOM",
+    "WON",
+    "KOACT",
 )
 _PREFERRED_SUFFIXES = ("우B", "우C", "우(전환)")
 

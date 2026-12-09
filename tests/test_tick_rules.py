@@ -1,4 +1,5 @@
 """Unit tests for statutory KRX tick size rules."""
+
 from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
 
 
@@ -24,4 +25,3 @@ def test_round_to_krx_tick_sell_ceil():
     assert round_to_krx_tick(52301.0, side="SELL") == 52400
     assert round_to_krx_tick(1234.1, side="SELL") == 1235
     assert round_to_krx_tick(3542.0, side="SELL") == 3545
-

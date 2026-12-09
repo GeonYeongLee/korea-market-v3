@@ -1,6 +1,7 @@
 """
 Shared defensive scalar parsers for KIS REST/WebSocket payloads.
 """
+
 from __future__ import annotations
 
 from typing import Any

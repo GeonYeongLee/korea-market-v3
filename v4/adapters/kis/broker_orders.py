@@ -2,6 +2,7 @@
 KIS REST Order Submission, Cancel & Phase-2 Recovery Helpers for Korea Market v4.
 No `/uapi/hashkey` calls; stops retrying immediately on `rt_cd == "1"`.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -18,25 +19,80 @@ from v4.models import OrderEvent, OrderRequest, OrderSide, OrderStatus, OrderTyp
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.broker_orders")
 
-_NON_EXCHANGE_REJECTION_CODES = frozenset({
-    "APBK0001", "APBK0400", "APBK0656", "APBK0919", "APBK0952", "EGW00201",
-})
+_NON_EXCHANGE_REJECTION_CODES = frozenset(
+    {
+        "APBK0001",
+        "APBK0400",
+        "APBK0656",
+        "APBK0919",
+        "APBK0952",
+        "EGW00201",
+    }
+)
 _NON_EXCHANGE_REJECTION_TERMS = (
-    "부족", "예수금", "증거금", "가능금액", "가능수량", "잔고",
-    "상한가", "하한가", "호가단위", "주문단가", "주문가격", "주문수량", "단주",
-    "장운영", "장마감", "거래정지", "매매정지", "계좌", "비밀번호", "권한", "초과",
-    "INSUFFICIENT", "BALANCE", "FUND", "PRICE", "TICK", "HALT", "CLOSED", "AUTH", "RATE",
+    "부족",
+    "예수금",
+    "증거금",
+    "가능금액",
+    "가능수량",
+    "잔고",
+    "상한가",
+    "하한가",
+    "호가단위",
+    "주문단가",
+    "주문가격",
+    "주문수량",
+    "단주",
+    "장운영",
+    "장마감",
+    "거래정지",
+    "매매정지",
+    "계좌",
+    "비밀번호",
+    "권한",
+    "초과",
+    "INSUFFICIENT",
+    "BALANCE",
+    "FUND",
+    "PRICE",
+    "TICK",
+    "HALT",
+    "CLOSED",
+    "AUTH",
+    "RATE",
 )
 _SOR_FALLBACK_TERMS = (
-    "SOR", "NXT", "넥스트", "대체거래", "거래소", "최선집행", "복수시장", "통합주문",
-    "거래대상", "매매체결대상", "주문구분", "주문유형", "호가유형", "시장구분",
-    "EXCG", "EXCHANGE", "ORDER_TYPE", "ORDER TYPE",
+    "SOR",
+    "NXT",
+    "넥스트",
+    "대체거래",
+    "거래소",
+    "최선집행",
+    "복수시장",
+    "통합주문",
+    "거래대상",
+    "매매체결대상",
+    "주문구분",
+    "주문유형",
+    "호가유형",
+    "시장구분",
+    "EXCG",
+    "EXCHANGE",
+    "ORDER_TYPE",
+    "ORDER TYPE",
 )
 _ALREADY_CANCELLED_CODES = frozenset({"APBK0341", "40230000"})
 _ALREADY_CANCELLED_TERMS = (
-    "기취소", "이미 취소", "취소된 주문", "취소가능수량이 없", "취소 가능수량이 없",
-    "정정취소 가능수량이 없", "정정/취소 가능수량이 없",
-    "ALREADY_CANCELLED", "ALREADY CANCELLED", "NO_CANCELABLE",
+    "기취소",
+    "이미 취소",
+    "취소된 주문",
+    "취소가능수량이 없",
+    "취소 가능수량이 없",
+    "정정취소 가능수량이 없",
+    "정정/취소 가능수량이 없",
+    "ALREADY_CANCELLED",
+    "ALREADY CANCELLED",
+    "NO_CANCELABLE",
 )
 
 
@@ -46,7 +102,9 @@ def should_fallback_sor_to_krx(resp: dict[str, Any]) -> bool:
         return False
     msg_cd = str(resp.get("msg_cd", "")).strip().upper()
     msg1_up = str(resp.get("msg1", "")).strip().upper()
-    if msg_cd in _NON_EXCHANGE_REJECTION_CODES or any(t in msg1_up for t in _NON_EXCHANGE_REJECTION_TERMS):
+    if msg_cd in _NON_EXCHANGE_REJECTION_CODES or any(
+        t in msg1_up for t in _NON_EXCHANGE_REJECTION_TERMS
+    ):
         return False
     return any(t in msg1_up for t in _SOR_FALLBACK_TERMS)
 
@@ -95,7 +153,10 @@ def _parse_http_error(resp: Any, err: Exception) -> tuple[dict[str, Any], str]:
         logger.debug("Failed to parse HTTP error response JSON body", exc_info=True)
         body = None
     if isinstance(body, dict) and any(k in body for k in ("rt_cd", "msg_cd", "msg1")):
-        return body, f"rt_cd={body.get('rt_cd')} msg_cd={body.get('msg_cd')} msg1={body.get('msg1')}"
+        return (
+            body,
+            f"rt_cd={body.get('rt_cd')} msg_cd={body.get('msg_cd')} msg1={body.get('msg1')}",
+        )
     return (body if isinstance(body, dict) else {}), str(err)
 
 
@@ -108,12 +169,19 @@ def _extract_ccld_fields(rec: dict[str, Any]) -> dict[str, Any]:
     odno = str(rec.get("odno") or rec.get("ODNO") or "").strip()
     symbol = str(rec.get("pdno") or rec.get("PDNO") or "").strip()
     org_no = str(
-        rec.get("ord_gno_brno") or rec.get("ORD_GNO_BRNO")
-        or rec.get("krx_fwdg_ord_orgno") or rec.get("KRX_FWDG_ORD_ORGNO") or ""
+        rec.get("ord_gno_brno")
+        or rec.get("ORD_GNO_BRNO")
+        or rec.get("krx_fwdg_ord_orgno")
+        or rec.get("KRX_FWDG_ORD_ORGNO")
+        or ""
     ).strip()
     side_code = str(rec.get("sll_buy_dvsn_cd") or rec.get("SLL_BUY_DVSN_CD") or "").strip()
     raw_rmn = next(
-        (rec.get(k) for k in ("rmn_qty", "psbl_qty", "RMN_QTY") if str(rec.get(k) or "").strip() != ""),
+        (
+            rec.get(k)
+            for k in ("rmn_qty", "psbl_qty", "RMN_QTY")
+            if str(rec.get(k) or "").strip() != ""
+        ),
         None,
     )
     rmn_qty = safe_int(raw_rmn) if raw_rmn is not None else None
@@ -124,10 +192,21 @@ def _extract_ccld_fields(rec: dict[str, Any]) -> dict[str, Any]:
         "side_code": side_code,
         "ord_qty": safe_int(rec.get("ord_qty") or rec.get("ORD_QTY")),
         "ord_price": safe_float(rec.get("ord_unpr") or rec.get("ORD_UNPR")),
-        "filled_qty": safe_int(rec.get("tot_ccld_qty") or rec.get("ccld_qty") or rec.get("CCLD_QTY")),
-        "filled_price": safe_float(rec.get("avg_prvs") or rec.get("ccld_unpr") or rec.get("CCLD_UNPR")),
+        "filled_qty": safe_int(
+            rec.get("tot_ccld_qty") or rec.get("ccld_qty") or rec.get("CCLD_QTY")
+        ),
+        "filled_price": safe_float(
+            rec.get("avg_prvs") or rec.get("ccld_unpr") or rec.get("CCLD_UNPR")
+        ),
         "rmn_qty": rmn_qty,
-        "exchange": str(rec.get("excg_id_dvsn_cd") or rec.get("EXCG_ID_DVSN_CD") or rec.get("ord_excg_id_dvsn_cd") or "").strip().upper(),
+        "exchange": str(
+            rec.get("excg_id_dvsn_cd")
+            or rec.get("EXCG_ID_DVSN_CD")
+            or rec.get("ord_excg_id_dvsn_cd")
+            or ""
+        )
+        .strip()
+        .upper(),
     }
 
 
@@ -172,34 +251,73 @@ async def submit_rest_order(
     fn = client.order_cash_buy if req.side == OrderSide.BUY else client.order_cash_sell
 
     try:
-        resp = await asyncio.to_thread(fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange)
+        resp = await asyncio.to_thread(
+            fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange
+        )
         if req.exchange is None and eff_exchange == "SOR" and should_fallback_sor_to_krx(resp):
-            logger.warning("%s SOR rejected for %s (%s); retrying on KRX...", req.side.value, req.symbol, resp.get("msg1", ""))
+            logger.warning(
+                "%s SOR rejected for %s (%s); retrying on KRX...",
+                req.side.value,
+                req.symbol,
+                resp.get("msg1", ""),
+            )
             eff_exchange = "KRX"
-            resp = await asyncio.to_thread(fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange)
+            resp = await asyncio.to_thread(
+                fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange
+            )
         if str(resp.get("rt_cd", "")) == "1":
-            logger.error("Business rejection rt_cd=1 for %s %s: %s", req.side.value, req.symbol, resp.get("msg1", ""))
+            logger.error(
+                "Business rejection rt_cd=1 for %s %s: %s",
+                req.side.value,
+                req.symbol,
+                resp.get("msg1", ""),
+            )
         elif eff_exchange and isinstance(resp, dict):
             return dict(resp, _resolved_exchange=eff_exchange)
         return resp
-    except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.RequestException) as net_err:
+    except (
+        requests.exceptions.Timeout,
+        requests.exceptions.ConnectionError,
+        requests.exceptions.RequestException,
+    ) as net_err:
         if isinstance(net_err, requests.exceptions.HTTPError):
             resp_obj = getattr(net_err, "response", None)
             status = getattr(resp_obj, "status_code", 0)
             if status not in (502, 503, 504):
                 body, detail = _parse_http_error(resp_obj, net_err)
-                if req.exchange is None and eff_exchange == "SOR" and should_fallback_sor_to_krx(body):
-                    logger.warning("%s HTTP %s SOR rejected for %s (%s); retrying on KRX...", req.side.value, status, req.symbol, detail)
+                if (
+                    req.exchange is None
+                    and eff_exchange == "SOR"
+                    and should_fallback_sor_to_krx(body)
+                ):
+                    logger.warning(
+                        "%s HTTP %s SOR rejected for %s (%s); retrying on KRX...",
+                        req.side.value,
+                        status,
+                        req.symbol,
+                        detail,
+                    )
                     eff_exchange = "KRX"
                     try:
-                        fb = await asyncio.to_thread(fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange)
-                        return dict(fb, _resolved_exchange=eff_exchange) if (isinstance(fb, dict) and str(fb.get("rt_cd", "")) == "0") else fb
+                        fb = await asyncio.to_thread(
+                            fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange
+                        )
+                        return (
+                            dict(fb, _resolved_exchange=eff_exchange)
+                            if (isinstance(fb, dict) and str(fb.get("rt_cd", "")) == "0")
+                            else fb
+                        )
                     except requests.exceptions.HTTPError as fb_err:
                         detail = _format_http_error(getattr(fb_err, "response", None), fb_err)
                 logger.error("Order HTTP %s rejected for %s: %s", status, req.symbol, detail)
                 return {"rt_cd": "1", "msg1": detail}
 
-        logger.warning("Network timeout/error on %s %s (%s); running 1s Phase-2 ccld check", req.side.value, req.symbol, net_err)
+        logger.warning(
+            "Network timeout/error on %s %s (%s); running 1s Phase-2 ccld check",
+            req.side.value,
+            req.symbol,
+            net_err,
+        )
         await asyncio.sleep(1.0)
         try:
             records = await asyncio.to_thread(client.inquire_daily_ccld, None, req.symbol, "00")
@@ -222,9 +340,7 @@ async def submit_rest_order(
         return {"rt_cd": "1", "msg1": f"TIMEOUT_REJECTED: {net_err}"}
 
 
-def parse_ccld_pending_events(
-    records: list[dict[str, Any]], now_dt: datetime
-) -> list[OrderEvent]:
+def parse_ccld_pending_events(records: list[dict[str, Any]], now_dt: datetime) -> list[OrderEvent]:
     """Parses `inquire_daily_ccld(ccld_dvsn='02')` rows into `OrderEvent`s."""
     events: list[OrderEvent] = []
     for rec in records or []:
@@ -261,7 +377,11 @@ def extract_ccld_org_nos(records: list[dict[str, Any]]) -> dict[str, str]:
 
 def extract_ccld_exchanges(records: list[dict[str, Any]]) -> dict[str, str]:
     """Extracts `{odno: exchange}` mapping from `inquire_daily_ccld` rows."""
-    return {f["odno"]: f["exchange"] for f in (_extract_ccld_fields(r) for r in records or []) if f["odno"] and f["exchange"]}
+    return {
+        f["odno"]: f["exchange"]
+        for f in (_extract_ccld_fields(r) for r in records or [])
+        if f["odno"] and f["exchange"]
+    }
 
 
 def inspect_ccld_order(records: list[dict[str, Any]], order_id: str) -> dict[str, Any] | None:
@@ -280,7 +400,11 @@ def inspect_ccld_order(records: list[dict[str, Any]], order_id: str) -> dict[str
 
 
 async def cancel_rest_order(
-    client: KISRestClient, order_id: str, org_no: str, symbol: str, exchange: str | None = None,
+    client: KISRestClient,
+    order_id: str,
+    org_no: str,
+    symbol: str,
+    exchange: str | None = None,
 ) -> tuple[bool, dict[str, Any], bool, dict[str, Any] | None]:
     """Submits REST cancel and, on rejection, verifies state via `inquire_daily_ccld`."""
     try:
@@ -296,5 +420,7 @@ async def cancel_rest_order(
         records = await asyncio.to_thread(client.inquire_daily_ccld, order_id, symbol, "00")
         return False, resp, True, inspect_ccld_order(records, order_id)
     except Exception as exc:
-        logger.warning("inquire_daily_ccld after cancel reject failed for %s: %s", order_id, exc, exc_info=True)
+        logger.warning(
+            "inquire_daily_ccld after cancel reject failed for %s: %s", order_id, exc, exc_info=True
+        )
         return False, resp, False, None
