@@ -233,7 +233,6 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
     """
     ledger_path = tmp_path / "positions_ledger.json"
     d1, d2 = date(2026, 11, 25), date(2026, 11, 26)
-    nxt_set = {"005930"}
 
     class _SimFeed(IRealtimeFeedPort):
         def __init__(self, events: list[MarketEvent]) -> None:

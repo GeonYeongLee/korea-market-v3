@@ -63,7 +63,7 @@ class AuditReport:
 class UniversalStrategyAuditor:
     """Universal Strategy Contract Auditor for Korea Market v4."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.scanner_verifier = ScannerContractVerifier()
         self.entry_verifier = EntryContractVerifier()
         self.exit_verifier = ExitContractVerifier()

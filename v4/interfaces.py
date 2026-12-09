@@ -29,7 +29,7 @@ from v4.models import (
     TradeRecord,
 )
 
-ExecutionCallback = Callable[[OrderEvent], None | Awaitable[None]]
+ExecutionCallback = Callable[[OrderEvent], Awaitable[None] | None]
 
 
 class IClock(ABC):

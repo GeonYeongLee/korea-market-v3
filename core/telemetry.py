@@ -38,7 +38,7 @@ class TelemetryManager:
 
     _instance: TelemetryManager | None = None
 
-    def __init__(self, logs_dir: Path | None = None):
+    def __init__(self, logs_dir: Path | None = None) -> None:
         self.logs_dir = logs_dir or settings.logs_dir
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.today_str = datetime.now(_KST).strftime("%Y%m%d")
@@ -295,7 +295,7 @@ class TelemetryManager:
         }
         self.record_strategy_eval("SCANNER", symbol, decision, reason, metrics, extra=extra)
 
-    def log_scanner_audit(self, **kwargs) -> None:
+    def log_scanner_audit(self, **kwargs: Any) -> None:
         """Alias for record_scanner_evaluation."""
         self.record_scanner_evaluation(**kwargs)
 

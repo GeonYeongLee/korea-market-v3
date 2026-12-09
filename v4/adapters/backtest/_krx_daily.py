@@ -76,13 +76,13 @@ def extract_krx_regular_day_closes(packed_path: str, trade_date: date) -> dict[s
     if has_to and len(c_codes) > n_syms:
         c_to = tbl["turnover"].combine_chunks().to_numpy(zero_copy_only=False)[at_max]
         best_to, best_close = np.full(n_syms, -np.inf, dtype=np.float64), np.zeros(n_syms, dtype=np.float64)
-        for code, cl, to in zip(c_codes.tolist(), c_closes.tolist(), c_to.tolist()):
+        for code, cl, to in zip(c_codes.tolist(), c_closes.tolist(), c_to.tolist(), strict=True):
             if math.isfinite(cl) and cl > 0.0:
                 to_val = float(to) if math.isfinite(to) else -1.0
                 if to_val > best_to[code]:
                     best_to[code], best_close[code] = to_val, cl
-        return {s: float(cl) for s, cl in zip(syms, best_close.tolist()) if cl > 0.0}
-    return {syms[c]: float(cl) for c, cl in zip(c_codes.tolist(), c_closes.tolist()) if math.isfinite(cl) and cl > 0.0}
+        return {s: float(cl) for s, cl in zip(syms, best_close.tolist(), strict=True) if cl > 0.0}
+    return {syms[c]: float(cl) for c, cl in zip(c_codes.tolist(), c_closes.tolist(), strict=True) if math.isfinite(cl) and cl > 0.0}
 
 
 def extract_krx_regular_day_ohlc(packed_path: str, trade_date: date) -> pd.DataFrame:
@@ -139,7 +139,7 @@ def load_krx_regular_prev_closes(
         workers = min(max_workers, len(prev_items), os.cpu_count() or 4)
         with ThreadPoolExecutor(max_workers=workers) as ex:
             results = list(ex.map(lambda item: extract_krx_regular_day_closes(item[1], item[0]), prev_items))
-        closes_by_prev = {dp: res for (dp, _), res in zip(prev_items, results)}
+        closes_by_prev = {dp: res for (dp, _), res in zip(prev_items, results, strict=True)}
 
     return {d.strftime("%Y-%m-%d"): closes_by_prev[dp] for d, dp in day_pairs if closes_by_prev.get(dp)}
 

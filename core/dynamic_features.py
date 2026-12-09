@@ -44,7 +44,7 @@ class DynamicFeatureProvider:
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
         default_atr20_pct: float = 0.080,
         default_adto20: float = 10_000_000_000.0,
-    ):
+    ) -> None:
         self.daily_file = daily_file
         self.default_atr20_pct = default_atr20_pct
         self.default_adto20 = default_adto20
@@ -144,7 +144,7 @@ class DynamicFeatureProvider:
                 atrs = sub["prior_atr20_pct"].values
                 adtos = sub["prior_adto20"].values
                 day_dict: dict[str, SymbolDynamicFeatures] = {}
-                for s, a, ad in zip(syms, atrs, adtos):
+                for s, a, ad in zip(syms, atrs, adtos, strict=True):
                     if np.isfinite(a) and a > 0.0 and np.isfinite(ad) and ad > 0.0:
                         day_dict[s] = SymbolDynamicFeatures(prior_atr20_pct=float(a), prior_adto20=float(ad))
                 self._stock_features_by_date[d_str] = day_dict

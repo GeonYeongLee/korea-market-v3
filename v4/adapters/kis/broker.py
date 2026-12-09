@@ -129,10 +129,12 @@ class KisLiveBrokerAdapter(IBrokerPort):
             return list(self._completed_trades)
 
     def on_bar(self, bar: MinuteBar) -> None:
-        with self._lock: update_position_mtm(self._positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
+        with self._lock:
+            update_position_mtm(self._positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
 
     def on_tick(self, tick: TickEvent) -> None:
-        with self._lock: update_position_mtm(self._positions, tick.symbol, tick.price)
+        with self._lock:
+            update_position_mtm(self._positions, tick.symbol, tick.price)
 
     def _record_fill_delta(
         self, order_id: str, symbol: str, delta_qty: int, price: float, side: OrderSide, dt: datetime
@@ -235,7 +237,8 @@ class KisLiveBrokerAdapter(IBrokerPort):
                     if resolved_exch:
                         self._order_exchanges[odno] = resolved_exch
             ev, should_emit = reconcile_submit_ack(self, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0), str(resp.get("msg1") or ""), now_dt)
-            if should_emit: self._emit_event(ev)
+            if should_emit:
+                self._emit_event(ev)
             return ev
         finally:
             with self._lock:

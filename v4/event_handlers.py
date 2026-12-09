@@ -126,7 +126,8 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
             pos = runner.broker.get_position(sig.symbol)
             if pos and pos.quantity > 0 and not await _submit_exit_signal(runner, sig.symbol, pos, sig, sig.target_price, ev.dt, cancel_pending_sells=cancel_sells):
                 rb = getattr(runner.strategy.exit_policy, "rollback_live_exit", None)
-                if callable(rb): rb(sig.symbol, is_krx_open=cancel_sells)
+                if callable(rb):
+                    rb(sig.symbol, is_krx_open=cancel_sells)
         open_sync_t = shift_from_0900(time(9, 0, 15), runner._market_open_time)
         if runner.strategy.allow_overnight and ev.time >= open_sync_t and not runner._post_open_reconciled and (runner.broker.get_positions() or runner.broker.get_pending_orders()):
             runner._post_open_reconciled = True

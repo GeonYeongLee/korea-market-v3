@@ -32,7 +32,7 @@ class KISRestClient:
         cfg: Settings | None = None,
         token_mgr: TokenManager | None = None,
         limiter: RateLimiter | None = None,
-    ):
+    ) -> None:
         self.cfg = cfg or settings
         self.token_mgr = token_mgr or TokenManager(self.cfg)
         # Automatically select 1.8 TPS for VTS or 12.0 TPS for REAL

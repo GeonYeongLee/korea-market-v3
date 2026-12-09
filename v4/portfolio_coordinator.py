@@ -6,6 +6,7 @@ isolating positions, order events, and trades per `strategy_id` while sharing ac
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import date, datetime
 
@@ -190,10 +191,8 @@ class PortfolioCoordinator:
                 r._day_ready = False
             for task in poll_tasks:
                 task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):
                     await task
-                except asyncio.CancelledError:
-                    pass
             for r in self.runners:
                 r._current_date = None
             await self.feed.stop()

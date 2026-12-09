@@ -107,7 +107,7 @@ class EntryContractVerifier:
             (789_000.0, 1_000), # Tier 7: >= 500,000 KRW (1,000 KRW)
         ]
 
-        for open_p, expected_tick in test_prices:
+        for open_p, _expected_tick in test_prices:
             entry.on_day_open(d)
             high_p = open_p * 1.06  # +6% breakout
             bar = self._create_bar("005930", open_p=open_p, high_p=high_p, low_p=open_p * 0.99, close_p=high_p)

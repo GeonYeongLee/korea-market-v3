@@ -125,7 +125,7 @@ def render_dual_report(
     """Renders Dual-Bounds Rich tables, ambiguity verdict panel, and optional CSV exports."""
     strat_name = _strategy_label(args)
     out.print("")
-    out.print(render_dual_bounds_table(pess, opti, initial_capital=capital))
+    out.print(render_dual_bounds_table(pess, opti))
     out.print("")
     out.print(render_exit_distribution_table(pess, opti))
     render_strategy_attribution(out, pess.trades, capital, label="Strategy Attribution (Pessimistic)")

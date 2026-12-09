@@ -5,6 +5,7 @@ Communicates strictly through `v4/interfaces.py` ports and `CompositeStrategyV4`
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time as pytime
 from datetime import date, time
@@ -177,10 +178,8 @@ class UnifiedTradingRunner:
             self._day_ready = False
             if poll_task is not None:
                 poll_task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):
                     await poll_task
-                except asyncio.CancelledError:
-                    pass
             self._current_date = None
             await self.feed.stop()
         return self.broker.get_completed_trades()

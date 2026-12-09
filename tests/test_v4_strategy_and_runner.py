@@ -192,7 +192,7 @@ def test_phase2_min_open_sl_dynamic_features_premarket_and_pure_dip() -> None:
     bar1 = MinuteBar("005930", dt1, 49_500.0, 50_000.0, 49_400.0, 49_800.0, 5_000, 200_000_000.0, cum_turnover=1_100_000_000.0)
     trades = _run_coro(make_v4_runner([BarCloseEvent("005930", pm_bar.dt, pm_bar), MinutePulseEvent(dt0), BarCloseEvent("005930", dt0, bar0), BarCloseEvent("005930", dt1, bar1)], cond=cond, broker=broker, market_data=FakeMarketData(features={"005930": feat}, prev_closes={"005930": 49_000.0}), strategy=_make_strategy("pessimistic", max_pos=1)).run())
     assert len(trades) == 1 and trades[0].exit_reason == "LOCKED_SL"
-    assert [r for r in broker.submitted_requests if r.side == OrderSide.SELL][0].price == 49_500.0
+    assert next(r for r in broker.submitted_requests if r.side == OrderSide.SELL).price == 49_500.0
 
     ent = AllWeatherEntryV4()
     ent.on_day_open(d, features={"LOWATR": SymbolFeatures("LOWATR", prior_atr20_pct=0.025, prior_adto20=10e9)})

@@ -346,7 +346,7 @@ async def test_websocket_handshake(cfg: Settings) -> tuple[bool, dict[str, Any]]
         try:
             await feed.stop()
         except Exception:
-            pass
+            logger.debug("Failed to stop realtime feed during handshake cleanup", exc_info=True)
         return False, {"status": "FAIL", "error": str(e), "url": cfg.endpoints.ws_url}
 
 
@@ -387,7 +387,7 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
 
     # 2. Authentication Check
     console.print("[bold yellow]2. 인증 토큰 검증 중 (OAuth 2.0 & WebSocket Approval)...[/bold yellow]")
-    auth_ok, auth_res = test_auth(cfg)
+    _auth_ok, auth_res = test_auth(cfg)
     acc_tok = auth_res.get("access_token", {})
     ws_app = auth_res.get("ws_approval_key", {})
 
@@ -462,7 +462,7 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
 
     # 4. Market Data & Ranking APIs
     console.print("[bold yellow]4. 시세 및 실시간 랭킹 API 점검 중...[/bold yellow]")
-    mkt_ok, mkt_res = test_quote_and_ranks(client)
+    _mkt_ok, mkt_res = test_quote_and_ranks(client)
 
     px_data = mkt_res.get("current_price", {})
     if px_data.get("status") == "PASS":
@@ -573,7 +573,7 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
     return all_passed
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Korea Market v4 - Pre-Flight Live Trading Diagnostic")
     parser.add_argument("--env", type=str, choices=["real", "vts"], default=None, help="Environment to test (defaults to .env setting)")
     parser.add_argument("--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake test")

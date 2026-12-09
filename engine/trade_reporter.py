@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from rich.console import Console
 from rich.table import Table
 
 from core.krx_symbols import load_market_map
@@ -72,14 +73,14 @@ def export_trades_to_csv(
                 "symbol": t.symbol,
                 "name": symbol_map.get(t.symbol, t.symbol),
                 "entry_dt": t.entry_dt.strftime("%Y-%m-%d %H:%M"),
-                "entry_price": int(round(t.entry_price)) if t.entry_price.is_integer() else round(t.entry_price, 2),
+                "entry_price": round(t.entry_price) if t.entry_price.is_integer() else round(t.entry_price, 2),
                 "exit_dt": t.exit_dt.strftime("%Y-%m-%d %H:%M"),
-                "exit_price": int(round(t.exit_price)) if t.exit_price.is_integer() else round(t.exit_price, 2),
+                "exit_price": round(t.exit_price) if t.exit_price.is_integer() else round(t.exit_price, 2),
                 "quantity": t.quantity,
                 "holding_min": holding_min,
                 "return_pct": round(t.return_pct * 100, 2),
-                "gross_pnl": int(round(t.gross_pnl)),
-                "net_pnl": int(round(t.net_pnl)),
+                "gross_pnl": round(t.gross_pnl),
+                "net_pnl": round(t.net_pnl),
                 "exit_reason": t.exit_reason,
                 "mae_pct": round(t.mae_pct * 100, 2),
                 "mfe_pct": round(t.mfe_pct * 100, 2),
@@ -165,7 +166,7 @@ def save_backtest_reports(
     end: str,
     mode: str,
     custom_path: str | None = None,
-    console=None,
+    console: Console | None = None,
 ) -> str:
     """Saves backtest trades to CSV and prints notification."""
     default_csv = str(Path("reports") / f"trades_{scanner}_{start}_{end}_{mode}.csv")

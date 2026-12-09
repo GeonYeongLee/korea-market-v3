@@ -33,7 +33,7 @@ class TokenManager:
     Includes atomic writes and in-process lock synchronization to prevent file corruption.
     """
 
-    def __init__(self, cfg: Settings | None = None):
+    def __init__(self, cfg: Settings | None = None) -> None:
         self.cfg = cfg or settings
         self.cache_dir = self.cfg.token_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)

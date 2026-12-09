@@ -96,19 +96,19 @@ class BacktestScreenerAdapter(IScreenerPort):
                 continue
             o = opens[i]
             h = highs[i]
-            l = lows[i]
+            lo = lows[i]
             c = closes[i]
             if o <= 0.0 or c <= 0.0:
                 continue
             if sym not in reg_open:
                 reg_open[sym] = o
                 reg_high[sym] = h if h > 0.0 else max(o, c)
-                reg_low[sym] = l if l > 0.0 else min(o, c)
+                reg_low[sym] = lo if lo > 0.0 else min(o, c)
                 reg_close[sym] = c
             else:
                 reg_high[sym] = max(reg_high[sym], h)
-                if l > 0.0 and (reg_low[sym] <= 0.0 or l < reg_low[sym]):
-                    reg_low[sym] = l
+                if lo > 0.0 and (reg_low[sym] <= 0.0 or lo < reg_low[sym]):
+                    reg_low[sym] = lo
                 reg_close[sym] = c
 
         ranked: list[tuple[float, str]] = []

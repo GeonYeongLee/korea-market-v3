@@ -20,7 +20,7 @@ logger = logging.getLogger("kis.telemetry.writer")
 class AsyncJsonLinesWriter:
     """Non-blocking background JSON Lines file writer."""
 
-    def __init__(self, max_queue_size: int = 100_000):
+    def __init__(self, max_queue_size: int = 100_000) -> None:
         self._queue: queue.Queue[tuple[Path, dict[str, Any]] | None] = queue.Queue(maxsize=max_queue_size)
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
@@ -128,7 +128,7 @@ def _compact_value(value: Any) -> Any:
         out: dict[str, Any] = {}
         for k, v in value.items():
             cv = _compact_value(v)
-            if cv is None or cv == "" or cv == {} or cv == []:
+            if cv is None or cv in ("", {}, []):
                 continue
             out[k] = cv
         return out

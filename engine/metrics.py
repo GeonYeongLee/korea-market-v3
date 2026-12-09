@@ -49,7 +49,6 @@ class PerformanceSummary:
 def render_dual_bounds_table(
     pess: PerformanceSummary,
     opti: PerformanceSummary,
-    initial_capital: float,
 ) -> Table:
     """Renders a side-by-side comparison table between Pessimistic and Optimistic runs."""
     table = Table(

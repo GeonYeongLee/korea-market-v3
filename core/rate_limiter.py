@@ -39,7 +39,7 @@ class RateLimiter:
         rate: float = 14.0,
         capacity: float | None = None,
         min_interval_sec: float = 0.0,
-    ):
+    ) -> None:
         self.rate = max(1e-6, float(rate))
         self.capacity = max(1e-6, float(capacity if capacity is not None else self.rate))
         self.min_interval_sec = max(0.0, float(min_interval_sec))

@@ -8,13 +8,13 @@ import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import time
-from enum import Enum
+from enum import StrEnum
 
 from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
 from v4.order_models import OrderSide, OrderType
 
 
-class AssetClass(str, Enum):
+class AssetClass(StrEnum):
     KR_EQUITY = "KR_EQUITY"
     US_FUTURE = "US_FUTURE"
 

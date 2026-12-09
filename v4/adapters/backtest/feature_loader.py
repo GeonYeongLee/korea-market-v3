@@ -74,7 +74,7 @@ def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: dict[str, dict[s
     date_strs = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d").tolist()
     syms = df["symbol"].astype(str).tolist()
     pcs = df["prev_close"].astype(float).tolist()
-    for d_str, sym, pc in zip(date_strs, syms, pcs):
+    for d_str, sym, pc in zip(date_strs, syms, pcs, strict=True):
         prev_closes_by_date.setdefault(d_str, {})[sym] = pc
 
 
@@ -110,6 +110,7 @@ def populate_features_and_prev_closes(
             valid_c["date_str"].tolist(),
             valid_c["symbol"].astype(str).tolist(),
             valid_c["close"].astype(float).tolist(),
+            strict=True,
         ):
             daily_closes_by_date.setdefault(d_str, {})[sym] = cl
 
@@ -131,6 +132,7 @@ def populate_features_and_prev_closes(
             valid_h["date_str"].tolist(),
             valid_h["symbol"].astype(str).tolist(),
             valid_h["prev_60d_high"].tolist(),
+            strict=True,
         ):
             if np.isfinite(h60) and h60 > 0.0:
                 prev_60d_high_by_date.setdefault(d_str, {})[sym] = float(h60)
@@ -142,6 +144,7 @@ def populate_features_and_prev_closes(
         clean["symbol"].astype(str).tolist(),
         clean["prior_atr20_pct"].tolist(),
         clean["prior_adto20"].tolist(),
+        strict=True,
     ):
         if np.isfinite(a) and a > 0.0 and np.isfinite(ad) and ad > 0.0:
             by_date.setdefault(d_str, {})[sym] = SymbolDynamicFeatures(

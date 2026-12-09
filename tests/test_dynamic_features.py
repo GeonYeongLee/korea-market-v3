@@ -26,7 +26,7 @@ def test_synthetic_lookahead_zero_audit(tmp_path):
     for i, d in enumerate(dates):
         o = base_price * (1.0 + np.random.uniform(-0.01, 0.01))
         h = o * 1.02
-        l = o * 0.98
+        lo = o * 0.98
         c = o * 1.01
         to = 1_000_000_000.0
         data.append({
@@ -34,7 +34,7 @@ def test_synthetic_lookahead_zero_audit(tmp_path):
             "symbol": "005930",
             "open": o,
             "high": h,
-            "low": l,
+            "low": lo,
             "close": c,
             "prev_close": base_price if i > 0 else o,
             "turnover": to,
