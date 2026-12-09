@@ -55,6 +55,22 @@ class FakeClock(IClock):
         return None
 
 
+class AdvancingClock(FakeClock):
+    """FakeClock whose `sleep` advances virtual time (no real waiting)."""
+
+    def __init__(self, initial_dt: datetime | None = None) -> None:
+        super().__init__(initial_dt or datetime(2026, 11, 26, 9, 0))
+        self.slept_total: float = 0.0
+        self.sleep_calls: list[float] = []
+
+    async def sleep(self, seconds: float) -> None:
+        from datetime import timedelta
+
+        self._now = self._now + timedelta(seconds=float(seconds))
+        self.slept_total += float(seconds)
+        self.sleep_calls.append(float(seconds))
+
+
 class FakeMarketData(IMarketDataPort):
     def __init__(
         self,

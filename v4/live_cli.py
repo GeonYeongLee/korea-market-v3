@@ -11,8 +11,10 @@ import argparse
 import asyncio
 import logging
 import sys
+from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 from rich.panel import Panel
@@ -30,6 +32,15 @@ from v4.adapters.kis import (
     ThrottledConditionSearchAdapter,
 )
 from v4.audit_sink import JsonlAuditSink
+from v4.interfaces import (
+    IBrokerPort,
+    IClock,
+    IConditionSearchPort,
+    IMarketDataPort,
+    IPositionStore,
+    IRealtimeFeedPort,
+    IScreenerPort,
+)
 from v4.models import SessionSchedule
 from v4.portfolio_coordinator import PortfolioCoordinator, ScopedBrokerAdapter
 from v4.position_store import JsonPositionStore
@@ -41,64 +52,33 @@ from v4.strategy.factory import build_v4_strategies, resolve_strategy_name
 logger = logging.getLogger("korea_market.v4.live_cli")
 
 
-async def _wait_until_preopen(
-    clock: KisLiveClock,
-    target_open_time: time,
-    out: Console,
-) -> None:
-    """Sleeps until 5 minutes before `target_open_time` if started early."""
-    now_dt = clock.now()
-    open_dt = datetime.combine(now_dt.date(), target_open_time)
-    wake_dt = open_dt - timedelta(minutes=5)
-    if now_dt >= wake_dt:
-        return
-    wait_sec = (wake_dt - now_dt).total_seconds()
-    out.print(
-        f"[cyan]⏳ Waiting {wait_sec:.0f}s until pre-open ({wake_dt.strftime('%H:%M:%S')})...[/cyan]"
-    )
-    while True:
-        rem = (wake_dt - clock.now()).total_seconds()
-        if rem <= 0.0:
-            break
-        await clock.sleep(min(rem, 5.0))
+@dataclass
+class LiveAdapters:
+    """Injectable bundle of live adapters consumed by `run_v4_live_async`.
+
+    Production code builds this via `build_live_adapters`; tests may supply
+    in-memory fakes instead (no network, no token bootstrap, no real sleeps).
+    """
+
+    cfg: Any
+    rest_client: Any
+    clock: IClock
+    market_data: IMarketDataPort
+    broker: IBrokerPort
+    cond: IConditionSearchPort
+    screener: IScreenerPort | None
+    position_store: IPositionStore
+    feed: IRealtimeFeedPort
 
 
-def _resolve_wake_target_time(
-    strategies: list[CompositeStrategyV4],
-    broker: KisLiveBrokerAdapter,
-    session: SessionSchedule,
-    market_data: KisMarketDataAdapter,
-) -> time:
-    """Wakes at 08:00 (-5m -> 07:55) only when carried premarket-enabled strategy holdings exist."""
-    pm_sids = {s.strategy_id for s in strategies if s.enable_premarket}
-    if session.market_open_time != time(9, 0) or not pm_sids:
-        return session.market_open_time
-    for sym, pos in broker.get_positions().items():
-        if pos and pos.quantity > 0 and pos.strategy_id in pm_sids:
-            is_nxt = pos.metadata.get("is_nxt_eligible")
-            if is_nxt is None:
-                is_nxt = market_data.venue.is_nxt(sym)
-                pos.metadata["is_nxt_eligible"] = is_nxt
-            if is_nxt:
-                return time(8, 0)
-    return session.market_open_time
-
-
-async def run_v4_live_async(
-    args: argparse.Namespace,
-    console: Console | None = None,
-) -> None:
-    """Initializes KIS v4 REAL adapters, reconciles overnight ledger, and runs strategy loop."""
-    out = console or Console()
+def build_live_adapters(
+    args: argparse.Namespace, strategies: list[CompositeStrategyV4]
+) -> LiveAdapters:
+    """Constructs the REAL KIS adapter bundle (settings, REST client, broker, feed, ...)."""
     cfg = settings.switch_env("real")
-    telemetry.setup_file_logging(level=logging.INFO)
     rest_client = KISRestClient(cfg)
     clock = KisLiveClock()
     capital = float(getattr(args, "capital", 10_000_000.0))
-    poll_interval = max(0.0, float(getattr(args, "poll_interval", 0.0) or 0.0))
-
-    strategies = build_v4_strategies(args, execution_mode="pessimistic")
-    profile_name = resolve_strategy_name(args)
     has_overnight = any(s.allow_overnight for s in strategies)
 
     market_data = KisMarketDataAdapter()
@@ -128,25 +108,120 @@ async def run_v4_live_async(
         poll_interval_sec=0.0,
         venue=market_data.venue,
     )
+    return LiveAdapters(
+        cfg=cfg,
+        rest_client=rest_client,
+        clock=clock,
+        market_data=market_data,
+        broker=broker,
+        cond=cond,
+        screener=screener,
+        position_store=position_store,
+        feed=feed,
+    )
+
+
+async def _wait_until_preopen(
+    clock: IClock,
+    target_open_time: time,
+    out: Console,
+) -> None:
+    """Sleeps until 5 minutes before `target_open_time` if started early."""
+    now_dt = clock.now()
+    open_dt = datetime.combine(now_dt.date(), target_open_time)
+    wake_dt = open_dt - timedelta(minutes=5)
+    if now_dt >= wake_dt:
+        return
+    wait_sec = (wake_dt - now_dt).total_seconds()
+    out.print(
+        f"[cyan]⏳ Waiting {wait_sec:.0f}s until pre-open ({wake_dt.strftime('%H:%M:%S')})...[/cyan]"
+    )
+    while True:
+        rem = (wake_dt - clock.now()).total_seconds()
+        if rem <= 0.0:
+            break
+        await clock.sleep(min(rem, 5.0))
+
+
+def _resolve_wake_target_time(
+    strategies: list[CompositeStrategyV4],
+    broker: IBrokerPort,
+    session: SessionSchedule,
+    market_data: IMarketDataPort,
+) -> time:
+    """Wakes at 08:00 (-5m -> 07:55) only when carried premarket-enabled strategy holdings exist."""
+    pm_sids = {s.strategy_id for s in strategies if s.enable_premarket}
+    if session.market_open_time != time(9, 0) or not pm_sids:
+        return session.market_open_time
+    venue = getattr(market_data, "venue", None)
+    for sym, pos in broker.get_positions().items():
+        if pos and pos.quantity > 0 and pos.strategy_id in pm_sids:
+            is_nxt = pos.metadata.get("is_nxt_eligible")
+            if is_nxt is None:
+                if venue is None:
+                    continue
+                is_nxt = venue.is_nxt(sym)
+                pos.metadata["is_nxt_eligible"] = is_nxt
+            if is_nxt:
+                return time(8, 0)
+    return session.market_open_time
+
+
+async def run_v4_live_async(
+    args: argparse.Namespace,
+    console: Console | None = None,
+    *,
+    adapters: LiveAdapters | None = None,
+) -> None:
+    """Initializes KIS v4 REAL adapters, reconciles overnight ledger, and runs strategy loop."""
+    out = console or Console()
+    telemetry.setup_file_logging(level=logging.INFO)
+    capital = float(getattr(args, "capital", 10_000_000.0))
+    poll_interval = max(0.0, float(getattr(args, "poll_interval", 0.0) or 0.0))
+
+    strategies = build_v4_strategies(args, execution_mode="pessimistic")
+    profile_name = resolve_strategy_name(args)
+    has_overnight = any(s.allow_overnight for s in strategies)
+
+    if adapters is None:
+        adapters = build_live_adapters(args, strategies)
+    cfg = adapters.cfg
+    clock = adapters.clock
+    market_data = adapters.market_data
+    broker = adapters.broker
+    cond = adapters.cond
+    screener = adapters.screener
+    position_store = adapters.position_store
+    feed = adapters.feed
 
     open_events = await broker.sync_open_orders()
-    position_store.reconcile_with_broker_positions(broker._positions)
-    for sym, pos in broker._positions.items():
-        if pos.metadata.get("is_nxt_eligible") is None:
-            pos.metadata["is_nxt_eligible"] = market_data.venue.is_nxt(sym)
-    for ev in broker._pending_orders.values():
-        pos = broker._positions.get(ev.symbol)
-        if pos and pos.strategy_id and not ev.strategy_id:
-            ev.strategy_id = pos.strategy_id
-            broker._order_strategy_ids[ev.order_id] = pos.strategy_id
+    raw_positions = getattr(broker, "_positions", None)
+    if raw_positions is not None:
+        position_store.reconcile_with_broker_positions(raw_positions)
+        venue = getattr(market_data, "venue", None)
+        if venue is not None:
+            for sym, pos in raw_positions.items():
+                if pos.metadata.get("is_nxt_eligible") is None:
+                    pos.metadata["is_nxt_eligible"] = venue.is_nxt(sym)
+        order_strategy_ids = getattr(broker, "_order_strategy_ids", None)
+        for ev in getattr(broker, "_pending_orders", {}).values():
+            pos = raw_positions.get(ev.symbol)
+            if pos and pos.strategy_id and not ev.strategy_id:
+                ev.strategy_id = pos.strategy_id
+                if order_strategy_ids is not None:
+                    order_strategy_ids[ev.order_id] = pos.strategy_id
 
     today = clock.now().date()
     session = await market_data.get_session_schedule(today)
-    cond.set_market_open_time(session.market_open_time)
-    feed.market_open_time = session.market_open_time
-    feed.market_close_time = session.market_close_time
-    if has_overnight:
-        feed.session_end_time = (
+    set_open_time = getattr(cond, "set_market_open_time", None)
+    if callable(set_open_time):
+        set_open_time(session.market_open_time)
+    if hasattr(feed, "market_open_time"):
+        feed.market_open_time = session.market_open_time  # type: ignore[attr-defined]
+    if hasattr(feed, "market_close_time"):
+        feed.market_close_time = session.market_close_time  # type: ignore[attr-defined]
+    if has_overnight and hasattr(feed, "session_end_time"):
+        feed.session_end_time = (  # type: ignore[attr-defined]
             datetime.combine(today, session.market_close_time) + timedelta(minutes=1)
         ).time()
 
@@ -156,14 +231,21 @@ async def run_v4_live_async(
     for sym in sorted(protected_syms):
         await feed.subscribe(sym)
 
-    base_min_cycle = max(poll_interval, cond.compute_min_cycle_sec(1))
+    compute_min_cycle = getattr(cond, "compute_min_cycle_sec", None)
+    base_min_cycle = max(
+        poll_interval,
+        float(compute_min_cycle(1)) if callable(compute_min_cycle) else 0.0,
+    )
+    limiter = getattr(cond, "limiter", None)
+    limiter_rate = float(getattr(limiter, "rate", 0.0) or 0.0)
+    session_end = getattr(feed, "session_end_time", None) or session.market_close_time
     out.print(
         Panel(
             f"[bold cyan]Korea Market v4 Unified Live Engine[/bold cyan]\n"
             f"• Environment : [yellow]REAL[/yellow] | Strategy: [yellow]{profile_name}[/yellow]\n"
             f"• Capital     : [white]{capital:,.0f} KRW[/white] | Open Orders: [white]{len(open_events)}[/white] | Holdings: [white]{len(broker.get_positions())}[/white]\n"
-            f"• Session     : [white]{session.market_open_time.strftime('%H:%M')} ~ {(feed.session_end_time or session.market_close_time).strftime('%H:%M')}[/white]\n"
-            f"• Poll Cycle  : [white]auto >= {base_min_cycle:.2f}s (KIS {cond.limiter.rate:.0f} TPS)[/white]",
+            f"• Session     : [white]{session.market_open_time.strftime('%H:%M')} ~ {session_end.strftime('%H:%M')}[/white]\n"
+            f"• Poll Cycle  : [white]auto >= {base_min_cycle:.2f}s (KIS {limiter_rate:.0f} TPS)[/white]",
             title="[bold green]🚀 v4 Pre-Market Sync Complete[/bold green]",
             expand=False,
         )
