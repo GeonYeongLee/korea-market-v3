@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow
 import pyarrow.dataset as ds
 import pyarrow.types as patypes
 
@@ -60,6 +61,10 @@ def read_filtered_daily(
             expr = (ds.field("date") >= val) if op == ">=" else (ds.field("date") <= val)
             filt = expr if filt is None else (filt & expr)
         return dataset.to_table(columns=avail, filter=filt).to_pandas()
+    # pyarrow is imported at module level here, so `pyarrow.lib.ArrowException`
+    # (base of ArrowInvalid/ArrowNotImplementedError/ArrowIndexError/...) is safe
+    # to reference statically; RuntimeError/NotImplementedError cover
+    # ArrowNotImplementedError even if the lib symbol moves.
     except (
         ImportError,
         OSError,
@@ -67,6 +72,9 @@ def read_filtered_daily(
         KeyError,
         AttributeError,
         TypeError,
+        RuntimeError,
+        NotImplementedError,
+        pyarrow.lib.ArrowException,
     ) as exc:
         logger.debug(f"Predicate pushdown fallback for {daily_file}: {exc}", exc_info=True)
         return pd.read_parquet(daily_file, columns=cols)

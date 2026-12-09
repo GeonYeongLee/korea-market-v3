@@ -78,7 +78,9 @@ class DynamicFeatureProvider:
 
     def _read_recent_daily_parquet(self, cols: list[str], lookback_days: int) -> pd.DataFrame:
         """Reads only the trailing `lookback_days` window via pyarrow predicate pushdown."""
+        pyarrow = None  # guard for the second except clause if the import fails
         try:
+            import pyarrow
             import pyarrow.dataset as ds
             import pyarrow.types as patypes
 
@@ -106,7 +108,19 @@ class DynamicFeatureProvider:
             KeyError,
             AttributeError,
             TypeError,
+            RuntimeError,
+            NotImplementedError,
         ) as e:
+            logger.debug(
+                f"Predicate pushdown fallback to full read for {self.daily_file}: {e}",
+                exc_info=True,
+            )
+        except pyarrow.lib.ArrowException as e:
+            # Second clause so `pyarrow` is only referenced when its import
+            # succeeded (a single tuple referencing `pyarrow.lib` would raise
+            # NameError if the import itself failed). Covers bare
+            # ArrowException subclasses (ArrowCapacityError etc.) that are
+            # not covered by the widened builtins above.
             logger.debug(
                 f"Predicate pushdown fallback to full read for {self.daily_file}: {e}",
                 exc_info=True,

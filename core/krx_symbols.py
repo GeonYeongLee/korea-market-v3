@@ -11,8 +11,10 @@ import io
 import json
 import logging
 import re
+import struct
 import urllib.request
 import zipfile
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -101,9 +103,15 @@ def refresh_krx_symbols(force_download: bool = False) -> dict[str, str]:
                 IndexError,
                 AttributeError,
                 zipfile.BadZipFile,
+                zipfile.LargeZipFile,
+                http.client.HTTPException,
                 http.client.IncompleteRead,
+                zlib.error,
+                struct.error,
+                NotImplementedError,
+                RuntimeError,
             ) as e:
-                logger.debug(f"Could not download {market} master from KIS: {e}")
+                logger.warning(f"Could not download {market} master from KIS: {e}", exc_info=True)
 
     # Fall back to local metadata if download returned nothing
     if not downloaded:
@@ -112,6 +120,11 @@ def refresh_krx_symbols(force_download: bool = False) -> dict[str, str]:
     if downloaded:
         _symbol_to_name = downloaded
         _name_to_symbol = {name: code for code, name in downloaded.items()}
+    elif not _symbol_to_name:
+        logger.warning(
+            "KRX symbol master download failed and local market_map fallback is empty; "
+            "proceeding with empty symbol->name map (exchange routing may be degraded)."
+        )
 
     return _symbol_to_name
 
@@ -202,9 +215,15 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
             IndexError,
             AttributeError,
             zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            http.client.HTTPException,
             http.client.IncompleteRead,
+            zlib.error,
+            struct.error,
+            NotImplementedError,
+            RuntimeError,
         ) as e:
-            logger.debug(f"Could not download {market} master from KIS: {e}")
+            logger.warning(f"Could not download {market} master from KIS: {e}", exc_info=True)
 
     if downloaded:
         _nxt_symbols = downloaded
@@ -223,6 +242,11 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
         _nxt_symbols = cached_fallback
         _nxt_loaded = True
     else:
+        if not _nxt_symbols:
+            logger.warning(
+                "NXT symbol master download failed and no cached fallback is available; "
+                "proceeding with KRX-only routing (empty NXT symbol set)."
+            )
         _nxt_loaded = True
 
     return set(_nxt_symbols)
