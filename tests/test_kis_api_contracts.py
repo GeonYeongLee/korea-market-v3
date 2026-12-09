@@ -25,7 +25,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -69,7 +70,7 @@ _GUIDE_HINT = (
 )
 
 
-def _runtime_kis_files() -> List[Path]:
+def _runtime_kis_files() -> list[Path]:
     files = [
         REPO_ROOT / "core" / "auth.py",
         REPO_ROOT / "core" / "rest_client.py",
@@ -79,16 +80,16 @@ def _runtime_kis_files() -> List[Path]:
     return files
 
 
-def _collect_runtime_strings(path: Path) -> List[str]:
+def _collect_runtime_strings(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    doc_ids: Set[int] = set()
+    doc_ids: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
             first = node.body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
                 doc_ids.add(id(first.value))
 
-    strings: List[str] = []
+    strings: list[str] = []
     for node in ast.walk(tree):
         if id(node) in doc_ids:
             continue
@@ -103,9 +104,9 @@ def _collect_runtime_strings(path: Path) -> List[str]:
     return strings
 
 
-def _discover_runtime_paths_and_trs() -> Tuple[Set[str], Set[str]]:
-    paths: Set[str] = set()
-    tr_ids: Set[str] = set()
+def _discover_runtime_paths_and_trs() -> tuple[set[str], set[str]]:
+    paths: set[str] = set()
+    tr_ids: set[str] = set()
     for file_path in _runtime_kis_files():
         for raw_str in _collect_runtime_strings(file_path):
             m_path = _PATH_RE.search(raw_str)
@@ -189,7 +190,7 @@ def test_registered_methods_and_settings_trs_match_contracts() -> None:
 class RestContractCase:
     name: str
     invoke: Callable[[str, Path], Any]
-    mock_payload: Dict[str, Any]
+    mock_payload: dict[str, Any]
     verify_result: Callable[[Any], None]
 
 
@@ -212,7 +213,7 @@ def _invoke_client(env: str, fn: Callable[[KISRestClient], Any]) -> Any:
         return fn(client)
 
 
-REST_CONTRACT_CASES: Tuple[RestContractCase, ...] = (
+REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
     RestContractCase(
         name="get_access_token",
         invoke=_invoke_auth_token,
@@ -322,10 +323,10 @@ def test_every_live_rest_contract_has_transport_case() -> None:
 def test_live_rest_api_transport_contract(case: RestContractCase, env: str, tmp_path: Path) -> None:
     """Exercises real TokenManager/KISRestClient methods and validates exact URL, TR_ID, and payload keys."""
     contract: RestApiContract = next(c for c in REST_API_CONTRACTS if c.name == case.name)
-    captured: List[Dict[str, Any]] = []
+    captured: list[dict[str, Any]] = []
 
     def _fake_call(method: str):
-        def _inner(url: str, headers: Optional[Dict[str, str]] = None, params: Any = None, json: Any = None, timeout: int = 10):
+        def _inner(url: str, headers: dict[str, str] | None = None, params: Any = None, json: Any = None, timeout: int = 10):
             captured.append({"method": method, "url": url, "headers": dict(headers or {}), "params": params, "json": json})
             resp = MagicMock()
             resp.status_code = 200
@@ -402,7 +403,7 @@ def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
     client = _make_client("real")
 
     # 1. Minute bars: clamp >153000, filter cntg_vol==0, fallback J->UN when allow_fallback=True
-    calls: List[str] = []
+    calls: list[str] = []
 
     def _mock_min_get(url, headers=None, params=None, timeout=5):
         calls.append(f"{params['FID_COND_MRKT_DIV_CODE']}:{params['FID_INPUT_HOUR_1']}")
@@ -527,7 +528,7 @@ def test_ws_session_pingpong_auto_cni_subscribe_and_watchdog() -> None:
         for env, expected_cni in (("real", "H0STCNI0"), ("vts", "H0STCNI9")):
             f_loop = KisRealtimeFeed(cfg=_make_settings(env), nxt_symbols={"005930"})
             f_loop._running = True
-            sent_subs: List[Tuple[str, str]] = []
+            sent_subs: list[tuple[str, str]] = []
 
             async def _fake_sub(sym: str, tr_id: str, tr_type: str, key: str) -> None:
                 sent_subs.append((sym, tr_id))

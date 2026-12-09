@@ -41,7 +41,7 @@ def get_krx_tick_size(price: float) -> int:
 def round_to_krx_tick(
     price: float,
     side: str = "BUY",
-    round_mode: Optional[str] = None,
+    round_mode: str | None = None,
 ) -> int:
     """
     Rounds a floating-point target price to the nearest valid KRX tick increment.

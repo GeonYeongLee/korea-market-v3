@@ -129,7 +129,7 @@ class OvernightStrategyVerifier:
                     return ContractCheckResult("Architecture", "Pure Sync DIP & <=300 Lines", False, f"Forbidden import {node.module} in {name}.")
         return ContractCheckResult("Architecture", "Pure Sync DIP & <=300 Lines", True, "Anchor strategy modules pass AST zero-I/O DIP and <= 300-line checks.")
 
-    def run_all_checks(self, strategy: CompositeStrategyV4) -> List[ContractCheckResult]:
+    def run_all_checks(self, strategy: CompositeStrategyV4) -> list[ContractCheckResult]:
         return [
             self.verify_zero_1530_lookahead(strategy),
             self.verify_permutation_invariance(strategy),

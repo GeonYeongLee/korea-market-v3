@@ -12,10 +12,10 @@ from rich.table import Table
 from core.krx_symbols import load_market_map
 from v4.models import TradeRecord
 
-_SYMBOL_MAP_CACHE: Optional[Dict[str, str]] = None
+_SYMBOL_MAP_CACHE: dict[str, str] | None = None
 
 
-def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> Dict[str, str]:
+def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> dict[str, str]:
     """
     Loads ticker-to-name mapping from market_map.json via core.krx_symbols.load_market_map().
     Caches the dictionary in memory.
@@ -29,9 +29,9 @@ def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> Dic
 
 
 def export_trades_to_csv(
-    trades: List[TradeRecord],
+    trades: list[TradeRecord],
     output_path: str,
-    symbol_map: Optional[Dict[str, str]] = None,
+    symbol_map: dict[str, str] | None = None,
 ) -> str:
     """
     Exports a list of TradeRecords to a CSV file encoded in UTF-8 with BOM (utf-8-sig).
@@ -90,8 +90,8 @@ def export_trades_to_csv(
 
 
 def render_trades_table(
-    trades: List[TradeRecord],
-    symbol_map: Optional[Dict[str, str]] = None,
+    trades: list[TradeRecord],
+    symbol_map: dict[str, str] | None = None,
     max_display: int = 50,
 ) -> Table:
     """
@@ -159,12 +159,12 @@ def render_trades_table(
 
 
 def save_backtest_reports(
-    trades: List[TradeRecord],
+    trades: list[TradeRecord],
     scanner: str,
     start: str,
     end: str,
     mode: str,
-    custom_path: Optional[str] = None,
+    custom_path: str | None = None,
     console=None,
 ) -> str:
     """Saves backtest trades to CSV and prints notification."""

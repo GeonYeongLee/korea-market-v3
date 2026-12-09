@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime
-from typing import Any, AsyncIterator, Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
+from collections.abc import AsyncIterator
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -40,7 +41,7 @@ from v4.runner import UnifiedTradingRunner
 
 class _RecordingAuditSink(IAuditSink):
     def __init__(self) -> None:
-        self.events: List[Dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
 
     def emit(self, event_type: str, dt: datetime, symbol: str = "", **data: Any) -> None:
         self.events.append({"event": event_type, "dt": dt, "symbol": symbol, **data})
@@ -105,7 +106,7 @@ def test_tps_pacing_formula_micro_burst_and_adapter_call_count() -> None:
     asyncio.run(_run_counts())
 
 
-def _run_poll_cycles(cycles: List[Tuple[float, int]], limiter_rate: float, poll_interval_sec: float = 1.05) -> List[float]:
+def _run_poll_cycles(cycles: list[tuple[float, int]], limiter_rate: float, poll_interval_sec: float = 1.05) -> list[float]:
     now_dt = datetime(2026, 11, 30, 9, 5, 0)
     mono, recorded_sleeps, idx = [100.0], [], [0]
 
@@ -117,14 +118,14 @@ def _run_poll_cycles(cycles: List[Tuple[float, int]], limiter_rate: float, poll_
         def compute_min_cycle_sec(self, calls_in_cycle: int = 1) -> float:
             return compute_condition_poll_min_cycle_sec(limiter_rate, calls_in_cycle=calls_in_cycle)
 
-        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
             elapsed, calls = cycles[idx[0]]
             idx[0] += 1
             self.rest_call_count += calls
             mono[0] += elapsed
             return []
 
-    runner_box: List[UnifiedTradingRunner] = []
+    runner_box: list[UnifiedTradingRunner] = []
 
     class _RecordingClock(FakeClock):
         async def sleep(self, seconds: float) -> None:
@@ -159,12 +160,12 @@ def test_runner_condition_poll_loop_dynamic_tps_pacing() -> None:
 
 def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival() -> None:
     t0, t1 = datetime(2026, 11, 30, 9, 2, 0), datetime(2026, 11, 30, 9, 2, 1)
-    timeline: List[str] = []
+    timeline: list[str] = []
     active_polls, max_concurrent, poll_count = 0, 0, 0
     poll_started, release_first_poll = asyncio.Event(), asyncio.Event()
 
     class _SeqCondSearch(FakeConditionSearch):
-        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
             nonlocal active_polls, max_concurrent, poll_count
             poll_count += 1
             active_polls += 1
@@ -250,7 +251,7 @@ def test_condition_poll_loop_resumes_after_pending_buy_cancelled() -> None:
         "222222", "NEXT_CAND", day_open=10200.0, krx_day_low=10150.0, krx_cum_turnover=5e9,
         current_price=10500.0, prev_close=10000.0, is_nxt_eligible=False, curr_bar_surge_ok=True, seq="0", as_of=t0,
     )
-    runner_ref: List[UnifiedTradingRunner] = []
+    runner_ref: list[UnifiedTradingRunner] = []
 
     class _ScenarioFeed(FakeFeed):
         async def stream_events(self, start_date=None, end_date=None) -> AsyncIterator[MarketEvent]:
@@ -284,7 +285,7 @@ def test_candidate_gate_snapshot_skip_defer_and_prev_close_caching() -> None:
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     syms = ("111111", "222222", "333333", "444444", "555555")
     features = {s: SymbolFeatures(s, 0.05, 5e9, is_nxt_eligible=False) for s in syms}
-    prev_closes: Dict[str, float] = {"111111": 10000.0, "444444": 10000.0, "555555": 10000.0}
+    prev_closes: dict[str, float] = {"111111": 10000.0, "444444": 10000.0, "555555": 10000.0}
     strat.on_day_open(as_of.date(), session=SessionSchedule(as_of.date()), features=features, prev_closes=dict(prev_closes), cash=10_000_000.0)
     cond, feed, audit = FakeConditionSearch(), FakeFeed([]), _RecordingAuditSink()
 
@@ -318,7 +319,7 @@ def test_candidate_gate_rejects_0901_seq0_live_candidate_with_0900_only_bars() -
     as_of = datetime(2026, 11, 30, 9, 1, 5)
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     features = {"005930": SymbolFeatures("005930", 0.06, 5e9, is_nxt_eligible=True)}
-    prev_closes: Dict[str, float] = {"005930": 10000.0}
+    prev_closes: dict[str, float] = {"005930": 10000.0}
     strat.on_day_open(as_of.date(), session=SessionSchedule(as_of.date()), features=features, prev_closes=dict(prev_closes), cash=10_000_000.0)
     cond, feed, audit = FakeConditionSearch(), FakeFeed([]), _RecordingAuditSink()
 
@@ -343,7 +344,7 @@ def test_candidate_gate_rejects_0901_seq0_live_candidate_with_0900_only_bars() -
 def test_monotonic_forming_bar_and_bar_accumulator_ignore_past_minutes() -> None:
     """P2-13/14: out-of-order past-minute ticks and seeded bars are ignored."""
     t_cur, t_old = datetime(2026, 11, 30, 9, 5, 10), datetime(2026, 11, 30, 9, 4, 55)
-    forming: Dict[str, MinuteBar] = {}
+    forming: dict[str, MinuteBar] = {}
     b1 = update_forming_bar(forming, TickEvent("005930", t_cur, 10200.0, volume=10, turnover=102_000.0))
     b2 = update_forming_bar(forming, TickEvent("005930", t_old, 9900.0, volume=50, turnover=495_000.0))
     assert b2 is b1 and forming["005930"].dt == datetime(2026, 11, 30, 9, 5, 0) and forming["005930"].volume == 10

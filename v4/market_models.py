@@ -27,7 +27,7 @@ class SessionSchedule:
     trade_date: date
     market_open_time: time = time(9, 0)
     market_close_time: time = time(15, 30)
-    premarket_open_time: Optional[time] = field(default=None, compare=False)
+    premarket_open_time: time | None = field(default=None, compare=False)
     auction_close_start: time = field(default=time(15, 20), compare=False)
 
 
@@ -38,7 +38,7 @@ class SymbolFeatures:
     prior_atr20_pct: float
     prior_adto20: float
     prev_close: float = 0.0
-    is_nxt_eligible: Optional[bool] = None
+    is_nxt_eligible: bool | None = None
     prev_60d_high: float = 0.0
 
 
@@ -47,7 +47,7 @@ class ScreenerCandidate:
     """Cross-sectional universe screener candidate at point-in-time `as_of`."""
     symbol: str
     name: str = ""
-    as_of: Optional[datetime] = None
+    as_of: datetime | None = None
     turnover: float = 0.0
     turnover_rank: int = 0
     day_open: float = 0.0
@@ -61,10 +61,10 @@ class ScreenerCandidate:
     lower_shadow: float = 0.0
     prev_60d_high: float = 0.0
     ratio_60d: float = 1.0
-    is_nxt_eligible: Optional[bool] = None
+    is_nxt_eligible: bool | None = None
     tier: int = 1
     score: float = 0.0
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -114,12 +114,12 @@ class ConditionCandidate:
     bar_close: float = 0.0
     bar_volume: int = 0
     bar_turnover: float = 0.0
-    bar_dt: Optional[datetime] = None
-    curr_bar_surge_ok: Optional[bool] = None
-    prev_bar_surge_ok: Optional[bool] = None
-    is_nxt_eligible: Optional[bool] = None
+    bar_dt: datetime | None = None
+    curr_bar_surge_ok: bool | None = None
+    prev_bar_surge_ok: bool | None = None
+    is_nxt_eligible: bool | None = None
     seq: str = ""
-    as_of: Optional[datetime] = None
+    as_of: datetime | None = None
     chgrate: float = 0.0
     cttr: float = 0.0
 

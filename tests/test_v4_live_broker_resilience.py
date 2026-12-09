@@ -41,7 +41,7 @@ from v4.risk import DailyRiskGuard
 
 class _RecordingAuditSink(IAuditSink):
     def __init__(self) -> None:
-        self.events: List[Dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
 
     def emit(self, event_type: str, dt: datetime, symbol: str = "", **data: Any) -> None:
         self.events.append({"event": event_type, "dt": dt, "symbol": symbol, **data})
@@ -172,7 +172,7 @@ def test_broker_ws_dedup_partial_sell_pnl_and_sync() -> None:
     client.order_cancel.return_value = {"rt_cd": "1", "msg1": "ALREADY_FILLED"}
     client.inquire_daily_ccld.return_value = [{"odno": "B1", "tot_ccld_qty": "10", "avg_prvs": "10000"}]
     broker = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=client, initial_capital=1_000_000.0)
-    events: List[OrderEvent] = []
+    events: list[OrderEvent] = []
     broker.on_execution_event(events.append)
 
     async def _run() -> None:
@@ -215,10 +215,10 @@ def test_broker_inflight_ws_fills_on_rest_ack_and_rest_reject() -> None:
     # Case A: Full WS fill arrives while REST order_cash_buy is in-flight -> no zombie PENDING
     c_full = MagicMock()
     b_full = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=c_full, clock=FakeClock(t0), venue=venue)
-    ev_full_list: List[OrderEvent] = []
+    ev_full_list: list[OrderEvent] = []
     b_full.on_execution_event(ev_full_list.append)
 
-    def _buy_full(sym: str, qty: int, price: int, dvsn: str, excg: Any) -> Dict[str, Any]:
+    def _buy_full(sym: str, qty: int, price: int, dvsn: str, excg: Any) -> dict[str, Any]:
         b_full.handle_execution_notice({"order_no": "INF_FULL", "symbol": sym, "side": "BUY", "qty": qty, "price": 50000.0})
         return {"rt_cd": "0", "output": {"ODNO": "INF_FULL", "KRX_FWDG_ORD_ORGNO": "91252"}}
 
@@ -231,10 +231,10 @@ def test_broker_inflight_ws_fills_on_rest_ack_and_rest_reject() -> None:
     # Case B: Partial WS fill arrives while REST is in-flight -> PARTIALLY_FILLED, then remainder -> FILLED
     c_part = MagicMock()
     b_part = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=c_part, clock=FakeClock(t0), venue=venue)
-    ev_part_list: List[OrderEvent] = []
+    ev_part_list: list[OrderEvent] = []
     b_part.on_execution_event(ev_part_list.append)
 
-    def _buy_part(sym: str, qty: int, price: int, dvsn: str, excg: Any) -> Dict[str, Any]:
+    def _buy_part(sym: str, qty: int, price: int, dvsn: str, excg: Any) -> dict[str, Any]:
         b_part.handle_execution_notice({"order_no": "INF_PART", "symbol": sym, "side": "BUY", "qty": 4, "price": 50000.0})
         return {"rt_cd": "0", "output": {"ODNO": "INF_PART", "KRX_FWDG_ORD_ORGNO": "91252"}}
 
@@ -250,10 +250,10 @@ def test_broker_inflight_ws_fills_on_rest_ack_and_rest_reject() -> None:
     # Case C (P1-7): In-flight WS fill + REST failure promotes deferred WS fill instead of false REJECTED
     c_rej = MagicMock()
     b_rej = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=c_rej, clock=FakeClock(t0), venue=venue)
-    ev_rej_list: List[OrderEvent] = []
+    ev_rej_list: list[OrderEvent] = []
     b_rej.on_execution_event(ev_rej_list.append)
 
-    def _buy_ws_then_reject(sym: str, qty: int, price: int, dvsn: str, excg: Any) -> Dict[str, Any]:
+    def _buy_ws_then_reject(sym: str, qty: int, price: int, dvsn: str, excg: Any) -> dict[str, Any]:
         b_rej.handle_execution_notice({"order_no": "WS99", "symbol": sym, "side": "BUY", "qty": str(qty), "price": "10000"})
         return {"rt_cd": "1", "msg1": "TIMEOUT_REJECTED"}
 
@@ -271,7 +271,7 @@ def test_broker_cancel_org_no_sell_side_partial_zero_delta_and_open_preserve() -
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     strat.on_day_open(t0.date(), session=SessionSchedule(t0.date()))
     executor = OrderExecutor(strat, broker, FakeClock(t0), DailyRiskGuard())
-    events: List[OrderEvent] = []
+    events: list[OrderEvent] = []
     broker.on_execution_event(events.append)
 
     async def _run() -> None:

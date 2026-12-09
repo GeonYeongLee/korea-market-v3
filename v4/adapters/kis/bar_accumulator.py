@@ -30,7 +30,7 @@ class BarAccumulator:
 
     def __init__(self, market_open_time: time = time(9, 0)) -> None:
         self.market_open_time = market_open_time
-        self._bars: Dict[str, _FormingBarState] = {}
+        self._bars: dict[str, _FormingBarState] = {}
 
     def _to_event(self, st: _FormingBarState) -> BarCloseEvent:
         bar = MinuteBar(
@@ -49,11 +49,11 @@ class BarAccumulator:
         )
         return BarCloseEvent(symbol=st.symbol, dt=st.bar_dt, bar=bar)
 
-    def on_tick(self, tick: TickEvent) -> Optional[BarCloseEvent]:
+    def on_tick(self, tick: TickEvent) -> BarCloseEvent | None:
         """Updates forming bar for `tick.symbol`; returns `BarCloseEvent` on minute rollover."""
         tick_min = tick.dt.replace(second=0, microsecond=0)
         st = self._bars.get(tick.symbol)
-        closed: Optional[BarCloseEvent] = None
+        closed: BarCloseEvent | None = None
 
         if st is not None:
             if tick_min < st.bar_dt:
@@ -87,10 +87,10 @@ class BarAccumulator:
                 st.vwap = tick.vwap
         return closed
 
-    def flush_expired(self, now_dt: datetime) -> List[BarCloseEvent]:
+    def flush_expired(self, now_dt: datetime) -> list[BarCloseEvent]:
         """Flushes any forming bar whose minute `M` has reached `M+1:00.1`."""
         cur_min = now_dt.replace(second=0, microsecond=0)
-        closed: List[BarCloseEvent] = []
+        closed: list[BarCloseEvent] = []
         for sym in list(self._bars.keys()):
             st = self._bars[sym]
             if st.bar_dt < cur_min and (now_dt - (st.bar_dt + timedelta(minutes=1))).total_seconds() >= 0.1:

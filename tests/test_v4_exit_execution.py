@@ -75,7 +75,7 @@ def test_limit_exit_tracker_plan_scope() -> None:
     assert bt.plan(OrderType.MARKET, 49_800.0, "SMART_TP_CLOSE_1M_NORMAL", False) == (OrderType.MARKET, 49_800.0, False)
 
 
-def _setup_executor(enabled: bool = True, broker: Optional[FakeBroker] = None):
+def _setup_executor(enabled: bool = True, broker: FakeBroker | None = None):
     t0 = datetime(2026, 12, 8, 9, 6, 0)
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     b = broker or _RestingSellBroker()

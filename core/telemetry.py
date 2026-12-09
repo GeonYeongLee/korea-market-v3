@@ -27,9 +27,9 @@ logger = logging.getLogger("kis.telemetry")
 class TelemetryManager:
     """Manages structured JSONL telemetry streams using non-blocking async disk writes."""
 
-    _instance: Optional[TelemetryManager] = None
+    _instance: TelemetryManager | None = None
 
-    def __init__(self, logs_dir: Optional[Path] = None):
+    def __init__(self, logs_dir: Path | None = None):
         self.logs_dir = logs_dir or settings.logs_dir
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.today_str = datetime.now().strftime("%Y%m%d")
@@ -37,7 +37,7 @@ class TelemetryManager:
         self._logging_configured = False
         # Per-minute compact summary of successful/empty /psearch-result polls.
         # Errors are still recorded immediately (with the running summary counts attached).
-        self._psearch_summary: Dict[str, Any] = {}
+        self._psearch_summary: dict[str, Any] = {}
 
         is_testing = bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("ENV") == "test"
         self.audit_enabled = not is_testing
@@ -78,7 +78,7 @@ class TelemetryManager:
         self._logging_configured = True
         return self.app_log_file
 
-    def _psearch_minute_key(self, now: Optional[datetime] = None) -> datetime:
+    def _psearch_minute_key(self, now: datetime | None = None) -> datetime:
         return (now or datetime.now()).replace(second=0, microsecond=0)
 
     def _accumulate_psearch(self, endpoint: str, rt_cd: str, msg_cd: str, latency_ms: float) -> None:
@@ -126,13 +126,13 @@ class TelemetryManager:
         self,
         endpoint: str,
         method: str,
-        params: Optional[Dict[str, Any]] = None,
-        body: Optional[Dict[str, Any]] = None,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
         status_code: int = 200,
         rt_cd: str = "0",
         msg1: str = "",
         latency_ms: float = 0.0,
-        extra: Optional[Dict[str, Any]] = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Records REST API request/response with masked secrets and latency."""
         if not self.audit_enabled:
@@ -171,7 +171,7 @@ class TelemetryManager:
         frame_type: str,
         tr_id: str = "",
         symbol: str = "",
-        data: Optional[Dict[str, Any]] = None,
+        data: dict[str, Any] | None = None,
     ) -> None:
         """Records WebSocket quote tick, execution notice, or control frame."""
         if not self.audit_enabled:
@@ -191,9 +191,9 @@ class TelemetryManager:
         symbol: str,
         decision: str,   # 'PASS', 'REJECT', 'HOLDING', 'TRIGGER'
         reason: str,
-        metrics: Dict[str, Any],
-        dt: Optional[datetime] = None,
-        extra: Optional[Dict[str, Any]] = None,
+        metrics: dict[str, Any],
+        dt: datetime | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Records granular decision reasoning and numeric metrics for condition evaluations."""
         if not self.audit_enabled:
@@ -223,7 +223,7 @@ class TelemetryManager:
         slippage_krw: float = 0.0,
         slippage_bp: float = 0.0,
         tag: str = "",
-        extra: Optional[Dict[str, Any]] = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Records order submissions, executions, cancellations, and slippage."""
         if not self.audit_enabled:
@@ -260,7 +260,7 @@ class TelemetryManager:
         mae_pct: float,
         decision: str,
         reason: str,
-        extra: Optional[Dict[str, Any]] = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         """Records single-stock evaluation event in scanner funnel."""
         if not self.audit_enabled:
@@ -293,8 +293,8 @@ class TelemetryManager:
     def record_minutely_scanner_snapshot(
         self,
         minute_str: str,
-        candidates: List[Dict[str, Any]],
-        active_symbols: List[str],
+        candidates: list[dict[str, Any]],
+        active_symbols: list[str],
     ) -> None:
         """Records 1-minute candidate stock selection snapshot."""
         now_iso = datetime.now().isoformat()
@@ -320,7 +320,7 @@ class TelemetryManager:
             }
             async_writer.write(self.scanner_1min_file, cand)
 
-    def record_trade_event(self, event_type: str, symbol: str, data: Dict[str, Any]) -> None:
+    def record_trade_event(self, event_type: str, symbol: str, data: dict[str, Any]) -> None:
         """Records lifecycle trading events."""
         if not self.audit_enabled:
             return

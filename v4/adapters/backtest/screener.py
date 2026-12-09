@@ -28,15 +28,15 @@ class BacktestScreenerAdapter(IScreenerPort):
         day_store: CurrentDayStore,
         market_data: BacktestMarketDataAdapter,
         *,
-        data_dir: Optional[str] = None,
+        data_dir: str | None = None,
     ) -> None:
         self.day_store = day_store
         self.market_data = market_data
         self.data_dir = data_dir or market_data.data_dir
-        self._last_scan_key: Optional[Tuple[datetime, int]] = None
-        self._last_scan_result: Optional[List[ScreenerCandidate]] = None
+        self._last_scan_key: tuple[datetime, int] | None = None
+        self._last_scan_result: list[ScreenerCandidate] | None = None
         try:
-            self._name_map: Dict[str, str] = {
+            self._name_map: dict[str, str] = {
                 str(s): (str(v.get("name", "")) if isinstance(v, dict) else str(v))
                 for s, v in load_market_map().items()
             }
@@ -56,7 +56,7 @@ class BacktestScreenerAdapter(IScreenerPort):
 
     async def scan_universe(
         self, as_of: datetime, max_candidates: int = 30
-    ) -> List[ScreenerCandidate]:
+    ) -> list[ScreenerCandidate]:
         limit = max(1, int(max_candidates))
         cache_key = (as_of, limit)
         if self._last_scan_key == cache_key and self._last_scan_result is not None:
@@ -85,11 +85,11 @@ class BacktestScreenerAdapter(IScreenerPort):
         tos = day_idx.tos
         is_pms = day_idx.is_pms
 
-        tot_to: Dict[str, float] = {}
-        reg_open: Dict[str, float] = {}
-        reg_high: Dict[str, float] = {}
-        reg_low: Dict[str, float] = {}
-        reg_close: Dict[str, float] = {}
+        tot_to: dict[str, float] = {}
+        reg_open: dict[str, float] = {}
+        reg_high: dict[str, float] = {}
+        reg_low: dict[str, float] = {}
+        reg_close: dict[str, float] = {}
 
         for i in range(end_row):
             sym = syms[i]
@@ -114,7 +114,7 @@ class BacktestScreenerAdapter(IScreenerPort):
                     reg_low[sym] = l
                 reg_close[sym] = c
 
-        ranked: List[tuple[float, str]] = []
+        ranked: list[tuple[float, str]] = []
         for sym, to_val in tot_to.items():
             if to_val <= 0.0 or sym not in reg_open:
                 continue
@@ -125,7 +125,7 @@ class BacktestScreenerAdapter(IScreenerPort):
             ranked.append((to_val, sym))
         ranked.sort(key=lambda item: (-item[0], item[1]))
 
-        out: List[ScreenerCandidate] = []
+        out: list[ScreenerCandidate] = []
         for rank_idx, (to_val, sym) in enumerate(ranked[:limit], start=1):
             pc = prev_closes[sym]
             d_open = reg_open[sym]

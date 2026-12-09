@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import AsyncIterator, Callable, Dict, List, Optional
+from typing import Dict, List, Optional
+from collections.abc import AsyncIterator, Callable
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import (
@@ -20,7 +21,7 @@ from v4.strategy import AllWeatherEntryV4, AllWeatherExitV4, AllWeatherScannerV4
 
 
 class FakeClock(IClock):
-    def __init__(self, initial_dt: Optional[datetime] = None) -> None:
+    def __init__(self, initial_dt: datetime | None = None) -> None:
         self._now = initial_dt or datetime(2026, 11, 26, 9, 0)
 
     def now(self) -> datetime:
@@ -36,9 +37,9 @@ class FakeClock(IClock):
 class FakeMarketData(IMarketDataPort):
     def __init__(
         self,
-        schedules: Optional[Dict[date, SessionSchedule]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
-        prev_closes: Optional[Dict[str, float]] = None,
+        schedules: dict[date, SessionSchedule] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
+        prev_closes: dict[str, float] | None = None,
     ) -> None:
         self.schedules = schedules or {}
         self.features = features or {}
@@ -47,41 +48,41 @@ class FakeMarketData(IMarketDataPort):
     async def get_session_schedule(self, d: date) -> SessionSchedule:
         return self.schedules.get(d, SessionSchedule(trade_date=d))
 
-    async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
+    async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
         return dict(self.features)
 
-    async def get_prev_closes(self, d: date) -> Dict[str, float]:
+    async def get_prev_closes(self, d: date) -> dict[str, float]:
         return dict(self.prev_closes)
 
 
 class FakeConditionSearch(IConditionSearchPort):
     def __init__(self) -> None:
-        self.polls: Dict[datetime, List[ConditionCandidate]] = {}
-        self.snapshots: Dict[str, IntradaySnapshot] = {}
-        self.recent_bars: Dict[str, List[MinuteBar]] = {}
-        self.poll_calls: List[tuple[datetime, str]] = []
-        self.snapshot_calls: List[str] = []
-        self.recent_bar_calls: List[str] = []
+        self.polls: dict[datetime, list[ConditionCandidate]] = {}
+        self.snapshots: dict[str, IntradaySnapshot] = {}
+        self.recent_bars: dict[str, list[MinuteBar]] = {}
+        self.poll_calls: list[tuple[datetime, str]] = []
+        self.snapshot_calls: list[str] = []
+        self.recent_bar_calls: list[str] = []
 
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
         self.poll_calls.append((as_of, seq))
         return list(self.polls.get(as_of, []))
 
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]:
+    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
         self.snapshot_calls.append(symbol)
         return self.snapshots.get(symbol)
 
-    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> List[MinuteBar]:
+    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> list[MinuteBar]:
         self.recent_bar_calls.append(symbol)
         return list(self.recent_bars.get(symbol, []))[-limit:]
 
 
 class FakeFeed(IRealtimeFeedPort):
-    def __init__(self, events: List[MarketEvent], max_subscriptions: Optional[int] = None) -> None:
+    def __init__(self, events: list[MarketEvent], max_subscriptions: int | None = None) -> None:
         self.events = events
         self.max_subscriptions = max_subscriptions
-        self.subscriptions: Dict[str, Optional[bool]] = {}
-        self.unsubscribed: List[str] = []
+        self.subscriptions: dict[str, bool | None] = {}
+        self.unsubscribed: list[str] = []
         self.started = False
         self.stopped = False
 
@@ -91,7 +92,7 @@ class FakeFeed(IRealtimeFeedPort):
     async def stop(self) -> None:
         self.stopped = True
 
-    async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
+    async def subscribe(self, symbol: str, is_nxt: bool | None = None) -> bool:
         if symbol not in self.subscriptions and self.max_subscriptions is not None and len(self.subscriptions) >= self.max_subscriptions:
             return False
         self.subscriptions[symbol] = is_nxt
@@ -101,11 +102,11 @@ class FakeFeed(IRealtimeFeedPort):
         self.subscriptions.pop(symbol, None)
         self.unsubscribed.append(symbol)
 
-    def active_symbols(self) -> List[str]:
+    def active_symbols(self) -> list[str]:
         return list(self.subscriptions.keys())
 
     async def stream_events(
-        self, start_date: Optional[date] = None, end_date: Optional[date] = None
+        self, start_date: date | None = None, end_date: date | None = None
     ) -> AsyncIterator[MarketEvent]:
         for ev in self.events:
             yield ev
@@ -125,33 +126,33 @@ class FakeBroker(IBrokerPort):
         self.comm_rate = comm_rate
         self.tax_rate = tax_rate
         self.execution_mode: ExecutionMode = "pessimistic"
-        self.positions: Dict[str, Position] = {}
-        self.pending: Dict[str, OrderEvent] = {}
-        self.latest_prices: Dict[str, float] = {}
-        self.completed_trades: List[TradeRecord] = []
-        self.submitted_requests: List[OrderRequest] = []
-        self.buy_outcomes: Dict[str, OrderStatus] = {}
-        self._callbacks: List[ExecutionCallback] = []
-        self._current_dt: Optional[datetime] = None
+        self.positions: dict[str, Position] = {}
+        self.pending: dict[str, OrderEvent] = {}
+        self.latest_prices: dict[str, float] = {}
+        self.completed_trades: list[TradeRecord] = []
+        self.submitted_requests: list[OrderRequest] = []
+        self.buy_outcomes: dict[str, OrderStatus] = {}
+        self._callbacks: list[ExecutionCallback] = []
+        self._current_dt: datetime | None = None
         self._seq = 1
         self.emit_on_submit: bool = True
-        self.on_submit_hook: Optional[Callable[[OrderRequest], None]] = None
-        self.on_cancel_hook: Optional[Callable[[Optional[str]], None]] = None
+        self.on_submit_hook: Callable[[OrderRequest], None] | None = None
+        self.on_cancel_hook: Callable[[str | None], None] | None = None
 
     def get_balance(self) -> AccountBalance:
         eq = self.cash + sum(p.current_price * p.quantity for p in self.positions.values())
         return AccountBalance(total_equity=eq, cash=self.cash, positions=dict(self.positions), initial_capital=self.initial_capital)
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return dict(self.positions)
 
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         return self.positions.get(symbol)
 
-    def get_pending_orders(self) -> List[OrderEvent]:
+    def get_pending_orders(self) -> list[OrderEvent]:
         return list(self.pending.values())
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return list(self.completed_trades)
 
     def on_execution_event(self, cb: ExecutionCallback) -> None:
@@ -235,7 +236,7 @@ class FakeBroker(IBrokerPort):
         self.emit(ev)
         return True
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
         if self.on_cancel_hook is not None:
             self.on_cancel_hook(symbol)
         ids = [oid for oid, o in self.pending.items() if symbol is None or o.symbol == symbol]
@@ -243,7 +244,7 @@ class FakeBroker(IBrokerPort):
             await self.cancel_order(oid, symbol or "")
         return ids
 
-    async def sync_open_orders(self) -> List[OrderEvent]:
+    async def sync_open_orders(self) -> list[OrderEvent]:
         return []
 
 
@@ -259,11 +260,11 @@ def make_v4_strategy(mode: str = "pessimistic", max_pos: int = 2, shift: bool = 
 
 
 def make_v4_runner(
-    events: List[MarketEvent],
-    cond: Optional[FakeConditionSearch] = None,
-    broker: Optional[FakeBroker] = None,
-    market_data: Optional[FakeMarketData] = None,
-    strategy: Optional[CompositeStrategyV4] = None,
+    events: list[MarketEvent],
+    cond: FakeConditionSearch | None = None,
+    broker: FakeBroker | None = None,
+    market_data: FakeMarketData | None = None,
+    strategy: CompositeStrategyV4 | None = None,
     mode: str = "pessimistic",
     **kwargs,
 ) -> UnifiedTradingRunner:

@@ -8,7 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, time
-from typing import Callable, Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set
+from collections.abc import Callable
 
 from v4.audit_sink import NullAuditSink
 from v4.exit_execution import LimitExitTracker
@@ -33,10 +34,10 @@ class OrderExecutor:
         clock: IClock,
         risk_guard: IRiskGuard,
         stale_buy_timeout_sec: float = 45.0,
-        unsubscribe_if_idle: Optional[Callable[[str], object]] = None,
-        audit_sink: Optional[IAuditSink] = None,
-        position_store: Optional[IPositionStore] = None,
-        limit_exit_tracker: Optional[LimitExitTracker] = None,
+        unsubscribe_if_idle: Callable[[str], object] | None = None,
+        audit_sink: IAuditSink | None = None,
+        position_store: IPositionStore | None = None,
+        limit_exit_tracker: LimitExitTracker | None = None,
     ) -> None:
         self.strategy = strategy
         self.broker = broker
@@ -45,14 +46,14 @@ class OrderExecutor:
         self.stale_buy_timeout_sec = stale_buy_timeout_sec
         self._unsubscribe_if_idle = unsubscribe_if_idle
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
-        self.position_store: Optional[IPositionStore] = position_store
+        self.position_store: IPositionStore | None = position_store
         self._limit_exits: LimitExitTracker = limit_exit_tracker or LimitExitTracker(enabled=False)
 
         self._order_queue: asyncio.Queue[OrderEvent] = asyncio.Queue()
-        self._buy_submit_times: Dict[str, datetime] = {}
-        self._auction_order_ids: Set[str] = set()
-        self._reserved_buy_notional: Dict[str, float] = {}
-        self._terminal_order_ids: Set[str] = set()
+        self._buy_submit_times: dict[str, datetime] = {}
+        self._auction_order_ids: set[str] = set()
+        self._reserved_buy_notional: dict[str, float] = {}
+        self._terminal_order_ids: set[str] = set()
         self.broker.on_execution_event(self._enqueue_order_event)
 
     def reset_day(self) -> None:
@@ -83,8 +84,8 @@ class OrderExecutor:
                 if asyncio.iscoroutine(res):
                     await res
 
-    async def drain_order_events(self) -> List[OrderEvent]:
-        drained: List[OrderEvent] = []
+    async def drain_order_events(self) -> list[OrderEvent]:
+        drained: list[OrderEvent] = []
         while not self._order_queue.empty():
             ev = self._order_queue.get_nowait()
             drained.append(ev)
@@ -99,7 +100,7 @@ class OrderExecutor:
     def _is_duplicate_terminal(self, ev: OrderEvent) -> bool:
         return bool(ev.order_id) and ev.order_id in self._terminal_order_ids
 
-    def _reconcile_submit_result(self, ret: OrderEvent, drained: List[OrderEvent]) -> bool:
+    def _reconcile_submit_result(self, ret: OrderEvent, drained: list[OrderEvent]) -> bool:
         already_handled = any(self._matches_event(ev, ret) for ev in drained) or self._is_duplicate_terminal(ret)
         if ret.status != OrderStatus.PENDING and not already_handled:
             self._process_order_event(ret)
@@ -156,7 +157,7 @@ class OrderExecutor:
                 await self.drain_order_events()
         return cancelled_any
 
-    async def submit_entry_order(self, symbol: str, ref_bar: Optional[MinuteBar], signal: EntrySignal) -> Optional[Position]:
+    async def submit_entry_order(self, symbol: str, ref_bar: MinuteBar | None, signal: EntrySignal) -> Position | None:
         bal = self.broker.get_balance()
         reserved = sum(self._reserved_buy_notional.values())
         avail_cash = max(0.0, bal.cash - reserved) if bal is not None else None
@@ -229,7 +230,7 @@ class OrderExecutor:
         return self.broker.get_position(symbol)
 
     async def fallback_due_limit_exits(
-        self, now_dt: datetime, *, symbol: Optional[str] = None, tick_price: Optional[float] = None
+        self, now_dt: datetime, *, symbol: str | None = None, tick_price: float | None = None
     ) -> None:
         for entry in self._limit_exits.pop_due(now_dt, symbol=symbol, tick_price=tick_price):
             await self.broker.cancel_order(entry.order_id, symbol=entry.symbol)
@@ -250,15 +251,15 @@ class OrderExecutor:
         self,
         symbol: str,
         quantity: int,
-        price: Optional[float],
+        price: float | None,
         tag: str,
         dt: datetime,
         *,
         order_type: OrderType = OrderType.MARKET,
-        exchange: Optional[str] = None,
+        exchange: str | None = None,
         is_auction: bool = False,
         allow_limit_upgrade: bool = True,
-    ) -> Optional[OrderEvent]:
+    ) -> OrderEvent | None:
         eff_type, eff_price, upgraded = (
             self._limit_exits.plan(order_type, price, tag, is_auction)
             if allow_limit_upgrade

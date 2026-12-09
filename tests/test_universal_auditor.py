@@ -38,20 +38,20 @@ class BuggyLookaheadScanner(IScannerComponent):
     name = "buggy_lookahead_scanner"
 
     def __init__(self) -> None:
-        self._history: List[MinuteBar] = []
+        self._history: list[MinuteBar] = []
 
     def on_day_open(
         self,
         current_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         self._history.clear()
 
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         self._history.append(bar)
         # Violates lookahead by returning candidate only if future extreme spike seen
         if any(b.turnover > 1e10 for b in self._history):
@@ -61,8 +61,8 @@ class BuggyLookaheadScanner(IScannerComponent):
     def evaluate_candidate(
         self,
         cand: ConditionCandidate,
-        snapshot: Optional[IntradaySnapshot] = None,
-        recent_bars: Optional[List[MinuteBar]] = None,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
     ) -> bool:
         return False
 
@@ -74,15 +74,15 @@ class BuggyZeroDivScanner(IScannerComponent):
     def on_day_open(
         self,
         current_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         pass
 
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         # Unconditionally divides by open price without checking for 0.0
         pct = (bar.close - bar.open) / bar.open
         return [bar.symbol] if pct > 0.01 else None
@@ -90,8 +90,8 @@ class BuggyZeroDivScanner(IScannerComponent):
     def evaluate_candidate(
         self,
         cand: ConditionCandidate,
-        snapshot: Optional[IntradaySnapshot] = None,
-        recent_bars: Optional[List[MinuteBar]] = None,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
     ) -> bool:
         return False
 
@@ -103,7 +103,7 @@ class BuggyGhostBarEntry(IEntryComponent):
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -112,10 +112,10 @@ class BuggyGhostBarEntry(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         # Breaches Lookahead: Refuses to enter if in-flight candle dumps before close
         if bar is not None and bar.high >= 52000.0 and bar.close >= 50000.0:
             return EntrySignal(symbol, bar.dt, trigger_price=52000.0, collar_cap_price=52200.0)
@@ -129,7 +129,7 @@ class BuggyTickEntry(IEntryComponent):
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -138,10 +138,10 @@ class BuggyTickEntry(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         if bar is None:
             return None
         # 52,345 KRW is invalid on KRX (must be 100 KRW tick -> 52,300 or 52,400)
@@ -155,7 +155,7 @@ class BuggyMultiFireEntry(IEntryComponent):
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -164,10 +164,10 @@ class BuggyMultiFireEntry(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         if bar is None:
             return None
         return EntrySignal(symbol, bar.dt, trigger_price=52000.0, collar_cap_price=52200.0)
@@ -182,7 +182,7 @@ class BuggyRegressingSlExit(IExitComponent):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         pass
 
@@ -192,9 +192,9 @@ class BuggyRegressingSlExit(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         # Fatal flaw: sets SL relative to current lower close, allowing SL to drop!
         if bar is not None:
             position.stop_loss_price = bar.close * 0.98
@@ -213,7 +213,7 @@ class BuggyOptimisticAmbiguityExit(IExitComponent):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         if execution_mode is not None:
             self.execution_mode = execution_mode
@@ -225,9 +225,9 @@ class BuggyOptimisticAmbiguityExit(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         # Always evaluates TP first regardless of pessimism
         if bar is not None and bar.high >= position.take_profit_price:
             return ExitSignal(position.symbol, bar.dt, OrderType.LIMIT, position.take_profit_price, "TAKE_PROFIT")
@@ -245,7 +245,7 @@ class BuggyNoTimeoutExit(IExitComponent):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         pass
 
@@ -255,9 +255,9 @@ class BuggyNoTimeoutExit(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         # Completely omits timeout check, exposing positions to overnight risk
         return None
 

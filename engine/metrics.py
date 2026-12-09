@@ -25,8 +25,8 @@ class PerformanceSummary:
     max_drawdown_pct: float
     avg_trade_pnl: float
     avg_holding_minutes: float
-    exit_reasons: Dict[str, int] = field(default_factory=dict)
-    trades: List[TradeRecord] = field(default_factory=list)
+    exit_reasons: dict[str, int] = field(default_factory=dict)
+    trades: list[TradeRecord] = field(default_factory=list)
 
     def render_rich_table(self) -> Panel:
         table = Table(show_header=True, header_style="bold cyan", border_style="dim")
@@ -110,7 +110,7 @@ def render_dual_bounds_table(
 
 def render_exit_distribution_table(
     pess: PerformanceSummary,
-    opti: Optional[PerformanceSummary] = None,
+    opti: PerformanceSummary | None = None,
 ) -> Table:
     """Renders a breakdown table of exit reasons and their proportions."""
     table = Table(
@@ -142,7 +142,7 @@ def render_exit_distribution_table(
     return table
 
 
-def calculate_performance(trades: List[TradeRecord], initial_capital: float = 10_000_000.0) -> PerformanceSummary:
+def calculate_performance(trades: list[TradeRecord], initial_capital: float = 10_000_000.0) -> PerformanceSummary:
     if not trades:
         return PerformanceSummary(
             total_trades=0, winning_trades=0, losing_trades=0,
@@ -180,7 +180,7 @@ def calculate_performance(trades: List[TradeRecord], initial_capital: float = 10
     avg_pnl = total_net / len(trades)
     avg_hold = sum(t.holding_seconds for t in trades) / (len(trades) * 60.0)
 
-    exit_reasons: Dict[str, int] = {}
+    exit_reasons: dict[str, int] = {}
     for t in trades:
         exit_reasons[t.exit_reason] = exit_reasons.get(t.exit_reason, 0) + 1
 

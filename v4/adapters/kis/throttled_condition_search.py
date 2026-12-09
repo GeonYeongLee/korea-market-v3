@@ -8,7 +8,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
+from collections.abc import Callable
 
 from v4.interfaces import IConditionSearchPort
 from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar
@@ -73,15 +74,15 @@ class ThrottledConditionSearchAdapter(IConditionSearchPort):
         self,
         inner: IConditionSearchPort,
         min_turnover_fn: Callable[[str], float],
-        policy: Optional[TurnoverDeficitCooldownPolicy] = None,
+        policy: TurnoverDeficitCooldownPolicy | None = None,
     ) -> None:
         self._inner = inner
         self._min_turnover_fn = min_turnover_fn
         self.policy = policy or TurnoverDeficitCooldownPolicy()
-        self._cache_date: Optional[date] = None
-        self._latest_krx_turnover: Dict[str, float] = {}
-        self._snapshot_cache: Dict[str, _SnapshotCacheEntry] = {}
-        self._bars_cache: Dict[str, _BarsCacheEntry] = {}
+        self._cache_date: date | None = None
+        self._latest_krx_turnover: dict[str, float] = {}
+        self._snapshot_cache: dict[str, _SnapshotCacheEntry] = {}
+        self._bars_cache: dict[str, _BarsCacheEntry] = {}
         self.snapshot_cache_hits: int = 0
         self.bars_cache_hits: int = 0
 
@@ -113,7 +114,7 @@ class ThrottledConditionSearchAdapter(IConditionSearchPort):
             self.clear_cache()
             self._cache_date = d
 
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
         self._sync_date(as_of)
         candidates = await self._inner.poll_candidates(as_of, seq=seq)
         for cand in candidates:
@@ -121,7 +122,7 @@ class ThrottledConditionSearchAdapter(IConditionSearchPort):
                 self._latest_krx_turnover[cand.symbol] = float(cand.krx_cum_turnover)
         return candidates
 
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]:
+    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
         self._sync_date(as_of)
         eff_min_to = float(self._min_turnover_fn(symbol))
         entry = self._snapshot_cache.get(symbol)
@@ -152,7 +153,7 @@ class ThrottledConditionSearchAdapter(IConditionSearchPort):
 
     async def get_recent_minute_bars(
         self, symbol: str, as_of: datetime, limit: int = 30
-    ) -> List[MinuteBar]:
+    ) -> list[MinuteBar]:
         self._sync_date(as_of)
         curr_min = as_of.replace(second=0, microsecond=0)
         entry = self._bars_cache.get(symbol)

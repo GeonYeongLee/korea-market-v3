@@ -43,7 +43,7 @@ def _parse_hhmmss(hhmmss: str, base_dt: datetime) -> datetime:
 
 def parse_tick_records(
     tr_id: str, cnt: int, data_str: str, base_dt: datetime
-) -> List[TickEvent]:
+) -> list[TickEvent]:
     """Parses single or multi-record (`cnt > 1`) KIS WS tick payloads into `TickEvent`s."""
     fields = data_str.split("^")
     n_cnt = max(1, int(cnt))
@@ -53,7 +53,7 @@ def parse_tick_records(
     else:
         records = [fields]
 
-    events: List[TickEvent] = []
+    events: list[TickEvent] = []
     for rec in records:
         if len(rec) < 18:
             continue
@@ -113,9 +113,9 @@ def parse_tick_records(
 def parse_execution_notice(
     enc_flag: str,
     data_str: str,
-    aes_key: Optional[str],
-    aes_iv: Optional[str],
-) -> Optional[Dict[str, Any]]:
+    aes_key: str | None,
+    aes_iv: str | None,
+) -> dict[str, Any] | None:
     """Decrypts (if needed) and parses `H0STCNI0`/`H0STCNI9` execution notices."""
     payload = data_str
     if enc_flag == "1":
@@ -178,7 +178,7 @@ def build_ws_sub_payload(symbol: str, tr_id: str, tr_type: str, approval_key: st
     })
 
 
-def parse_ws_control_frame(raw: str) -> Dict[str, Any]:
+def parse_ws_control_frame(raw: str) -> dict[str, Any]:
     """Parses JSON control frame; flags `pingpong` or `auth_failed` and extracts AES key/IV."""
     try:
         data = json.loads(raw)

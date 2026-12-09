@@ -28,7 +28,7 @@ def safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
-def parse_optional_float(raw: Any) -> Optional[float]:
+def parse_optional_float(raw: Any) -> float | None:
     """Parses `raw` as float, returning `None` on None, empty string, or parse error."""
     if raw is None or str(raw).strip() == "":
         return None

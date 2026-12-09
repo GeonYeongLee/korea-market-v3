@@ -12,7 +12,8 @@ import os
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+from collections.abc import Iterable
 
 import numpy as np
 import pandas as pd
@@ -28,8 +29,8 @@ _MAX_PREV_DAY_GAP = 14
 
 
 def _read_regular_table(
-    packed_path: str, trade_date: date, req_cols: List[str]
-) -> Tuple[Optional[pa.Table], bool]:
+    packed_path: str, trade_date: date, req_cols: list[str]
+) -> tuple[pa.Table | None, bool]:
     """Reads `packed_path` projected to `req_cols` (+ optional turnover/is_premarket) clamped to `[09:00, 15:30]`."""
     if not os.path.isfile(packed_path):
         return None, False
@@ -56,7 +57,7 @@ def _read_regular_table(
     return (tbl if tbl.num_rows > 0 else None), has_to
 
 
-def extract_krx_regular_day_closes(packed_path: str, trade_date: date) -> Dict[str, float]:
+def extract_krx_regular_day_closes(packed_path: str, trade_date: date) -> dict[str, float]:
     """Extracts `{symbol: krx_regular_close}` at each symbol's final `<= 15:30` bar."""
     tbl, has_to = _read_regular_table(packed_path, trade_date, ["symbol", "timestamp", "close"])
     if tbl is None:
@@ -108,15 +109,15 @@ def extract_krx_regular_day_ohlc(packed_path: str, trade_date: date) -> pd.DataF
 def load_krx_regular_prev_closes(
     data_dir: str,
     target_dates: Iterable[date],
-    all_trading_dates: Optional[List[date]] = None,
+    all_trading_dates: list[date] | None = None,
     max_workers: int = 8,
-) -> Dict[str, Dict[str, float]]:
+) -> dict[str, dict[str, float]]:
     """Maps each `d` in `target_dates` to `{symbol: prior_day_krx_1530_close}` (strictly causal)."""
     all_dates = all_trading_dates if all_trading_dates is not None else list_trading_dates(data_dir)
     if not all_dates:
         return {}
-    day_pairs: List[Tuple[date, date]] = []
-    unique_prevs: Dict[date, str] = {}
+    day_pairs: list[tuple[date, date]] = []
+    unique_prevs: dict[date, str] = {}
     for d in sorted(set(target_dates)):
         idx = bisect_left(all_dates, d)
         if idx <= 0:
@@ -144,12 +145,12 @@ def load_krx_regular_prev_closes(
 
 
 def dedup_sorted_day_table(
-    table: pa.Table, dts: List[datetime], syms: List[str]
-) -> Tuple[pa.Table, bool]:
+    table: pa.Table, dts: list[datetime], syms: list[str]
+) -> tuple[pa.Table, bool]:
     """Drops duplicate `(minute, symbol)` rows keeping first (highest turnover KRX 15:30 auction)."""
     seen: set[str] = set()
-    cur_m: Optional[datetime] = None
-    keep_mask: Optional[List[bool]] = None
+    cur_m: datetime | None = None
+    keep_mask: list[bool] | None = None
     n = len(dts)
     for i in range(n):
         dt_r = dts[i]

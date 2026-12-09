@@ -158,7 +158,7 @@ async def run_ws_loop(feed: Any, websockets_mod: Any) -> None:
 
 async def run_pulse_and_watchdog_loop(feed: Any) -> None:
     """Emits minute-boundary/poll/housekeeping pulses, flushes quiet bars, and triggers 30s silence reconnect."""
-    last_min_key: Optional[datetime] = None
+    last_min_key: datetime | None = None
     last_poll_mono = 0.0
     last_housekeep_mono = 0.0
     while feed._running:

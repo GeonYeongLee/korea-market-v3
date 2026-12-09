@@ -38,9 +38,9 @@ class EntrySignal:
     collar_cap_price: float
     target_notional: float = 10_000_000.0
     reason: str = "MORNING_BREAKOUT"
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     order_type: OrderType = OrderType.LIMIT
-    exchange: Optional[str] = None
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
 
@@ -51,10 +51,10 @@ class ExitSignal:
     symbol: str
     dt: datetime
     order_type: OrderType = OrderType.MARKET
-    target_price: Optional[float] = None
+    target_price: float | None = None
     reason: str = "STOP_LOSS"
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    exchange: Optional[str] = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
 
@@ -73,11 +73,11 @@ class OrderRequest:
     side: OrderSide
     order_type: OrderType
     quantity: int
-    price: Optional[float] = None
+    price: float | None = None
     tag: str = ""
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
     client_order_id: str = ""
-    exchange: Optional[str] = None
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
@@ -96,7 +96,7 @@ class OrderEvent:
     status: OrderStatus
     filled_price: float = 0.0
     filled_quantity: int = 0
-    dt: Optional[datetime] = None
+    dt: datetime | None = None
     unfilled_quantity: int = 0
     cum_filled_quantity: int = 0
     requested_price: float = 0.0
@@ -104,7 +104,7 @@ class OrderEvent:
     commission: float = 0.0
     tax: float = 0.0
     net_pnl: float = 0.0
-    submitted_at: Optional[datetime] = None
+    submitted_at: datetime | None = None
     client_order_id: str = ""
     message: str = ""
     tag: str = ""
@@ -124,11 +124,11 @@ class Position:
     current_price: float = 0.0
     high_water_mark: float = 0.0
     low_water_mark: float = 0.0
-    entry_dt: Optional[datetime] = None
+    entry_dt: datetime | None = None
     phase: int = 1
     stop_loss_price: float = 0.0
     take_profit_price: float = 0.0
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
     venue: str = "KRX"
@@ -151,7 +151,7 @@ class AccountBalance:
     """Account cash & mark-to-market equity snapshot."""
     total_equity: float
     cash: float
-    positions: Dict[str, Position] = field(default_factory=dict)
+    positions: dict[str, Position] = field(default_factory=dict)
     initial_capital: float = 0.0
 
 

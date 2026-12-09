@@ -41,9 +41,9 @@ def build_v4_coordinator(
     data_dir: str,
     day_store: CurrentDayStore,
     market_data: BacktestMarketDataAdapter,
-    audit_sink: Optional[IAuditSink] = None,
-    shared_screener: Optional[BacktestScreenerAdapter] = None,
-) -> Tuple[PortfolioCoordinator, BacktestRealtimeFeed, IBrokerPort]:
+    audit_sink: IAuditSink | None = None,
+    shared_screener: BacktestScreenerAdapter | None = None,
+) -> tuple[PortfolioCoordinator, BacktestRealtimeFeed, IBrokerPort]:
     """Wires N >= 1 strategies onto a shared feed, broker, and `PortfolioCoordinator`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
@@ -71,7 +71,7 @@ def build_v4_coordinator(
         else None
     )
 
-    coord_ref: List[PortfolioCoordinator] = []
+    coord_ref: list[PortfolioCoordinator] = []
     feed = BacktestRealtimeFeed(
         data_dir=data_dir,
         start_date=getattr(args, "start", None),
@@ -111,9 +111,9 @@ async def run_v4_backtest_async(
     args: argparse.Namespace,
     execution_mode: ExecutionMode,
     data_dir: str,
-    day_store: Optional[CurrentDayStore] = None,
-    market_data: Optional[BacktestMarketDataAdapter] = None,
-    audit_sink: Optional[IAuditSink] = None,
+    day_store: CurrentDayStore | None = None,
+    market_data: BacktestMarketDataAdapter | None = None,
+    audit_sink: IAuditSink | None = None,
 ) -> PerformanceSummary:
     """Executes one deterministic async backtest pass."""
     capital = float(getattr(args, "capital", 10_000_000.0))
@@ -135,8 +135,8 @@ async def run_v4_dual_backtest_async(
     data_dir: str,
     day_store: CurrentDayStore,
     market_data: BacktestMarketDataAdapter,
-    pess_audit_sink: Optional[IAuditSink] = None,
-    opti_audit_sink: Optional[IAuditSink] = None,
+    pess_audit_sink: IAuditSink | None = None,
+    opti_audit_sink: IAuditSink | None = None,
 ) -> tuple[PerformanceSummary, PerformanceSummary]:
     """Executes 1-pass day-by-day dual-bounds backtest sharing each day's `DayBarIndex`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
@@ -174,16 +174,16 @@ def run_v4_backtest(
     args: argparse.Namespace,
     execution_mode: ExecutionMode,
     data_dir: str,
-    day_store: Optional[CurrentDayStore] = None,
-    market_data: Optional[BacktestMarketDataAdapter] = None,
-    audit_sink: Optional[IAuditSink] = None,
+    day_store: CurrentDayStore | None = None,
+    market_data: BacktestMarketDataAdapter | None = None,
+    audit_sink: IAuditSink | None = None,
 ) -> PerformanceSummary:
     return asyncio.run(
         run_v4_backtest_async(args, execution_mode=execution_mode, data_dir=data_dir, day_store=day_store, market_data=market_data, audit_sink=audit_sink)
     )
 
 
-def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None) -> None:
+def cmd_v4_backtest(args: argparse.Namespace, console: Console | None = None) -> None:
     """Runs unified v4 backtest (pessimistic | optimistic | dual) with Rich & CSV output."""
     out = console or Console()
     data_dir = resolve_data_dir(getattr(args, "data_dir", None))

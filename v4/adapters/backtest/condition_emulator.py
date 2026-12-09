@@ -22,14 +22,14 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
     def __init__(
         self,
-        market_data: Optional[IMarketDataPort] = None,
+        market_data: IMarketDataPort | None = None,
         execution_mode: ExecutionMode = "pessimistic",
-        min_gap_pct: Optional[float] = 0.000,
-        max_gap_pct: Optional[float] = 0.060,
-        max_mae_pct: Optional[float] = -0.012,
+        min_gap_pct: float | None = 0.000,
+        max_gap_pct: float | None = 0.060,
+        max_mae_pct: float | None = -0.012,
         min_surge_pct: float = 0.035,
-        data_dir: Optional[str] = None,
-        day_store: Optional[CurrentDayStore] = None,
+        data_dir: str | None = None,
+        day_store: CurrentDayStore | None = None,
         optimistic_prior_mae: bool = True,
     ) -> None:
         self.market_data = market_data
@@ -43,9 +43,9 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         self.optimistic_prior_mae = optimistic_prior_mae
 
         self._state = CausalDayState()
-        self._meta_date: Optional[date] = None
-        self._prev_closes: Dict[str, float] = {}
-        self._nxt_flags: Dict[str, Optional[bool]] = {}
+        self._meta_date: date | None = None
+        self._prev_closes: dict[str, float] = {}
+        self._nxt_flags: dict[str, bool | None] = {}
 
     def set_execution_mode(self, mode: ExecutionMode) -> None:
         self.execution_mode = mode
@@ -53,15 +53,15 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
     def set_day_metadata(
         self,
         trade_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        nxt_flags: Optional[Dict[str, Optional[bool]]] = None,
+        prev_closes: dict[str, float] | None = None,
+        nxt_flags: dict[str, bool | None] | None = None,
     ) -> None:
         """Directly registers per-day prev_close & NXT eligibility metadata (useful in tests)."""
         self._meta_date = trade_date
         self._prev_closes = dict(prev_closes) if prev_closes else {}
         self._nxt_flags = dict(nxt_flags) if nxt_flags else {}
 
-    async def prepare_day(self, trade_date: date, day_idx: Optional[DayBarIndex] = None) -> None:
+    async def prepare_day(self, trade_date: date, day_idx: DayBarIndex | None = None) -> None:
         """Initializes day index and loads causal prev_close / NXT metadata."""
         if self._state.current_date != trade_date or (day_idx is not None and self._state.day_idx is not day_idx):
             self._state.reset(trade_date, day_idx)
@@ -100,7 +100,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         if st.day_idx is not None and (st.current_min is None or target_min > st.current_min):
             st.advance_minute(st.day_idx, target_min)
 
-    def _bar_surged(self, bar: Optional[MinuteBar], min_time: Optional[time] = None) -> bool:
+    def _bar_surged(self, bar: MinuteBar | None, min_time: time | None = None) -> bool:
         if bar is None or bar.open <= 0.0 or bar.volume <= 0:
             return False
         if min_time is not None and bar.time < min_time:
@@ -110,7 +110,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
     def _build_candidate(
         self, sym: str, m_dt: datetime, as_of: datetime, seq: str,
         day_open: float, prev_close: float, krx_day_low: float, prior_low: float,
-        curr_bar: Optional[MinuteBar], curr_ok: bool, prev_ok: bool,
+        curr_bar: MinuteBar | None, curr_ok: bool, prev_ok: bool,
     ) -> ConditionCandidate:
         st = self._state
         cur_p = curr_bar.close if curr_bar is not None else st.latest_reg_price.get(sym, day_open)
@@ -130,7 +130,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
             is_nxt_eligible=self._nxt_flags.get(sym), seq=seq, as_of=as_of, chgrate=chgrate,
         )
 
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
         await self._sync_causal_to(as_of)
         st = self._state
         m_dt = as_of.replace(second=0, microsecond=0)
@@ -143,7 +143,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         if not cand_syms:
             return []
 
-        out: List[ConditionCandidate] = []
+        out: list[ConditionCandidate] = []
         for sym in cand_syms:
             day_open = st.day_open.get(sym, 0.0)
             if day_open <= 0.0:
@@ -183,7 +183,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         out.sort(key=lambda c: (-c.krx_cum_turnover, c.symbol))
         return out
 
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]:
+    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
         await self._sync_causal_to(as_of)
         st = self._state
         cum_to = st.cum_turnover.get(symbol, 0.0)
@@ -213,7 +213,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
     async def get_recent_minute_bars(
         self, symbol: str, as_of: datetime, limit: int = 30
-    ) -> List[MinuteBar]:
+    ) -> list[MinuteBar]:
         await self._sync_causal_to(as_of)
         if limit <= 0:
             return []

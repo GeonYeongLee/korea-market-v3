@@ -15,9 +15,9 @@ if TYPE_CHECKING:
 
 
 def update_forming_bar(
-    forming_bars: Dict[str, MinuteBar],
+    forming_bars: dict[str, MinuteBar],
     tick: TickEvent,
-    mid_promoted: Optional[Set[str]] = None,
+    mid_promoted: set[str] | None = None,
 ) -> MinuteBar:
     """Maintains an intra-minute forming bar from live TickEvent updates."""
     sym = tick.symbol
@@ -53,7 +53,7 @@ def update_forming_bar(
     return prev
 
 
-def _merge_seeded_bar(existing: Optional[MinuteBar], seeded: MinuteBar) -> MinuteBar:
+def _merge_seeded_bar(existing: MinuteBar | None, seeded: MinuteBar) -> MinuteBar:
     """Merges a REST/candidate seeded bar with an existing same-minute live forming bar."""
     if existing is None or existing.dt < seeded.dt:
         return seeded
@@ -78,8 +78,8 @@ def _seed_forming_or_mid_promoted(
     symbol: str,
     eval_min: datetime,
     cand: ConditionCandidate,
-    snapshot: Optional[IntradaySnapshot],
-    recent_bars: Optional[List[MinuteBar]],
+    snapshot: IntradaySnapshot | None,
+    recent_bars: list[MinuteBar] | None,
 ) -> None:
     """Seeds forming bar from current-minute REST bar or flags mid-minute promotion."""
     snap_px = snapshot.current_price if snapshot else 0.0

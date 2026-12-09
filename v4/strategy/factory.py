@@ -35,7 +35,7 @@ def build_all_weather_strategy(
     args: argparse.Namespace,
     execution_mode: ExecutionMode = "pessimistic",
     *,
-    hard_timeout_override: Optional[time] = None,
+    hard_timeout_override: time | None = None,
 ) -> CompositeStrategyV4:
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
     dynamic = bool(getattr(args, "dynamic", True))
@@ -53,7 +53,7 @@ def build_all_weather_strategy(
         optimistic_prior_mae=not strict_parity,
     )
     entry = AllWeatherEntryV4(use_dynamic_breakout=dynamic, shift_to_market_open=not strict_parity)
-    exit_kwargs: Dict[str, Any] = {
+    exit_kwargs: dict[str, Any] = {
         "execution_mode": execution_mode,
         "use_dynamic_targets": dynamic,
         "enable_bar0_bar_sl": not strict_parity,
@@ -106,7 +106,7 @@ def build_anchor_overnight_strategy(
     )
 
 
-def build_v4_strategies(args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic") -> List[CompositeStrategyV4]:
+def build_v4_strategies(args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic") -> list[CompositeStrategyV4]:
     """Assembles one or more `CompositeStrategyV4` instances (`all_weather`, `anchor_overnight`, `combined`)."""
     profile = resolve_strategy_name(args)
     if profile == "all_weather":

@@ -46,7 +46,7 @@ class BacktestBrokerAdapter(IBrokerPort):
         slippage_rate: float = 0.00035,
         auction_slippage_rate: float = 0.0,
         execution_mode: ExecutionMode = "pessimistic",
-        market_rules: Optional[IMarketRules] = None,
+        market_rules: IMarketRules | None = None,
     ) -> None:
         self.initial_capital = float(initial_capital)
         self.cash = float(initial_capital)
@@ -59,24 +59,24 @@ class BacktestBrokerAdapter(IBrokerPort):
             commission_rate=self.commission_rate, tax_rate=self.tax_rate
         )
 
-        self.positions: Dict[str, Position] = {}
-        self.pending_orders: Dict[str, OrderEvent] = {}
-        self._pending_reqs: Dict[str, Tuple[OrderRequest, float]] = {}
+        self.positions: dict[str, Position] = {}
+        self.pending_orders: dict[str, OrderEvent] = {}
+        self._pending_reqs: dict[str, tuple[OrderRequest, float]] = {}
         self._reserved_cash: float = 0.0
-        self.latest_prices: Dict[str, float] = {}
-        self.current_dt: Optional[datetime] = None
-        self.completed_trades: List[TradeRecord] = []
+        self.latest_prices: dict[str, float] = {}
+        self.current_dt: datetime | None = None
+        self.completed_trades: list[TradeRecord] = []
         self._trade_id_counter: int = 1
         self._order_seq: int = 1
-        self._callbacks: List[ExecutionCallback] = []
+        self._callbacks: list[ExecutionCallback] = []
 
     def on_execution_event(self, cb: ExecutionCallback) -> None: self._callbacks.append(cb)
     def set_execution_mode(self, mode: ExecutionMode) -> None: self.execution_mode = mode
-    def get_positions(self) -> Dict[str, Position]: return dict(self.positions)
-    def get_position(self, symbol: str) -> Optional[Position]: return self.positions.get(symbol)
-    def get_pending_orders(self) -> List[OrderEvent]: return list(self.pending_orders.values())
-    def get_completed_trades(self) -> List[TradeRecord]: return list(self.completed_trades)
-    async def sync_open_orders(self) -> List[OrderEvent]: return []
+    def get_positions(self) -> dict[str, Position]: return dict(self.positions)
+    def get_position(self, symbol: str) -> Position | None: return self.positions.get(symbol)
+    def get_pending_orders(self) -> list[OrderEvent]: return list(self.pending_orders.values())
+    def get_completed_trades(self) -> list[TradeRecord]: return list(self.completed_trades)
+    async def sync_open_orders(self) -> list[OrderEvent]: return []
 
     def get_balance(self) -> AccountBalance:
         equity = self.cash + sum(p.current_price * p.quantity * p.contract_multiplier for p in self.positions.values())
@@ -254,7 +254,7 @@ class BacktestBrokerAdapter(IBrokerPort):
         ))
         return True
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
         ids = [oid for oid, ev in self.pending_orders.items() if symbol is None or ev.symbol == symbol]
         for oid in ids:
             await self.cancel_order(oid, symbol or "")

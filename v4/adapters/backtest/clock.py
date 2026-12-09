@@ -13,7 +13,7 @@ from v4.interfaces import IClock
 class BacktestClock(IClock):
     """Virtual simulation clock advanced deterministically by `BacktestRealtimeFeed`."""
 
-    def __init__(self, initial_dt: Optional[datetime] = None) -> None:
+    def __init__(self, initial_dt: datetime | None = None) -> None:
         self._now: datetime = initial_dt or datetime(2026, 1, 2, 9, 0, 0)
 
     def now(self) -> datetime:

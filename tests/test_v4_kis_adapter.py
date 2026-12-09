@@ -16,7 +16,8 @@ import json
 import logging
 from datetime import date, datetime, time
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, List
+from typing import Any, List
+from collections.abc import AsyncIterator
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -143,10 +144,10 @@ def test_ws_loop_recovers_from_auth_failed_and_reconnects() -> None:
     seen_subs, sleeps, states = [], [], []
 
     class _FakeWS:
-        def __init__(self, frames: List[str], stop_after: bool = False) -> None:
+        def __init__(self, frames: list[str], stop_after: bool = False) -> None:
             self._frames, self._stop_after, self.closed = frames, stop_after, False
 
-        async def __aenter__(self) -> "_FakeWS": return self
+        async def __aenter__(self) -> _FakeWS: return self
         async def __aexit__(self, *args: Any) -> None: return None
         async def send(self, msg: str) -> None: return None
         async def close(self) -> None: self.closed = True
@@ -244,7 +245,7 @@ def test_venue_condition_search_un_j_isolation_and_no_double_fallback(caplog) ->
     # Real KISRestClient bound method receives allow_fallback=False:
     # NXT symbol queries ["UN", "J"] (2 calls, never 4); non-NXT symbol queries ["J", "UN"] (2 calls, never 4).
     real_client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0))
-    seen_divs: List[str] = []
+    seen_divs: list[str] = []
 
     def _fake_send(method, url, headers=None, params=None, json=None, timeout=10):
         seen_divs.append(params["FID_COND_MRKT_DIV_CODE"])
@@ -265,7 +266,7 @@ def test_condition_search_premarket_only_un_falls_back_to_j() -> None:
     venue = KisVenueResolver({"005930"})
     client = MagicMock()
     client.cfg = Settings(env="real")
-    seen_divs: List[str] = []
+    seen_divs: list[str] = []
 
     def _bars_side_effect(sym: str, to_hour: str, m_div: str) -> list:
         seen_divs.append(m_div)

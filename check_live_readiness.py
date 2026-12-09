@@ -75,9 +75,9 @@ def mask_string(val: str, show_prefix: int = 4, show_suffix: int = 2) -> str:
     return f"{val[:show_prefix]}{'*' * (len(val) - show_prefix - show_suffix)}{val[-show_suffix:]}"
 
 
-def test_auth(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
+def test_auth(cfg: Settings) -> tuple[bool, dict[str, Any]]:
     """Test 1 & 2: OAuth 2.0 Access Token & WebSocket Approval Key."""
-    result: Dict[str, Any] = {}
+    result: dict[str, Any] = {}
     success = True
     mgr = TokenManager(cfg)
 
@@ -114,7 +114,7 @@ def test_auth(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
     return success, result
 
 
-def test_balance(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
+def test_balance(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
     """Test 3: Account Balance & Stock Holdings."""
     t0 = time.time()
     try:
@@ -143,9 +143,9 @@ def test_balance(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
         return False, {"status": "FAIL", "error": str(e)}
 
 
-def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
+def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
     """Test 4, 5, 6: Current Price (J/UN), Volume Rank, Daily Bars, Minute Bars, and HTS Search (seq 0/1)."""
-    results: Dict[str, Any] = {}
+    results: dict[str, Any] = {}
     all_ok = True
 
     # 4. Current Price (005930 Samsung Electronics: J & UN)
@@ -257,7 +257,7 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
     return all_ok, results
 
 
-def test_order_inquiry(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
+def test_order_inquiry(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
     """Safe read-only Order Execution/Cancellation Inquiry."""
     t0 = time.time()
     try:
@@ -273,7 +273,7 @@ def test_order_inquiry(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
         return False, {"status": "FAIL", "error": str(e)}
 
 
-def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
+def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, dict[str, Any]]:
     """Verifies v4.adapters.kis imports, NXT metadata, and H0UNCNT0/H0STCNT0 WS routing."""
     try:
         from core.krx_symbols import load_nxt_symbol_set
@@ -307,7 +307,7 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
         return False, {"status": "FAIL", "error": str(exc)}
 
 
-async def test_websocket_handshake(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
+async def test_websocket_handshake(cfg: Settings) -> tuple[bool, dict[str, Any]]:
     """Test 7: WebSocket Handshake & Connectivity via v4 KisRealtimeFeed."""
     import asyncio
     from v4.adapters.kis.feed import KisRealtimeFeed
@@ -351,7 +351,7 @@ async def test_websocket_handshake(cfg: Settings) -> tuple[bool, Dict[str, Any]]
         return False, {"status": "FAIL", "error": str(e), "url": cfg.endpoints.ws_url}
 
 
-def run_preflight_checks(env_override: Optional[str] = None, skip_ws: bool = False) -> bool:
+def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False) -> bool:
     """Executes the full diagnostic suite and returns True if all pass."""
     target_env = env_override or settings.env
     cfg = settings.switch_env(target_env)
@@ -384,7 +384,7 @@ def run_preflight_checks(env_override: Optional[str] = None, skip_ws: bool = Fal
     console.print(t_env)
     console.print()
 
-    checklist: List[tuple[str, str, str]] = []
+    checklist: list[tuple[str, str, str]] = []
 
     # 2. Authentication Check
     console.print("[bold yellow]2. 인증 토큰 검증 중 (OAuth 2.0 & WebSocket Approval)...[/bold yellow]")

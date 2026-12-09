@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Callable, List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional
+from collections.abc import Callable
 
 from rich.table import Table
 from rich.panel import Panel
@@ -29,7 +30,7 @@ class AuditReport:
     scanner_name: str
     entry_name: str
     exit_name: str
-    results: List[ContractCheckResult] = field(default_factory=list)
+    results: list[ContractCheckResult] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -71,7 +72,7 @@ class UniversalStrategyAuditor:
         self.entry_verifier = EntryContractVerifier()
         self.exit_verifier = ExitContractVerifier()
 
-    def _audit_orchestration_lifecycle(self, strategy: CompositeStrategyV4) -> List[ContractCheckResult]:
+    def _audit_orchestration_lifecycle(self, strategy: CompositeStrategyV4) -> list[ContractCheckResult]:
         """
         Validates CompositeStrategyV4 execution orchestration:
           - Daily position slot locking
@@ -79,7 +80,7 @@ class UniversalStrategyAuditor:
           - Reference bar data preservation into position metadata
           - Liquidation dispatch on exit policy signal
         """
-        results: List[ContractCheckResult] = []
+        results: list[ContractCheckResult] = []
 
         # 1. Slot Locking & Daily Count Limit
         ctx = _AuditContext(initial_capital=10_000_000.0)

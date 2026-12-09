@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
+from collections.abc import Callable
 
 from v4.forming_bar import _seed_forming_or_mid_promoted, update_forming_bar
 from v4.interfaces import IAuditSink, IConditionSearchPort, IRealtimeFeedPort
@@ -24,10 +25,10 @@ __all__ = ["process_condition_candidates", "resolve_is_nxt", "run_screener_windo
 
 def resolve_is_nxt(
     symbol: str,
-    cand: Optional[ConditionCandidate],
-    snapshot: Optional[IntradaySnapshot],
-    features: Dict[str, SymbolFeatures],
-) -> Optional[bool]:
+    cand: ConditionCandidate | None,
+    snapshot: IntradaySnapshot | None,
+    features: dict[str, SymbolFeatures],
+) -> bool | None:
     """Resolves NXT eligibility before WS subscription without blind H0UNCNT0 routing."""
     if cand is not None and cand.is_nxt_eligible is not None:
         return cand.is_nxt_eligible
@@ -40,10 +41,10 @@ def resolve_is_nxt(
 
 
 def _emit_gate(
-    audit_sink: Optional[IAuditSink], as_of: datetime, symbol: str, *,
+    audit_sink: IAuditSink | None, as_of: datetime, symbol: str, *,
     seq: str, passed: bool, reason: str, day_open: float, krx_day_low: float,
-    cum_turnover: float, eff_min_to: float, is_nxt: Optional[bool],
-    strategy: Optional[CompositeStrategyV4] = None,
+    cum_turnover: float, eff_min_to: float, is_nxt: bool | None,
+    strategy: CompositeStrategyV4 | None = None,
 ) -> None:
     if audit_sink is None:
         return
@@ -73,7 +74,7 @@ def _emit_gate(
 
 def _is_poll_aborted(
     strategy: CompositeStrategyV4,
-    should_abort: Optional[Callable[[], bool]],
+    should_abort: Callable[[], bool] | None,
 ) -> bool:
     return strategy.is_daily_trading_completed or bool(should_abort is not None and should_abort())
 
@@ -94,12 +95,12 @@ async def process_condition_candidates(
     strategy: CompositeStrategyV4,
     condition_search: IConditionSearchPort,
     feed: IRealtimeFeedPort,
-    features: Dict[str, SymbolFeatures],
-    prev_closes: Dict[str, float],
+    features: dict[str, SymbolFeatures],
+    prev_closes: dict[str, float],
     as_of: datetime,
     seq: str,
-    audit_sink: Optional[IAuditSink] = None,
-    should_abort: Optional[Callable[[], bool]] = None,
+    audit_sink: IAuditSink | None = None,
+    should_abort: Callable[[], bool] | None = None,
 ) -> None:
     """
     Polls HTS condition search (`HHKST03900400`) and enforces:
@@ -139,8 +140,8 @@ async def process_condition_candidates(
         fast_pass = (cand.curr_bar_surge_ok is True)
         eff_min_to = strategy.scanner.effective_min_turnover(sym)
 
-        snapshot: Optional[IntradaySnapshot] = None
-        recent_bars: Optional[List[MinuteBar]] = None
+        snapshot: IntradaySnapshot | None = None
+        recent_bars: list[MinuteBar] | None = None
 
         need_snapshot = (
             cand.day_open <= 0.0

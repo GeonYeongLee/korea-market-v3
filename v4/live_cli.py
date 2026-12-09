@@ -64,7 +64,7 @@ async def _wait_until_preopen(
 
 
 def _resolve_wake_target_time(
-    strategies: List[CompositeStrategyV4],
+    strategies: list[CompositeStrategyV4],
     broker: KisLiveBrokerAdapter,
     session: SessionSchedule,
     market_data: KisMarketDataAdapter,
@@ -86,7 +86,7 @@ def _resolve_wake_target_time(
 
 async def run_v4_live_async(
     args: argparse.Namespace,
-    console: Optional[Console] = None,
+    console: Console | None = None,
 ) -> None:
     """Initializes KIS v4 REAL adapters, reconciles overnight ledger, and runs strategy loop."""
     out = console or Console()
@@ -199,7 +199,7 @@ async def run_v4_live_async(
 
 def cmd_v4_live(
     args: argparse.Namespace,
-    console: Optional[Console] = None,
+    console: Console | None = None,
 ) -> None:
     """Entrypoint for `python main.py live --yes` (REAL-only)."""
     out = console or Console()

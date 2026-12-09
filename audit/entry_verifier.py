@@ -259,7 +259,7 @@ class EntryContractVerifier:
             message="Strict single-fire per symbol enforced; duplicate entries blocked and reset cleanly next day.",
         )
 
-    def run_all_checks(self, entry: IEntryComponent) -> List[ContractCheckResult]:
+    def run_all_checks(self, entry: IEntryComponent) -> list[ContractCheckResult]:
         """Runs all 4 entry contract checks."""
         return [
             self.verify_ghost_bar_lookahead_zero(entry),

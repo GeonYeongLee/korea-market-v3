@@ -50,10 +50,10 @@ class DynamicFeatureProvider:
         self.default_atr20_pct = default_atr20_pct
         self.default_adto20 = default_adto20
 
-        self._stock_features_by_date: Dict[str, Dict[str, SymbolDynamicFeatures]] = {}
+        self._stock_features_by_date: dict[str, dict[str, SymbolDynamicFeatures]] = {}
         self._sorted_stock_dates: list[str] = []
-        self._latest_settled_stock_date: Optional[str] = None
-        self._latest_settled_features: Dict[str, SymbolDynamicFeatures] = {}
+        self._latest_settled_stock_date: str | None = None
+        self._latest_settled_features: dict[str, SymbolDynamicFeatures] = {}
         self._is_loaded: bool = False
         self._loaded_live_only: bool = False
 
@@ -143,7 +143,7 @@ class DynamicFeatureProvider:
                 syms = sub["symbol"].values
                 atrs = sub["prior_atr20_pct"].values
                 adtos = sub["prior_adto20"].values
-                day_dict: Dict[str, SymbolDynamicFeatures] = {}
+                day_dict: dict[str, SymbolDynamicFeatures] = {}
                 for s, a, ad in zip(syms, atrs, adtos):
                     if np.isfinite(a) and a > 0.0 and np.isfinite(ad) and ad > 0.0:
                         day_dict[s] = SymbolDynamicFeatures(prior_atr20_pct=float(a), prior_adto20=float(ad))
@@ -209,7 +209,7 @@ class DynamicFeatureProvider:
 
         return SymbolDynamicFeatures(prior_atr20_pct=self.default_atr20_pct, prior_adto20=self.default_adto20)
 
-    def get_day_stock_features(self, current_date: date | str) -> Dict[str, SymbolDynamicFeatures]:
+    def get_day_stock_features(self, current_date: date | str) -> dict[str, SymbolDynamicFeatures]:
         """Returns full dictionary of symbol dynamic features for current_date with Point-in-Time support."""
         if not self._is_loaded:
             self.load()

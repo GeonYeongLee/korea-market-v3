@@ -18,7 +18,7 @@ class IScreenerPort(ABC):
     @abstractmethod
     async def scan_universe(
         self, as_of: datetime, max_candidates: int = 30
-    ) -> List[ScreenerCandidate]:
+    ) -> list[ScreenerCandidate]:
         """Returns causal point-in-time candidates strictly using data < `as_of`."""
 
 
@@ -26,11 +26,11 @@ class IPositionStore(ABC):
     """Durable overnight position ownership store surviving restarts across days."""
 
     @abstractmethod
-    def load(self) -> Dict[str, Position]:
+    def load(self) -> dict[str, Position]:
         """Loads persisted positions keyed by `strategy_id:symbol` (or symbol)."""
 
     @abstractmethod
-    def save(self, positions: Dict[str, Position]) -> None:
+    def save(self, positions: dict[str, Position]) -> None:
         """Atomically persists full position ledger to durable storage."""
 
     @abstractmethod
@@ -43,6 +43,6 @@ class IPositionStore(ABC):
 
     @abstractmethod
     def reconcile_with_broker_positions(
-        self, broker_positions: Dict[str, Position]
-    ) -> Dict[str, Position]:
+        self, broker_positions: dict[str, Position]
+    ) -> dict[str, Position]:
         """Reconciles authoritative broker holdings with persisted strategy metadata & entry_dt."""

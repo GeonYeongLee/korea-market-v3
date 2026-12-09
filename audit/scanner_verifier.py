@@ -214,7 +214,7 @@ class ScannerContractVerifier:
         d = date(2024, 10, 21)
         scanner.on_day_open(d)
 
-        extreme_cases: List[Tuple[str, MinuteBar]] = [
+        extreme_cases: list[tuple[str, MinuteBar]] = [
             (
                 "Zero Open & Close (Division by Zero check)",
                 MinuteBar("EXTR_0", datetime(2024, 10, 21, 9, 1), 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0),
@@ -253,7 +253,7 @@ class ScannerContractVerifier:
             message="Scanner safely handles division-by-zero, zero volume, negative and extreme numerical anomalies.",
         )
 
-    def run_all_checks(self, scanner: IScannerComponent) -> List[ContractCheckResult]:
+    def run_all_checks(self, scanner: IScannerComponent) -> list[ContractCheckResult]:
         """Runs all 4 scanner contract checks."""
         return [
             self.verify_lookahead_zero(scanner),

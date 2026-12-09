@@ -21,9 +21,9 @@ class AsyncJsonLinesWriter:
     """Non-blocking background JSON Lines file writer."""
 
     def __init__(self, max_queue_size: int = 100_000):
-        self._queue: queue.Queue[Optional[Tuple[Path, Dict[str, Any]]]] = queue.Queue(maxsize=max_queue_size)
+        self._queue: queue.Queue[tuple[Path, dict[str, Any]] | None] = queue.Queue(maxsize=max_queue_size)
         self._stop_event = threading.Event()
-        self._worker_thread: Optional[threading.Thread] = None
+        self._worker_thread: threading.Thread | None = None
         self._start_worker()
         atexit.register(self.close)
 
@@ -36,7 +36,7 @@ class AsyncJsonLinesWriter:
             )
             self._worker_thread.start()
 
-    def write(self, file_path: Path, record: Dict[str, Any]) -> None:
+    def write(self, file_path: Path, record: dict[str, Any]) -> None:
         """Pushes a record to the async queue with near-zero latency (~1 microsecond)."""
         import os
         if self._stop_event.is_set() or os.environ.get("PYTEST_CURRENT_TEST"):
@@ -66,7 +66,7 @@ class AsyncJsonLinesWriter:
             self._queue.task_done()
 
     @staticmethod
-    def _direct_write(file_path: Path, record: Dict[str, Any]) -> None:
+    def _direct_write(file_path: Path, record: dict[str, Any]) -> None:
         try:
             file_path.parent.mkdir(parents=True, exist_ok=True)
             with open(file_path, "a", encoding="utf-8") as f:
@@ -125,7 +125,7 @@ def _compact_value(value: Any) -> Any:
     is compacted recursively; list elements are never dropped.
     """
     if isinstance(value, dict):
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         for k, v in value.items():
             cv = _compact_value(v)
             if cv is None or cv == "" or cv == {} or cv == []:
@@ -151,11 +151,11 @@ _SENSITIVE_KEYS = {
 }
 
 
-def mask_sensitive_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def mask_sensitive_dict(data: dict[str, Any] | None) -> dict[str, Any]:
     """Masks secret keys in API parameters and request bodies."""
     if not data:
         return {}
-    sanitized: Dict[str, Any] = {}
+    sanitized: dict[str, Any] = {}
     for k, v in data.items():
         if str(k).lower() in _SENSITIVE_KEYS:
             if isinstance(v, str) and len(v) > 6:
@@ -176,7 +176,7 @@ def shorten_endpoint(endpoint: str) -> str:
     return endpoint
 
 
-def compact_params(params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def compact_params(params: dict[str, Any] | None) -> dict[str, Any]:
     """Masked params minus empty values and the constant ``user_id``."""
     return {
         k: v for k, v in mask_sensitive_dict(params or {}).items()

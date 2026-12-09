@@ -24,11 +24,11 @@ logger = logging.getLogger("korea_market.v4.adapters.backtest.parquet_loader")
 
 
 def _resolve_session_bounds(
-    times: List[time], raw_pms: Optional[List[Optional[bool]]]
-) -> Tuple[time, time]:
+    times: list[time], raw_pms: list[bool | None] | None
+) -> tuple[time, time]:
     """Determines `(market_open_time, market_close_time)` from regular-session timestamps."""
-    min_reg: Optional[time] = None
-    max_reg: Optional[time] = None
+    min_reg: time | None = None
+    max_reg: time | None = None
     t_0900, t_1400, t_1530 = time(9, 0), time(14, 0), time(15, 30)
     n = len(times)
     for i in range(n):
@@ -56,20 +56,20 @@ class DayBarIndex:
     trade_date: date
     market_open_time: time = time(9, 0)
     market_close_time: time = time(15, 30)
-    sorted_minutes: List[datetime] = field(default_factory=list)
-    minute_slices: Dict[datetime, Tuple[int, int]] = field(default_factory=dict)
-    syms: List[str] = field(default_factory=list)
-    dts: List[datetime] = field(default_factory=list)
-    opens: List[float] = field(default_factory=list)
-    highs: List[float] = field(default_factory=list)
-    lows: List[float] = field(default_factory=list)
-    closes: List[float] = field(default_factory=list)
-    vols: List[int] = field(default_factory=list)
-    tos: List[float] = field(default_factory=list)
-    vwaps: List[float] = field(default_factory=list)
-    cum_tos: List[float] = field(default_factory=list)
-    is_pms: List[bool] = field(default_factory=list)
-    _bar_cache: Dict[int, MinuteBar] = field(default_factory=dict, repr=False)
+    sorted_minutes: list[datetime] = field(default_factory=list)
+    minute_slices: dict[datetime, tuple[int, int]] = field(default_factory=dict)
+    syms: list[str] = field(default_factory=list)
+    dts: list[datetime] = field(default_factory=list)
+    opens: list[float] = field(default_factory=list)
+    highs: list[float] = field(default_factory=list)
+    lows: list[float] = field(default_factory=list)
+    closes: list[float] = field(default_factory=list)
+    vols: list[int] = field(default_factory=list)
+    tos: list[float] = field(default_factory=list)
+    vwaps: list[float] = field(default_factory=list)
+    cum_tos: list[float] = field(default_factory=list)
+    is_pms: list[bool] = field(default_factory=list)
+    _bar_cache: dict[int, MinuteBar] = field(default_factory=dict, repr=False)
 
     def bar(self, idx: int) -> MinuteBar:
         """Lazily builds and caches a `MinuteBar` for sorted row index `idx`."""
@@ -83,19 +83,19 @@ class DayBarIndex:
             self._bar_cache[idx] = b
         return b
 
-    def get_minute_range(self, m_dt: datetime) -> Tuple[int, int]:
+    def get_minute_range(self, m_dt: datetime) -> tuple[int, int]:
         """O(1) slice range `(start, end)` in sorted column arrays for minute `m_dt`."""
         return self.minute_slices.get(m_dt, (0, 0))
 
 
-def _col_floats(table: pa.Table, col: str, avail: Set[str], n: int) -> List[float]:
+def _col_floats(table: pa.Table, col: str, avail: set[str], n: int) -> list[float]:
     if col not in avail:
         return [0.0] * n
     arr = table[col].combine_chunks().to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
     return np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0).tolist()
 
 
-def _extract_minute_dts(ts_col: pa.ChunkedArray) -> Tuple[List[datetime], List[time]]:
+def _extract_minute_dts(ts_col: pa.ChunkedArray) -> tuple[list[datetime], list[time]]:
     """Extracts interned minute-floored `datetime` and `time` lists via PyArrow."""
     floored = pc.floor_temporal(ts_col, unit="minute").combine_chunks()
     uniq_pa = pc.unique(floored)
@@ -121,8 +121,8 @@ def _has_parquet_magic(path: str) -> bool:
 
 
 def _query_dataset(
-    files: List[str], trade_date: date, columns: List[str], symbols: Optional[Set[str]]
-) -> Optional[pa.Table]:
+    files: list[str], trade_date: date, columns: list[str], symbols: set[str] | None
+) -> pa.Table | None:
     ds_obj = ds.dataset(files, format="parquet")
     avail = [c for c in columns if c in ds_obj.schema.names]
     if "timestamp" not in avail or "symbol" not in avail:
@@ -155,10 +155,10 @@ def _sort_day_table(table: pa.Table) -> pa.Table:
 def _read_day_table(
     day_dir: str,
     trade_date: date,
-    columns: List[str],
-    symbols: Optional[Set[str]] = None,
+    columns: list[str],
+    symbols: set[str] | None = None,
     use_packed: bool = True,
-) -> Optional[pa.Table]:
+) -> pa.Table | None:
     if use_packed:
         packed_path = packed_day_path(os.path.dirname(os.path.normpath(day_dir)), trade_date)
         if os.path.isfile(packed_path):
@@ -194,7 +194,7 @@ def _read_day_table(
             return pa.concat_tables(tables, promote_options="permissive") if tables else None
 
 
-def detect_session_times(day_dir: str, trade_date: date) -> Tuple[time, time]:
+def detect_session_times(day_dir: str, trade_date: date) -> tuple[time, time]:
     """Detects `(market_open_time, market_close_time)` from day parquet files."""
     table = _read_day_table(day_dir, trade_date, ["symbol", "timestamp", "is_premarket"])
     if table is None or table.num_rows == 0:
@@ -207,7 +207,7 @@ def detect_session_times(day_dir: str, trade_date: date) -> Tuple[time, time]:
 def load_day_bar_index(
     day_dir: str,
     trade_date: date,
-    symbols: Optional[Set[str]] = None,
+    symbols: set[str] | None = None,
 ) -> DayBarIndex:
     """Loads, sorts, accumulates `cum_turnover`, and indexes a single trading day."""
     req_cols = ["symbol", "timestamp", "open", "high", "low", "close", "volume", "turnover", "vwap", "is_premarket"]
@@ -235,11 +235,11 @@ def load_day_bar_index(
     vols = (np.nan_to_num(table["volume"].combine_chunks().to_numpy(zero_copy_only=False), nan=0.0).astype(np.int64, copy=False).tolist() if "volume" in avail else [0] * n)
 
     cum_tos, is_pms = [0.0] * n, [False] * n
-    cum_tracker: Dict[str, float] = {}
-    sorted_minutes: List[datetime] = []
-    minute_slices: Dict[datetime, Tuple[int, int]] = {}
+    cum_tracker: dict[str, float] = {}
+    sorted_minutes: list[datetime] = []
+    minute_slices: dict[datetime, tuple[int, int]] = {}
 
-    cur_min: Optional[datetime] = None
+    cur_min: datetime | None = None
     cur_start = 0
     for i in range(n):
         dt, sym = dts[i], syms[i]
@@ -267,17 +267,17 @@ class CurrentDayStore:
     """Single-slot store holding the active trading date's `DayBarIndex`."""
 
     def __init__(self) -> None:
-        self._date: Optional[date] = None
-        self._symbols: Optional[FrozenSet[str]] = None
-        self._index: Optional[DayBarIndex] = None
+        self._date: date | None = None
+        self._symbols: frozenset[str] | None = None
+        self._index: DayBarIndex | None = None
 
-    def get(self, d: date) -> Optional[DayBarIndex]:
+    def get(self, d: date) -> DayBarIndex | None:
         if self._date == d and self._symbols is None:
             return self._index
         return None
 
     def get_or_load(
-        self, day_dir: str, d: date, symbols: Optional[Set[str]] = None
+        self, day_dir: str, d: date, symbols: set[str] | None = None
     ) -> DayBarIndex:
         sym_key = frozenset(symbols) if symbols is not None else None
         if self._date == d and self._index is not None and self._symbols == sym_key:

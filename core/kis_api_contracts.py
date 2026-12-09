@@ -28,11 +28,11 @@ class RestApiContract:
     method_name: str
     http_method: Literal["GET", "POST"]
     path: str
-    tr_id_real: Optional[str]
-    tr_id_vts: Optional[str]
-    required_request_keys: Tuple[str, ...]
-    forbidden_request_keys: Tuple[str, ...] = ()
-    required_response_keys: Tuple[str, ...] = ()
+    tr_id_real: str | None
+    tr_id_vts: str | None
+    required_request_keys: tuple[str, ...]
+    forbidden_request_keys: tuple[str, ...] = ()
+    required_response_keys: tuple[str, ...] = ()
     used_in_live: bool = True
     live_probe_mode: Literal["read_only", "mutating_no_live_probe", "unused"] = "read_only"
 
@@ -45,12 +45,12 @@ class WsApiContract:
     used_in_live: bool
     requires_subscribe: bool
     encrypted_push: bool
-    required_sub_header_keys: Tuple[str, ...] = ("approval_key", "custtype", "tr_type", "content-type")
-    required_sub_input_keys: Tuple[str, ...] = ("tr_id", "tr_key")
+    required_sub_header_keys: tuple[str, ...] = ("approval_key", "custtype", "tr_type", "content-type")
+    required_sub_input_keys: tuple[str, ...] = ("tr_id", "tr_key")
     description: str = ""
 
 
-REST_API_CONTRACTS: Tuple[RestApiContract, ...] = (
+REST_API_CONTRACTS: tuple[RestApiContract, ...] = (
     RestApiContract(
         name="get_access_token", owner="TokenManager", method_name="get_access_token",
         http_method="POST", path="/oauth2/tokenP", tr_id_real=None, tr_id_vts=None,
@@ -207,7 +207,7 @@ REST_API_CONTRACTS: Tuple[RestApiContract, ...] = (
 )
 
 
-WS_API_CONTRACTS: Tuple[WsApiContract, ...] = (
+WS_API_CONTRACTS: tuple[WsApiContract, ...] = (
     WsApiContract("H0UNCNT0", used_in_live=True, requires_subscribe=True, encrypted_push=False, description="Integrated KRX+NXT tick stream"),
     WsApiContract("H0STCNT0", used_in_live=True, requires_subscribe=True, encrypted_push=False, description="KRX-only tick stream"),
     WsApiContract("H0STCNI0", used_in_live=True, requires_subscribe=True, encrypted_push=True, description="REAL AES-CBC execution notice"),
@@ -216,22 +216,22 @@ WS_API_CONTRACTS: Tuple[WsApiContract, ...] = (
 )
 
 
-def live_rest_contracts() -> Tuple[RestApiContract, ...]:
+def live_rest_contracts() -> tuple[RestApiContract, ...]:
     """Returns all REST contracts actively used in live trading."""
     return tuple(c for c in REST_API_CONTRACTS if c.used_in_live)
 
 
-def live_read_only_api_names() -> FrozenSet[str]:
+def live_read_only_api_names() -> frozenset[str]:
     """Returns names of live REST APIs that MUST be checked in `check_live_readiness.py`."""
     return frozenset(c.name for c in REST_API_CONTRACTS if c.used_in_live and c.live_probe_mode == "read_only")
 
 
-def all_registered_paths() -> FrozenSet[str]:
+def all_registered_paths() -> frozenset[str]:
     """Returns all registered `/oauth2/` and `/uapi/` REST paths."""
     return frozenset(c.path for c in REST_API_CONTRACTS)
 
 
-def all_registered_tr_ids() -> FrozenSet[str]:
+def all_registered_tr_ids() -> frozenset[str]:
     """Returns all registered REST and WebSocket TR_IDs."""
     tr_ids = {t for c in REST_API_CONTRACTS for t in (c.tr_id_real, c.tr_id_vts) if t}
     tr_ids.update(c.tr_id for c in WS_API_CONTRACTS if c.tr_id != "PINGPONG")

@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Dict, Optional, Tuple
+from collections.abc import Iterable
 
 from v4.interfaces import ExecutionCallback
 from v4.models import OrderEvent, OrderRequest, OrderSide, OrderStatus, Position, TradeRecord
@@ -28,12 +29,12 @@ def emit_order_event(
 
 
 def update_position_mtm(
-    positions: Dict[str, Position],
+    positions: dict[str, Position],
     symbol: str,
     price: float,
     *,
-    high: Optional[float] = None,
-    low: Optional[float] = None,
+    high: float | None = None,
+    low: float | None = None,
 ) -> None:
     """Updates `current_price`, `high_water_mark`, and `low_water_mark` for an open position."""
     pos = positions.get(symbol)
@@ -54,7 +55,7 @@ def make_reject_event(
     reason: str,
     *,
     order_id: str = "",
-    requested_price: Optional[float] = None,
+    requested_price: float | None = None,
 ) -> OrderEvent:
     """Constructs a canonical `REJECTED` `OrderEvent` from an `OrderRequest`."""
     px = float(req.price or 0.0) if requested_price is None else float(requested_price)
@@ -82,7 +83,7 @@ def compute_sell_net_pnl(
     qty: int,
     commission_rate: float,
     tax_rate: float,
-) -> Tuple[float, float, float, float]:
+) -> tuple[float, float, float, float]:
     """Returns `(gross_pnl, commission, tax, net_pnl)` for a SELL fill (including entry buy commission)."""
     sell_amt = exec_price * qty
     commission = sell_amt * commission_rate
@@ -94,7 +95,7 @@ def compute_sell_net_pnl(
 
 
 def apply_buy_position(
-    positions: Dict[str, Position],
+    positions: dict[str, Position],
     symbol: str,
     qty: int,
     price: float,
@@ -147,10 +148,10 @@ def build_sell_trade_record(
     exit_reason: str = "SELL",
     strategy_id: str = "",
     contract_multiplier: float = 1.0,
-    commission_override: Optional[float] = None,
-    tax_override: Optional[float] = None,
-    buy_commission_override: Optional[float] = None,
-) -> Tuple[TradeRecord, float, float, float]:
+    commission_override: float | None = None,
+    tax_override: float | None = None,
+    buy_commission_override: float | None = None,
+) -> tuple[TradeRecord, float, float, float]:
     """Computes SELL PnL/MFE/MAE and builds `TradeRecord`; returns `(record, commission, tax, net_pnl)`."""
     gross_pnl, commission, tax, net_pnl = compute_sell_net_pnl(
         pos.avg_price, exit_price, qty, commission_rate, tax_rate

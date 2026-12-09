@@ -33,7 +33,7 @@ class JsonlAuditSink(IAuditSink):
     def __init__(self, file_path: Path) -> None:
         self.file_path = Path(file_path)
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        self._fp: Optional[IO[str]] = self.file_path.open("a", encoding="utf-8", buffering=65536)
+        self._fp: IO[str] | None = self.file_path.open("a", encoding="utf-8", buffering=65536)
         self._error_logged: bool = False
 
     def _warn_once(self, action: str, exc: Exception) -> None:
