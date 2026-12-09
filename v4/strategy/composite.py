@@ -197,7 +197,11 @@ class CompositeStrategyV4:
                 if not has_filled:
                     self._daily_trade_count = max(0, self._daily_trade_count - 1)
                     self._active_positions.discard(event.symbol)
-                    rej_cnt = self._rejection_counts.get(event.symbol, 0) + (1 if event.status == OrderStatus.REJECTED else 0)
+                    msg_up = (event.message or "").upper()
+                    is_terminal_rej = event.status == OrderStatus.REJECTED and any(
+                        t in msg_up for t in ("BUY_LOCKOUT", "초과", "부족", "예수금", "가능금액", "INSUFFICIENT")
+                    )
+                    rej_cnt = (3 if is_terminal_rej else self._rejection_counts.get(event.symbol, 0) + 1) if event.status == OrderStatus.REJECTED else 0
                     if event.status == OrderStatus.REJECTED:
                         self._rejection_counts[event.symbol] = rej_cnt
                     if event.status == OrderStatus.REJECTED and rej_cnt >= 3:

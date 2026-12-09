@@ -603,6 +603,31 @@ class KISRestClient:
             "summary": (data.get("output2") or [{}])[0] if (data.get("output2") or []) else {},
         }
 
+    def inquire_psbl_order(
+        self,
+        symbol: str = "005930",
+        price: int = 0,
+        order_type: str = "01",
+    ) -> Dict[str, Any]:
+        """매수가능조회 (TR: VTTC8908R for VTS, TTTC8908R for REAL) — 실제 주문가능현금(ord_psbl_cash) 조회."""
+        self.limiter.acquire_sync()
+        url = f"{self.base_url}/uapi/domestic-stock/v1/trading/inquire-psbl-order"
+        tr_id = "VTTC8908R" if getattr(self.cfg, "env", "real") == "vts" else "TTTC8908R"
+        headers = self._get_headers(tr_id)
+        params = {
+            "CANO": self.cfg.account_no,
+            "ACNT_PRDT_CD": self.cfg.account_prdt_cd,
+            "PDNO": symbol,
+            "ORD_UNPR": str(int(price)),
+            "ORD_DVSN": order_type,
+            "CMA_EVLU_AMT_ICLD_YN": "Y",
+            "OVRS_ICLD_YN": "Y",
+        }
+        resp = self._send_request("GET", url, headers=headers, params=params, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        return data.get("output") or {}
+
     # =========================================================================
     # 3. Order Execution APIs
     # =========================================================================

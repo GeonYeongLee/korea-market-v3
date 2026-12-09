@@ -259,7 +259,7 @@ def test_broker_inflight_ws_fills_on_rest_ack_and_rest_reject() -> None:
     c_rej.order_cash_buy.side_effect = _buy_ws_then_reject
     ret = asyncio.run(b_rej.submit_order(OrderRequest("005930", OrderSide.BUY, OrderType.LIMIT, 5, 10000.0, created_at=t0)))
     assert ret.status == OrderStatus.FILLED and ret.order_id == "WS99" and ret.message == "WS_FILL_OVERRIDED_REST_REJECT"
-    assert b_rej._consecutive_buy_rejections == 0 and all(e.status != OrderStatus.REJECTED for e in ev_rej_list)
+    assert b_rej._consecutive_buy_rejections.get("", 0) == 0 and all(e.status != OrderStatus.REJECTED for e in ev_rej_list)
     assert b_rej.get_position("005930").quantity == 5
 
 
@@ -396,3 +396,53 @@ def test_cancel_rest_order_surfaces_http_500_json_body(caplog: pytest.LogCapture
     assert resp["msg_cd"] == "APBK0341"
     assert is_already_cancelled_response(resp) is True
     assert "APBK0341" in caplog.text
+
+
+def test_per_strategy_buy_lockout_isolation_and_balance_reconcile_min_cash() -> None:
+    """12-09 regression: all_weather 3x BUY reject must not lock out anchor_overnight; cash uses min(prvs, dnca)."""
+    client = MagicMock()
+    client.order_cash_buy.side_effect = [
+        {"rt_cd": "7", "msg_cd": "APBK0952", "msg1": "주문가능금액을 초과 했습니다"},
+        {"rt_cd": "7", "msg_cd": "APBK0952", "msg1": "주문가능금액을 초과 했습니다"},
+        {"rt_cd": "7", "msg_cd": "APBK0952", "msg1": "주문가능금액을 초과 했습니다"},
+        {"rt_cd": "0", "output": {"ODNO": "ANCHOR_1"}},
+    ]
+    client.get_balance.return_value = {
+        "holdings": [],
+        "summary": {"prvs_rcdl_excc_amt": "4345315", "dnca_tot_amt": "4210663", "tot_evlu_amt": "4345315"},
+    }
+    client.inquire_psbl_order.return_value = {"ord_psbl_cash": "4122376"}
+    broker = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=client)
+
+    async def _run() -> None:
+        aw_req = OrderRequest("430690", OrderSide.BUY, OrderType.LIMIT, 362, price=5830.0, strategy_id="all_weather")
+        for _ in range(3):
+            ev = await broker.submit_order(aw_req)
+            assert ev.status == OrderStatus.REJECTED
+        ev4 = await broker.submit_order(aw_req)
+        assert ev4.status == OrderStatus.REJECTED and ev4.message == "BUY_LOCKOUT_CONSECUTIVE_REJECTIONS"
+
+        # Separate strategy_id ("anchor_overnight") must NOT be locked out
+        ao_req = OrderRequest("012330", OrderSide.BUY, OrderType.LIMIT, 9, price=380500.0, is_auction=True, strategy_id="anchor_overnight")
+        ao_ev = await broker.submit_order(ao_req)
+        assert ao_ev.status == OrderStatus.PENDING and ao_ev.order_id == "ANCHOR_1"
+
+    asyncio.run(_run())
+    assert broker.get_balance().cash == pytest.approx(4_122_376.0)
+
+
+def test_composite_balance_rejection_locks_symbol_without_retry_spam() -> None:
+    """12-09 regression: a single balance rejection locks that symbol immediately and refreshes effective capital."""
+    strat = make_v4_strategy(mode="pessimistic", max_pos=2)
+    strat.on_day_open(date(2026, 12, 9), cash=4_210_663.0)
+    broker = FakeBroker(initial_capital=2_000_000.0)
+    ex = OrderExecutor(strat, broker, FakeClock(datetime(2026, 12, 9, 9, 3, 26)), DailyRiskGuard())
+
+    rej = OrderEvent("R1", "430690", OrderSide.BUY, OrderStatus.REJECTED, dt=datetime(2026, 12, 9, 9, 3, 26), message="주문가능금액을 초과 했습니다")
+    strat._daily_trade_count = 1
+    strat._pending_ref_bars["430690"] = {"open": 5560.0}
+    ex._process_order_event(rej)
+
+    assert strat._daily_trade_count == 0
+    assert strat.is_locked_out("430690") is True
+    assert strat.effective_capital == pytest.approx(2_000_000.0 * 0.995)

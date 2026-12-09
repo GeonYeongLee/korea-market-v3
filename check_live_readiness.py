@@ -56,6 +56,7 @@ CHECKED_READ_ONLY_APIS = frozenset({
     "get_access_token",
     "get_approval_key",
     "get_balance",
+    "inquire_psbl_order",
     "get_current_price",
     "get_volume_rank",
     "get_daily_bars",
@@ -118,11 +119,13 @@ def test_balance(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
     t0 = time.time()
     try:
         bal = client.get_balance()
+        psbl = client.inquire_psbl_order()
         t_el = (time.time() - t0) * 1000
         holdings = bal.get("holdings", [])
         summary = bal.get("summary", {})
 
-        cash = float(summary.get("dnca_tot_amt", 0.0))
+        ord_cash = psbl.get("ord_psbl_cash") if isinstance(psbl, dict) else None
+        cash = float(ord_cash if ord_cash not in (None, "") else summary.get("dnca_tot_amt", 0.0))
         tot_equity = float(summary.get("tot_evlu_amt", 0.0))
         eval_pnl = float(summary.get("evlu_pfls_smtl_amt", 0.0))
         scts_evlu = float(summary.get("scts_evlu_amt", 0.0))

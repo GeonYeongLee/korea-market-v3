@@ -55,7 +55,7 @@ def reconcile_balance_state(
     holdings = (bal or {}).get("holdings", []) or []
     summary = (bal or {}).get("summary", {}) or {}
 
-    cash_val = next((v for k in ("ord_psbl_cash", "prvs_rcdl_excc_amt", "dnca_tot_amt") if (v := parse_optional_float(summary.get(k))) is not None), None)
+    cash_val = next((v for k in ("ord_psbl_cash", "dnca_tot_amt") if (v := parse_optional_float(summary.get(k))) is not None), None)
     cash = cash_val if cash_val is not None else initial_capital
     eq_val = parse_optional_float(summary.get("tot_evlu_amt"))
     equity = eq_val if eq_val is not None else cash

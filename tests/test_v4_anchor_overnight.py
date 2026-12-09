@@ -519,12 +519,14 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
             return [{"odno": "AUC1", "pdno": "005930", "ord_qty": "10", "tot_ccld_qty": "10", "avg_prvs": "50000", "rmn_qty": "0", "sll_buy_dvsn_cd": "02", "excg_id_dvsn_cd": "KRX"}]
         def get_balance(self):
             return {
-                "summary": {"prvs_rcdl_excc_amt": "9500000", "dnca_tot_amt": "10000000", "tot_evlu_amt": "10000000"},
+                "summary": {"dnca_tot_amt": "10000000", "tot_evlu_amt": "10000000"},
                 "holdings": [
                     {"pdno": "005930", "hldg_qty": "10", "pchs_avg_pric": "50000", "prpr": "50000"},
                     {"pdno": "035420", "hldg_qty": "5", "pchs_avg_pric": "200000", "prpr": "201000"},
                 ],
             }
+        def inquire_psbl_order(self, symbol="005930", price=0, order_type="01"):
+            return {"ord_psbl_cash": "9500000"}
 
     clock = _MockClock()
     broker = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=_MockClient(), clock=clock, venue=KisVenueResolver({"005930"}))
@@ -538,7 +540,7 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
     broker._positions["035420"] = Position("035420", 5, 200_000.0, 201_000.0, entry_dt=datetime(2026, 11, 25, 10, 0, 0), strategy_id="external")
     _run(scoped.sync_open_orders())
     assert any(e.order_id == "AUC1" and e.status == OrderStatus.FILLED and e.strategy_id == "anchor_overnight" for e in seen)
-    assert broker.get_balance().cash == pytest.approx(9_500_000.0)  # D+2 prvs_rcdl_excc_amt, not D+0
+    assert broker.get_balance().cash == pytest.approx(9_500_000.0)  # authoritative ord_psbl_cash, not D+0 dnca_tot_amt
     assert scoped.get_position("005930") is not None and scoped.get_position("005930").strategy_id == "anchor_overnight"
     assert scoped.get_position("035420") is None  # external holding completely isolated
 

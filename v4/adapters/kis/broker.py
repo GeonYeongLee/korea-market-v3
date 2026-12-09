@@ -24,10 +24,7 @@ from v4.adapters.kis.broker_state import (
 from v4.adapters.kis.clock import KisLiveClock
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.interfaces import ExecutionCallback, IBrokerPort, IClock
-from v4.models import (
-    AccountBalance, ExecutionMode, MinuteBar, OrderEvent, OrderRequest,
-    OrderSide, OrderStatus, OrderType, Position, TickEvent, TradeRecord,
-)
+from v4.models import AccountBalance, ExecutionMode, MinuteBar, OrderEvent, OrderRequest, OrderSide, OrderStatus, OrderType, Position, TickEvent, TradeRecord
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.broker")
 MAX_CONSECUTIVE_BUY_REJECTIONS = 3
@@ -73,7 +70,8 @@ class KisLiveBrokerAdapter(IBrokerPort):
         self._filled_emitted: Set[str] = set()
         self._completed_trades: List[TradeRecord] = []
         self._latest_balance: Optional[AccountBalance] = None
-        self._consecutive_buy_rejections, self._order_seq, self._trade_seq = 0, 1, 1
+        self._consecutive_buy_rejections: Dict[str, int] = {}
+        self._order_seq, self._trade_seq = 1, 1
 
     def on_execution_event(self, cb: ExecutionCallback) -> None: self._callbacks.append(cb)
     def set_execution_mode(self, mode: ExecutionMode) -> None: return None
@@ -90,20 +88,15 @@ class KisLiveBrokerAdapter(IBrokerPort):
 
     def get_balance(self) -> AccountBalance:
         with self._lock:
-            if self._latest_balance is not None:
-                return self._latest_balance
+            if self._latest_balance is not None: return self._latest_balance
             pos_val = sum(p.current_price * p.quantity for p in self._positions.values())
             return AccountBalance(total_equity=self.initial_capital + pos_val, cash=self.initial_capital, positions=dict(self._positions), initial_capital=self.initial_capital)
-
     def get_positions(self) -> Dict[str, Position]:
         with self._lock: return dict(self._positions)
-
     def get_position(self, symbol: str) -> Optional[Position]:
         with self._lock: return self._positions.get(symbol)
-
     def get_pending_orders(self) -> List[OrderEvent]:
         with self._lock: return list(self._pending_orders.values())
-
     def get_completed_trades(self) -> List[TradeRecord]:
         with self._lock: return list(self._completed_trades)
 
@@ -144,24 +137,34 @@ class KisLiveBrokerAdapter(IBrokerPort):
         self._emit_event(ev)
         return ev
 
-    def _emit_cancelled(
-        self, order_id: str, sym: str, side: OrderSide, dt: datetime, msg: str, cum_filled: Optional[int] = None
-    ) -> None:
+    def _emit_cancelled(self, order_id: str, sym: str, side: OrderSide, dt: datetime, msg: str, cum_filled: Optional[int] = None) -> None:
         with self._lock:
             self._pending_orders.pop(order_id, None)
             cum_f = self._order_cum_filled.get(order_id, 0) if cum_filled is None else cum_filled
             tag = self._order_tags.get(order_id, "")
-        ev = OrderEvent(
-            order_id=order_id, symbol=sym, side=side, status=OrderStatus.CANCELLED,
-            cum_filled_quantity=cum_f, dt=dt, message=msg, tag=tag,
-        )
-        self._emit_event(ev)
+        self._emit_event(OrderEvent(order_id=order_id, symbol=sym, side=side, status=OrderStatus.CANCELLED, cum_filled_quantity=cum_f, dt=dt, message=msg, tag=tag))
+
+    async def _refresh_balance(self, now_dt: datetime) -> None:
+        bal = await asyncio.to_thread(self.client.get_balance)
+        if not isinstance(bal, dict) or ("holdings" not in bal and "summary" not in bal):
+            return
+        fn = getattr(self.client, "inquire_psbl_order", None)
+        if callable(fn):
+            try:
+                psbl = await asyncio.to_thread(fn)
+                if isinstance(psbl, dict) and psbl.get("ord_psbl_cash") not in (None, ""):
+                    bal = {**bal, "summary": {**(bal.get("summary") or {}), "ord_psbl_cash": psbl["ord_psbl_cash"]}}
+            except Exception as exc:
+                logger.warning("inquire_psbl_order failed: %s", exc)
+        with self._lock:
+            self._latest_balance = reconcile_balance_state(self._positions, bal, self.initial_capital, now_dt)
 
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
         now_dt = req.created_at or self.clock.now()
         oid = req.client_order_id or f"kis_{self._order_seq}"
         self._order_seq += 1
-        if req.side == OrderSide.BUY and self._consecutive_buy_rejections >= MAX_CONSECUTIVE_BUY_REJECTIONS:
+        sid_key = req.strategy_id or ""
+        if req.side == OrderSide.BUY and self._consecutive_buy_rejections.get(sid_key, 0) >= MAX_CONSECUTIVE_BUY_REJECTIONS:
             return self._make_reject(oid, req, float(req.price or 0.0), now_dt, "BUY_LOCKOUT_CONSECUTIVE_REJECTIONS")
 
         rounded_price = resolve_order_price(req)
@@ -180,30 +183,29 @@ class KisLiveBrokerAdapter(IBrokerPort):
                 promoted = promote_deferred_ws_fill(self, req, rounded_price, now_dt)
                 if promoted is not None:
                     if req.side == OrderSide.BUY:
-                        self._consecutive_buy_rejections = 0
+                        self._consecutive_buy_rejections[sid_key] = 0
                     self._emit_event(promoted)
                     return promoted
-                if req.side == OrderSide.BUY:
-                    self._consecutive_buy_rejections += 1
                 msg = str(resp.get("msg1") or "ORDER_REJECTED")
+                if req.side == OrderSide.BUY:
+                    self._consecutive_buy_rejections[sid_key] = self._consecutive_buy_rejections.get(sid_key, 0) + 1
+                    if any(t in msg.upper() for t in ("초과", "부족", "예수금", "가능금액", "INSUFFICIENT", "BALANCE")):
+                        try:
+                            await self._refresh_balance(now_dt)
+                        except Exception as exc:
+                            logger.warning("Balance refresh after BUY reject failed: %s", exc)
                 return self._make_reject(oid, req, float(rounded_price or req.price or 0.0), now_dt, msg)
             if req.side == OrderSide.BUY:
-                self._consecutive_buy_rejections = 0
+                self._consecutive_buy_rejections[sid_key] = 0
 
             odno, org_no, p2_qty, p2_px = extract_order_ack(resp, oid)
             resolved_exch = str(resp.get("_resolved_exchange") or exchange or "")
             if odno and (req.strategy_id or resolved_exch):
                 with self._lock:
-                    if req.strategy_id:
-                        self._order_strategy_ids[odno] = req.strategy_id
-                    if resolved_exch:
-                        self._order_exchanges[odno] = resolved_exch
-            ev, should_emit = reconcile_submit_ack(
-                self, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0),
-                str(resp.get("msg1") or ""), now_dt,
-            )
-            if should_emit:
-                self._emit_event(ev)
+                    if req.strategy_id: self._order_strategy_ids[odno] = req.strategy_id
+                    if resolved_exch: self._order_exchanges[odno] = resolved_exch
+            ev, should_emit = reconcile_submit_ack(self, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0), str(resp.get("msg1") or ""), now_dt)
+            if should_emit: self._emit_event(ev)
             return ev
         finally:
             with self._lock:
@@ -275,9 +277,8 @@ class KisLiveBrokerAdapter(IBrokerPort):
                 self._emit_event(ev_fill)
             elif cancel_info is not None:
                 self._emit_cancelled(oid, prev.symbol, prev.side, now_dt, cancel_info[0], cum_filled=cancel_info[1])
-        bal = await asyncio.to_thread(self.client.get_balance)
+        await self._refresh_balance(now_dt)
         with self._lock:
-            self._latest_balance = reconcile_balance_state(self._positions, bal, self.initial_capital, now_dt)
             sym_sids = {self._order_symbols[o]: s for o, s in self._order_strategy_ids.items() if o in self._order_symbols and s}
             for sym, pos in self._positions.items():
                 if not pos.strategy_id and sym in sym_sids:

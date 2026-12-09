@@ -294,6 +294,12 @@ REST_CONTRACT_CASES: Tuple[RestContractCase, ...] = (
         mock_payload={"rt_cd": "0", "output1": [{"odno": "B001", "pdno": "005930"}]},
         verify_result=lambda res: _assert(len(res) == 1 and res[0]["odno"] == "B001"),
     ),
+    RestContractCase(
+        name="inquire_psbl_order",
+        invoke=lambda env, _: _invoke_client(env, lambda c: c.inquire_psbl_order(symbol="005930", price=0, order_type="01")),
+        mock_payload={"rt_cd": "0", "output": {"ord_psbl_cash": "4210663", "nrcvb_buy_amt": "4210663"}},
+        verify_result=lambda res: _assert(res["ord_psbl_cash"] == "4210663"),
+    ),
 )
 
 

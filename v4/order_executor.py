@@ -128,22 +128,23 @@ class OrderExecutor:
             self._limit_exits.discard(ev.order_id)
         pos = self.broker.get_position(ev.symbol)
         self.strategy.handle_order_event(ev, pos)
+        if ev.side == OrderSide.BUY and ev.status == OrderStatus.REJECTED and any(
+            t in (ev.message or "").upper() for t in ("초과", "부족", "예수금", "가능금액", "INSUFFICIENT", "BALANCE")
+        ):
+            bal = self.broker.get_balance()
+            self.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
         if self.position_store is not None and ev.status == OrderStatus.FILLED:
             self.position_store.save(getattr(self.broker, "inner", self.broker).get_positions())
         return True
 
     async def cancel_stale_buy_orders(self, now_dt: datetime) -> None:
-        if self.strategy.allow_overnight and now_dt.time() >= time(15, 20):
-            return
-        for pend in self.broker.get_pending_orders():
-            if pend.side != OrderSide.BUY:
-                continue
-            if pend.order_id in self._auction_order_ids or "AUCTION" in (pend.tag or "").upper():
-                continue
-            ref_dt = self._buy_submit_times.get(pend.order_id) or pend.submitted_at or pend.dt
-            if ref_dt is not None and (now_dt - ref_dt).total_seconds() >= self.stale_buy_timeout_sec:
-                await self.broker.cancel_order(pend.order_id, symbol=pend.symbol)
-                await self.drain_order_events()
+        if not self.strategy.allow_overnight or now_dt.time() < time(15, 20):
+            for pend in self.broker.get_pending_orders():
+                if pend.side == OrderSide.BUY and pend.order_id not in self._auction_order_ids and "AUCTION" not in (pend.tag or "").upper():
+                    ref_dt = self._buy_submit_times.get(pend.order_id) or pend.submitted_at or pend.dt
+                    if ref_dt is not None and (now_dt - ref_dt).total_seconds() >= self.stale_buy_timeout_sec:
+                        await self.broker.cancel_order(pend.order_id, symbol=pend.symbol)
+                        await self.drain_order_events()
 
     async def cancel_pending_sells_for_transition(self, symbol: str) -> bool:
         """Cancels resting SELL orders (e.g. NXT premarket TP) before KRX open auction submission."""
@@ -155,9 +156,7 @@ class OrderExecutor:
                 await self.drain_order_events()
         return cancelled_any
 
-    async def submit_entry_order(
-        self, symbol: str, ref_bar: Optional[MinuteBar], signal: EntrySignal
-    ) -> Optional[Position]:
+    async def submit_entry_order(self, symbol: str, ref_bar: Optional[MinuteBar], signal: EntrySignal) -> Optional[Position]:
         bal = self.broker.get_balance()
         reserved = sum(self._reserved_buy_notional.values())
         avail_cash = max(0.0, bal.cash - reserved) if bal is not None else None
@@ -222,9 +221,7 @@ class OrderExecutor:
 
         if ret.order_id and ret.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED) and ret.order_id not in self._terminal_order_ids:
             self._buy_submit_times[ret.order_id] = ret.submitted_at or self.clock.now()
-            self._reserved_buy_notional[ret.order_id] = (
-                float(qty) * float(signal.collar_cap_price) * self.strategy.market_rules.contract_multiplier * 1.002
-            )
+            self._reserved_buy_notional[ret.order_id] = float(qty) * float(signal.collar_cap_price) * self.strategy.market_rules.contract_multiplier * 1.002
             if signal.is_auction:
                 self._auction_order_ids.add(ret.order_id)
         drained = await self.drain_order_events()

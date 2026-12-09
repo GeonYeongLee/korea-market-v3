@@ -193,6 +193,17 @@ REST_API_CONTRACTS: Tuple[RestApiContract, ...] = (
         required_response_keys=("output1",),
         used_in_live=True, live_probe_mode="read_only",
     ),
+    RestApiContract(
+        name="inquire_psbl_order", owner="KISRestClient", method_name="inquire_psbl_order",
+        http_method="GET", path="/uapi/domestic-stock/v1/trading/inquire-psbl-order",
+        tr_id_real="TTTC8908R", tr_id_vts="VTTC8908R",
+        required_request_keys=(
+            "CANO", "ACNT_PRDT_CD", "PDNO", "ORD_UNPR", "ORD_DVSN",
+            "CMA_EVLU_AMT_ICLD_YN", "OVRS_ICLD_YN",
+        ),
+        required_response_keys=("rt_cd", "output"),
+        used_in_live=True, live_probe_mode="read_only",
+    ),
 )
 
 
