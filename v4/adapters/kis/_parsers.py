@@ -3,7 +3,7 @@ Shared defensive scalar parsers for KIS REST/WebSocket payloads.
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 
 def safe_float(val: Any, default: float = 0.0) -> float:

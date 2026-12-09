@@ -14,12 +14,17 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, date
+from datetime import date, datetime
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Any
 
 from config.settings import settings
-from core.telemetry_writer import async_writer, compact_params, mask_sensitive_dict, shorten_endpoint
+from core.telemetry_writer import (
+    async_writer,
+    compact_params,
+    mask_sensitive_dict,
+    shorten_endpoint,
+)
 
 logger = logging.getLogger("kis.telemetry")
 

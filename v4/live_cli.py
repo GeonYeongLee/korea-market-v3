@@ -12,7 +12,6 @@ import logging
 import sys
 from datetime import datetime, time, timedelta
 from pathlib import Path
-from typing import List, Optional
 
 from rich.console import Console
 from rich.panel import Panel

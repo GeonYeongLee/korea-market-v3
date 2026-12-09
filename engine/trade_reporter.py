@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import csv
 import os
-from typing import Dict, List, Optional
+
 from rich.table import Table
 
 from core.krx_symbols import load_market_map

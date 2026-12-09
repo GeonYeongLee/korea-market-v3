@@ -4,7 +4,6 @@ Unit tests for Core KIS Live Trading API, Configuration, Rate Limiter, CLI & Pre
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 import threading
 from unittest.mock import MagicMock, patch

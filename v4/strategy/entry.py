@@ -6,7 +6,7 @@ and statutory KRX tick alignment.
 from __future__ import annotations
 
 from datetime import date, time
-from typing import Any, Dict, Optional, Set
+from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import IEntryComponent

@@ -5,12 +5,12 @@ day-reset idempotence, and extreme bar resilience.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, time
-from typing import List, Tuple, Any
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any
 
-from v4.models import MinuteBar
 from v4.interfaces import IScannerComponent
+from v4.models import MinuteBar
 
 
 @dataclass(slots=True)

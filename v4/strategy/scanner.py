@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, time
-from typing import Dict, List, Optional, Set
 
 from v4.interfaces import IScannerComponent
 from v4.market_models import shift_from_0900

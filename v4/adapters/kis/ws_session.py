@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time as pytime
 from datetime import datetime, time
-from typing import Any, Optional
+from typing import Any
 
 from core.telemetry import telemetry
 from v4.adapters.kis.feed_parser import (

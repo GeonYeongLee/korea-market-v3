@@ -10,7 +10,6 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Dict, Optional
 
 import numpy as np
 import pandas as pd

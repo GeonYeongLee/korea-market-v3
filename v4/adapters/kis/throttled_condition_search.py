@@ -6,10 +6,10 @@ on low-turnover or intra-minute repeated candidates without touching strategy or
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from typing import Any, Dict, List, Optional
-from collections.abc import Callable
+from typing import Any
 
 from v4.interfaces import IConditionSearchPort
 from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar

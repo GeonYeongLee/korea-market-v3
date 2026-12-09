@@ -3,8 +3,6 @@ Single Source of Truth (SSOT) for KIS Market Venue & TR-ID Routing (KRX vs NXT/S
 """
 from __future__ import annotations
 
-from typing import Optional, Set, Tuple
-
 from core.krx_symbols import load_nxt_symbol_set
 
 

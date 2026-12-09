@@ -6,13 +6,19 @@ sizing across BULL / MILD_UP / BLEED / PANIC market regimes using strictly <= 15
 from __future__ import annotations
 
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, time
-from typing import Dict, List, Optional, Tuple
-from collections.abc import Callable
 
 from v4.interfaces import IScannerComponent
-from v4.models import ConditionCandidate, ExecutionMode, IntradaySnapshot, MinuteBar, ScreenerCandidate, SymbolFeatures
+from v4.models import (
+    ConditionCandidate,
+    ExecutionMode,
+    IntradaySnapshot,
+    MinuteBar,
+    ScreenerCandidate,
+    SymbolFeatures,
+)
 
 
 def _clip(val: float, lo: float, hi: float) -> float:

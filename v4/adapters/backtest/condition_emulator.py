@@ -8,7 +8,6 @@ from __future__ import annotations
 import math
 import os
 from datetime import date, datetime, time, timedelta
-from typing import Dict, List, Optional
 
 from v4.adapters.backtest._causal_state import CausalDayState
 from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex, resolve_data_dir

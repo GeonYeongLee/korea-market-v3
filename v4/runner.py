@@ -8,11 +8,9 @@ import asyncio
 import logging
 import time as pytime
 from datetime import date, time
-from typing import Dict, List, Optional
 
 from v4.audit_sink import NullAuditSink
 from v4.candidate_gate import process_condition_candidates
-from v4.exit_execution import LimitExitTracker
 from v4.event_handlers import (
     can_poll_conditions,
     handle_bar_close,
@@ -21,6 +19,7 @@ from v4.event_handlers import (
     resolve_condition_seq,
     unsubscribe_if_idle,
 )
+from v4.exit_execution import LimitExitTracker
 from v4.interfaces import (
     IAuditSink,
     IBrokerPort,

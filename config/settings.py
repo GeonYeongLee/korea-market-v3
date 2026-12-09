@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Literal
+
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field
 
 # Base directory (korea-market_v3 root)
 BASE_DIR = Path(__file__).resolve().parent.parent

@@ -8,7 +8,6 @@ from __future__ import annotations
 import logging
 import os
 from datetime import date
-from typing import Optional
 
 import pyarrow.parquet as pq
 

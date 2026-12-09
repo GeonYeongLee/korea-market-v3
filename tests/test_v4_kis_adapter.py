@@ -14,10 +14,10 @@ import argparse
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
 from datetime import date, datetime, time
 from types import SimpleNamespace
-from typing import Any, List
-from collections.abc import AsyncIterator
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd

@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
-from v4.models import TradeRecord
+
 from engine.trade_reporter import (
-    load_symbol_map,
     export_trades_to_csv,
+    load_symbol_map,
     render_trades_table,
 )
+from v4.models import TradeRecord
 
 
 def test_load_symbol_map():

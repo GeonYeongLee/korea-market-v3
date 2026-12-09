@@ -8,7 +8,6 @@ import argparse
 import asyncio
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
 
 import pyarrow as pa
 import pytest
@@ -17,9 +16,7 @@ from core.krx_ticks import round_to_krx_tick
 from v4.adapters._symbol_filter import is_valid_krx_common_stock
 from v4.adapters.backtest._krx_daily import dedup_sorted_day_table
 from v4.adapters.backtest.broker import BacktestBrokerAdapter
-from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.feed import BacktestRealtimeFeed
-from v4.adapters.backtest.market_data import BacktestMarketDataAdapter
 from v4.adapters.kis.broker import KisLiveBrokerAdapter
 from v4.adapters.kis.clock import KisLiveClock
 from v4.adapters.kis.market_data import KisMarketDataAdapter
@@ -54,9 +51,7 @@ from v4.portfolio_coordinator import PortfolioCoordinator, ScopedBrokerAdapter
 from v4.position_store import JsonPositionStore
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
-from v4.strategy.anchor_entry import AnchorCloseEntryV4
 from v4.strategy.anchor_exit import AnchorOvernightExitV4
-from v4.strategy.anchor_scanner import AnchorOvernightScannerV4
 from v4.strategy.factory import build_v4_strategies
 
 
@@ -562,6 +557,7 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
 def test_stale_parquet_forces_live_60d_feature_loader_isolation_and_futures_sell_fees(tmp_path: Path) -> None:
     """Verifies stale parquet fallback to KIS get_daily_bars, feature_loader cross-symbol h60 isolation, and CME NQ SELL fees."""
     import pandas as pd
+
     from core.dynamic_features import DynamicFeatureProvider
     from v4.adapters.backtest.feature_loader import populate_features_and_prev_closes
 

@@ -6,7 +6,7 @@ while preventing out-of-order minute regressions.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Dict, List, Optional, Set
+from typing import TYPE_CHECKING
 
 from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar, TickEvent
 

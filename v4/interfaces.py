@@ -7,14 +7,26 @@ Strategy components (`v4/strategy/`) remain strictly synchronous & audit-compati
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import date, datetime, time
-from typing import Any, Dict, List, Optional, Tuple, Union
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import date, datetime, time
+from typing import Any
 
 from v4.models import (
-    AccountBalance, ConditionCandidate, EntrySignal, ExecutionMode, ExitSignal,
-    IntradaySnapshot, MarketEvent, MinuteBar, OrderEvent, OrderRequest,
-    Position, SessionSchedule, SymbolFeatures, TickEvent, TradeRecord,
+    AccountBalance,
+    ConditionCandidate,
+    EntrySignal,
+    ExecutionMode,
+    ExitSignal,
+    IntradaySnapshot,
+    MarketEvent,
+    MinuteBar,
+    OrderEvent,
+    OrderRequest,
+    Position,
+    SessionSchedule,
+    SymbolFeatures,
+    TickEvent,
+    TradeRecord,
 )
 
 ExecutionCallback = Callable[[OrderEvent], None | Awaitable[None]]

@@ -1,23 +1,43 @@
 """In-memory fake ports implementing v4/interfaces.py for deterministic unit/integration tests."""
 from __future__ import annotations
 
-from datetime import date, datetime
-from typing import Dict, List, Optional
 from collections.abc import AsyncIterator, Callable
+from datetime import date, datetime
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import (
-    ExecutionCallback, IBrokerPort, IClock, IConditionSearchPort,
-    IMarketDataPort, IRealtimeFeedPort,
+    ExecutionCallback,
+    IBrokerPort,
+    IClock,
+    IConditionSearchPort,
+    IMarketDataPort,
+    IRealtimeFeedPort,
 )
 from v4.models import (
-    AccountBalance, ConditionCandidate, ExecutionMode, IntradaySnapshot, MarketEvent,
-    MinuteBar, OrderEvent, OrderRequest, OrderSide, OrderStatus,
-    Position, SessionSchedule, SymbolFeatures, TickEvent, TradeRecord,
+    AccountBalance,
+    ConditionCandidate,
+    ExecutionMode,
+    IntradaySnapshot,
+    MarketEvent,
+    MinuteBar,
+    OrderEvent,
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    Position,
+    SessionSchedule,
+    SymbolFeatures,
+    TickEvent,
+    TradeRecord,
 )
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
-from v4.strategy import AllWeatherEntryV4, AllWeatherExitV4, AllWeatherScannerV4, CompositeStrategyV4
+from v4.strategy import (
+    AllWeatherEntryV4,
+    AllWeatherExitV4,
+    AllWeatherScannerV4,
+    CompositeStrategyV4,
+)
 
 
 class FakeClock(IClock):

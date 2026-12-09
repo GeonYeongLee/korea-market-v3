@@ -8,14 +8,10 @@ Verifies:
   4. Execution lifecycle logging with order fill slippage (KRW and bp) and latencies.
 """
 import json
-import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-from core.telemetry_writer import AsyncJsonLinesWriter, mask_sensitive_dict
 from core.telemetry import TelemetryManager
+from core.telemetry_writer import AsyncJsonLinesWriter, mask_sensitive_dict
 
 
 def test_mask_sensitive_dict():

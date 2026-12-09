@@ -8,10 +8,9 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, IO, Optional
+from typing import IO, Any
 
 from core.telemetry_writer import _compact_value
-
 from v4.interfaces import IAuditSink
 
 logger = logging.getLogger("korea_market.v4.audit_sink")

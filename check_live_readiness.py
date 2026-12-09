@@ -19,13 +19,13 @@ Usage:
 """
 from __future__ import annotations
 
-import sys
-import time
 import argparse
 import logging
-from pathlib import Path
+import sys
+import time
 from datetime import datetime
-from typing import Dict, Any, List, Optional
+from pathlib import Path
+from typing import Any
 
 # UTF-8 terminal encoding safeguard
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
@@ -40,11 +40,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
-from rich.text import Text
+from rich.table import Table
 
-from config.settings import settings, Settings
+from config.settings import Settings, settings
 from core.auth import TokenManager
 from core.rest_client import KISRestClient
 
@@ -310,6 +309,7 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, dict[str, Any]]:
 async def test_websocket_handshake(cfg: Settings) -> tuple[bool, dict[str, Any]]:
     """Test 7: WebSocket Handshake & Connectivity via v4 KisRealtimeFeed."""
     import asyncio
+
     from v4.adapters.kis.feed import KisRealtimeFeed
 
     t0 = time.time()

@@ -5,7 +5,6 @@ Implements `IClock` without wall-clock sleeps.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
 
 from v4.interfaces import IClock
 

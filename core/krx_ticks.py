@@ -5,7 +5,6 @@ Conforms to statutory KRX equity market price increment regulations.
 from __future__ import annotations
 
 import math
-from typing import Optional
 
 
 def get_krx_tick_size(price: float) -> int:

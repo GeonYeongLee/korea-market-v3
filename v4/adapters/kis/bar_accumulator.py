@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
-from typing import Dict, List, Optional
 
 from v4.models import BarCloseEvent, MinuteBar, TickEvent
 

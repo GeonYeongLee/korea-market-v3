@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
 from v4.models import OrderType

@@ -10,10 +10,9 @@ import logging
 import math
 import os
 from bisect import bisect_left
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
-from typing import Dict, List, Optional, Tuple
-from collections.abc import Iterable
 
 import numpy as np
 import pandas as pd

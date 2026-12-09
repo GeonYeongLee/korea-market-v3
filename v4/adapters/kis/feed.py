@@ -9,9 +9,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
-from datetime import date, time
-from typing import Any, List, Optional, Set
 from collections.abc import AsyncIterator
+from datetime import date, time
+from typing import Any
 
 import websockets
 

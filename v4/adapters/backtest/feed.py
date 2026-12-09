@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
-from datetime import date, datetime, time, timedelta
-from typing import List, Optional, Set
 from collections.abc import AsyncIterator, Callable
+from datetime import date, datetime, time, timedelta
 
 from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.parquet_loader import (

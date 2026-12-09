@@ -5,9 +5,9 @@ Calculates key quant metrics: Net PnL, Win Rate, Profit Factor, MDD, and Expecta
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional
-from rich.table import Table
+
 from rich.panel import Panel
+from rich.table import Table
 
 from v4.models import TradeRecord
 

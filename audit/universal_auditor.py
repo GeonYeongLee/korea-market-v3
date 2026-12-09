@@ -7,20 +7,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import List, Dict, Any, Optional
-from collections.abc import Callable
 
 from rich.table import Table
-from rich.panel import Panel
-from rich.console import Console
 
-from v4.models import AccountBalance, MinuteBar, Position, OrderEvent, OrderStatus, OrderSide
-from v4.strategy.composite import CompositeStrategyV4
-from audit.scanner_verifier import ScannerContractVerifier, ContractCheckResult
+from audit._audit_context import _AuditContext
 from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
 from audit.overnight_verifier import OvernightStrategyVerifier
-from audit._audit_context import _AuditContext
+from audit.scanner_verifier import ContractCheckResult, ScannerContractVerifier
+from v4.models import MinuteBar, OrderEvent, OrderSide, OrderStatus
+from v4.strategy.composite import CompositeStrategyV4
 
 
 @dataclass

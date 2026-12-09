@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
-from typing import Optional
 
 from tests.fakes_v4 import FakeBroker, FakeClock, make_v4_strategy
 from v4.exit_execution import LimitExitTracker, step_down_krx_tick

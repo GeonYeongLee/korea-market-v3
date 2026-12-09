@@ -16,11 +16,12 @@ if sys.platform == "win32":
         pass
 
 import argparse
+
 from rich.console import Console
 from rich.panel import Panel
 
-from core.logging import setup_logger
 from audit.universal_auditor import UniversalStrategyAuditor
+from core.logging import setup_logger
 
 console = Console()
 logger = setup_logger()

@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from typing import Dict, Optional
 
 # KIS Open API condition-search & pacing policy constants
 KIS_PSEARCH_MAX_TPS: float = 1.0  # HHKST03900400 condition-search per-TR limit

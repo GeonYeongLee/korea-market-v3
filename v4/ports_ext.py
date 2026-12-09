@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Dict, List
 
 from v4.market_models import ScreenerCandidate
 from v4.order_models import Position

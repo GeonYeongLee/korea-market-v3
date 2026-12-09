@@ -5,7 +5,6 @@ Maintains strictly point-in-time (`<= minute_dt`) premarket and regular-session 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Dict, List, Optional, Set
 
 from v4.adapters.backtest.parquet_loader import DayBarIndex
 from v4.models import MinuteBar

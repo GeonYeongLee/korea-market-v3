@@ -7,11 +7,20 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import datetime, time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from v4.candidate_gate import process_condition_candidates, run_screener_window
 from v4.forming_bar import update_forming_bar
-from v4.models import BarCloseEvent, ExitSignal, MinuteBar, MinutePulseEvent, OrderStatus, Position, TickEvent, shift_from_0900
+from v4.models import (
+    BarCloseEvent,
+    ExitSignal,
+    MinuteBar,
+    MinutePulseEvent,
+    OrderStatus,
+    Position,
+    TickEvent,
+    shift_from_0900,
+)
 
 if TYPE_CHECKING:
     from v4.runner import UnifiedTradingRunner

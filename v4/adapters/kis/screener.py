@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from core.rest_client import KISRestClient
 from v4.adapters._symbol_filter import is_valid_krx_common_stock

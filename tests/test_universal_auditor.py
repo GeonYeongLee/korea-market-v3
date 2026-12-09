@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
@@ -27,7 +27,6 @@ from v4.models import (
 )
 from v4.strategy.composite import CompositeStrategyV4
 from v4.strategy.factory import build_v4_strategy
-
 
 # ============================================================================
 # 1. Faulty Mock Components (for Verifier Defect Detection Verification)

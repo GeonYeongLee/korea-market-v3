@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from v4.market_rules import KrxEquityMarketRules
 from v4.models import ExecutionMode

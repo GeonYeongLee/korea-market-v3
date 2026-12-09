@@ -7,8 +7,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import replace
-from datetime import date, datetime
-from typing import Dict, List, Optional, Tuple
+from datetime import datetime
 
 from core.krx_symbols import load_market_map
 from v4.adapters._symbol_filter import is_valid_krx_common_stock

@@ -8,7 +8,6 @@ from __future__ import annotations
 import ast
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import List
 
 from audit.scanner_verifier import ContractCheckResult
 from core.krx_ticks import get_krx_tick_size

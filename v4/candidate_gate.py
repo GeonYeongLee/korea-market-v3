@@ -6,13 +6,19 @@ NXT WS TR routing resolution, and immediate disqualification unsubscription.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-from typing import TYPE_CHECKING, Dict, List, Optional
 from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING
 
 from v4.forming_bar import _seed_forming_or_mid_promoted, update_forming_bar
 from v4.interfaces import IAuditSink, IConditionSearchPort, IRealtimeFeedPort
-from v4.models import ConditionCandidate, IntradaySnapshot, MinuteBar, MinutePulseEvent, SymbolFeatures
+from v4.models import (
+    ConditionCandidate,
+    IntradaySnapshot,
+    MinuteBar,
+    MinutePulseEvent,
+    SymbolFeatures,
+)
 from v4.strategy.composite import CompositeStrategyV4
 
 if TYPE_CHECKING:

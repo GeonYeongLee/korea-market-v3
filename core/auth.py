@@ -4,15 +4,16 @@ Handles OAuth 2.0 Access Token & WebSocket Approval Key with atomic file caching
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import hashlib
 import os
 import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
+
 import requests
 
 from config.settings import Settings, settings

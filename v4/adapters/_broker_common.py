@@ -5,9 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
-from typing import Dict, Optional, Tuple
 from collections.abc import Iterable
+from datetime import datetime
 
 from v4.interfaces import ExecutionCallback
 from v4.models import OrderEvent, OrderRequest, OrderSide, OrderStatus, Position, TradeRecord

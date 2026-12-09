@@ -5,13 +5,12 @@ collar-cap slippage defense, and single-fire daily execution.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, time
-from typing import List, Tuple, Any
+from datetime import date, datetime
 
-from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
-from v4.models import MinuteBar, EntrySignal
-from v4.interfaces import IEntryComponent
 from audit.scanner_verifier import ContractCheckResult
+from core.krx_ticks import get_krx_tick_size
+from v4.interfaces import IEntryComponent
+from v4.models import MinuteBar
 
 
 class EntryContractVerifier:

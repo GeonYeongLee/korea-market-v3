@@ -5,12 +5,11 @@ and 15:15 hard timeout liquidation.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, time
-from typing import List, Optional, Any
+from datetime import datetime, time
 
-from v4.models import MinuteBar, Position, ExitSignal, OrderType
-from v4.interfaces import IExitComponent
 from audit.scanner_verifier import ContractCheckResult
+from v4.interfaces import IExitComponent
+from v4.models import MinuteBar, OrderType, Position
 
 
 class ExitContractVerifier:

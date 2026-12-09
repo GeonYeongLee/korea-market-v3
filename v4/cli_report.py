@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import Dict, List
 
 from rich.console import Console
 from rich.panel import Panel

@@ -16,7 +16,7 @@ See `docs/09_KIS_API_TESTING_GUIDE.md` for full templates and rules.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import FrozenSet, Literal, Optional, Tuple
+from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)

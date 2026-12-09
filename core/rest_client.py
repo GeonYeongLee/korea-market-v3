@@ -8,16 +8,16 @@ import logging
 import random
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional
+from typing import Any
+
 import requests
 from requests.adapters import HTTPAdapter
-import numpy as np
 
 from config.settings import Settings, settings
 from core.auth import TokenManager
-from core.rate_limiter import RateLimiter, get_rate_limiter
-from core.krx_ticks import round_to_krx_tick
 from core.krx_symbols import get_nxt_symbols
+from core.krx_ticks import round_to_krx_tick
+from core.rate_limiter import RateLimiter, get_rate_limiter
 from core.telemetry import telemetry
 
 logger = logging.getLogger("kis.rest")

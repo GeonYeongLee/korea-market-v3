@@ -9,7 +9,6 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import time
 from enum import Enum
-from typing import Optional, Tuple
 
 from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
 from v4.order_models import OrderSide, OrderType

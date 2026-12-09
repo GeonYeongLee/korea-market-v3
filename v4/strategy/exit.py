@@ -6,7 +6,7 @@ Smart Step-Up Super Leader holding, and 15:21 Hard Timeout liquidation.
 from __future__ import annotations
 
 from datetime import date, datetime, time
-from typing import Any, Dict, Optional
+from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import IExitComponent
