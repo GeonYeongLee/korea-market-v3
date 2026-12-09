@@ -92,6 +92,7 @@ def _parse_http_error(resp: Any, err: Exception) -> Tuple[Dict[str, Any], str]:
     try:
         body = resp.json() if resp is not None and hasattr(resp, "json") else None
     except Exception:
+        logger.debug("Failed to parse HTTP error response JSON body", exc_info=True)
         body = None
     if isinstance(body, dict) and any(k in body for k in ("rt_cd", "msg_cd", "msg1")):
         return body, f"rt_cd={body.get('rt_cd')} msg_cd={body.get('msg_cd')} msg1={body.get('msg1')}"

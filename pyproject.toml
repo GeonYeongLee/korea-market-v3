@@ -1,0 +1,89 @@
+# Ruff ratchet config: broad select stays on; intentional patterns are exempted
+# globally (PLR0913/DTZ001) or per-file (see per-file-ignores) so they are not
+# permanently red. Remaining UP/PTH/C90 counts are the ratchet backlog for follow-ups.
+# check-only: no autofix in CI/agent loops
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+output-format = "concise"
+src = ["."] # flat layout: root-direct packages (core/, v4/, engine/, ...)
+
+[tool.ruff.lint]
+select = [
+    # 1. 기본 안정성 & 스타일
+    "E",      # pycodestyle 에러
+    "W",      # pycodestyle 경고
+    "F",      # Pyflakes (미사용 import/변수, 미정의 이름)
+    "I",      # isort (import 정렬)
+    "UP",     # pyupgrade (최신 Python 문법)
+    "B",      # flake8-bugbear (잠재적 버그 패턴)
+    "PLE",    # Pylint Error (실제 런타임/로직 오류)
+    "N",      # pep8-naming (camelCase 혼용 방지)
+    "RUF",    # Ruff 전용 규칙
+
+    # 2. 가독성 & 유지보수성
+    "C90",    # mccabe (함수 복잡도 제한)
+    "SIM",    # flake8-simplify (불필요한 중첩/조건 단순화)
+    "RET",    # flake8-return (명확한 return 흐름)
+    "C4",     # flake8-comprehensions (컴프리헨션 최적화)
+    "PIE",    # flake8-pie (불필요한 pass, 중복 구문 제거)
+    "PTH",    # flake8-use-pathlib (os.path 대신 pathlib 통일)
+    "PLR",    # Pylint Refactor (인자/분기/구문 수 제한)
+
+    # 3. AI 에이전트 특화 가드레일
+    "ANN",    # flake8-annotations (타입 힌트 강제)
+    "ARG",    # flake8-unused-arguments (미사용 인자 감지)
+    "BLE",    # flake8-blind-except (무분별한 except Exception 방지)
+    "T20",    # flake8-print (print 대신 logging 유도)
+    "S",      # flake8-bandit (보안 취약 패턴 차단)
+    "DTZ",    # flake8-datetimez (timezone-aware datetime 강제)
+    "ASYNC",  # flake8-async (비동기 내 블로킹 호출 방지)
+    "PT",     # flake8-pytest-style (pytest 작성 패턴 통일)
+]
+
+ignore = [
+    "E501",    # 줄 길이는 포매터에 위임
+    "B008",    # FastAPI Depends() 등 함수 기본값 호출 허용
+    "ANN401",  # 불가피한 Any 타입 허용
+    "PLR2004", # 매직 넘버 과도한 상수화 방지
+    "PLR0911", # RET 조기 반환(Guard Clause) 패턴과 충돌 방지
+    "RUF001",  # 한국어/유니코드 문자열 오탐 방지
+    "RUF002",  # 한국어/유니코드 독스트링 오탐 방지
+    "RUF003",  # 한국어/유니코드 주석 오탐 방지
+    "PLR0913", # too-many-arguments incl. keyword-only config: low signal here
+    "DTZ001",  # naive datetime = documented KST market-time contract
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-args = 6
+max-positional-args = 6 # PLR0917 stays enforced (builders are keyword-only-ed)
+max-branches = 12
+max-statements = 50
+
+[tool.ruff.lint.flake8-unused-arguments]
+ignore-variadic-names = true
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["F401"]
+# tests: exempt from style families (ANN/ARG/PLR/PT/T20/DTZ/S incl. S101 assert)
+"tests/**/*.py" = ["ANN", "ARG", "PLR", "PT", "T20", "DTZ", "S"]
+"audit/**/*.py" = ["DTZ", "BLE001"] # audit harness fixtures
+"v4/interfaces.py" = ["ARG002"] # ABC no-op hooks by design
+"v4/audit_sink.py" = ["ARG002", "BLE001"] # NullAuditSink no-op + isolation boundary
+"v4/adapters/kis/clock.py" = ["ARG002"] # live no-op sync_time contract
+"core/telemetry_writer.py" = ["BLE001"] # telemetry isolation boundary; flush/close now log
+"v4/runner.py" = ["BLE001"] # session-preserving event pump
+"check_live_readiness.py" = ["BLE001", "T20"] # root diagnostic script
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "lf"
+docstring-code-format = true

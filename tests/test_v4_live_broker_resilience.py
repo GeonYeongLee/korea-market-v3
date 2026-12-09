@@ -180,7 +180,8 @@ def test_broker_ws_dedup_partial_sell_pnl_and_sync() -> None:
         broker.handle_execution_notice({"order_no": "B1", "symbol": "005930", "side": "BUY", "qty": 10, "price": 10000.0})
         assert broker.get_position("005930").quantity == 10
 
-        assert await broker.cancel_order("B1", symbol="005930") is False
+        cancel_result = await broker.cancel_order("B1", symbol="005930")
+        assert cancel_result is False
         assert broker.get_position("005930").quantity == 10
 
         await broker.submit_order(OrderRequest("005930", OrderSide.SELL, OrderType.LIMIT, 10, 10500.0))
@@ -281,26 +282,30 @@ def test_broker_cancel_org_no_sell_side_partial_zero_delta_and_open_preserve() -
             {"odno": "ORD_ORG", "pdno": "005930", "tot_ccld_qty": "0", "rmn_qty": "10", "avg_prvs": "0"}
         ]
         await broker.submit_order(OrderRequest("005930", OrderSide.BUY, OrderType.LIMIT, 10, 50000.0, created_at=t0))
-        assert await broker.cancel_order("ORD_ORG", symbol="005930") is False
+        cancel_result = await broker.cancel_order("ORD_ORG", symbol="005930")
+        assert cancel_result is False
         assert client.order_cancel.call_args[0][:2] == ("ORD_ORG", "91252")
         assert client.order_cancel.call_args.kwargs.get("symbol") == "005930"
         assert [o.order_id for o in broker.get_pending_orders()] == ["ORD_ORG"]
         assert not any(e.status == OrderStatus.CANCELLED for e in events)
 
         client.inquire_daily_ccld.side_effect = RuntimeError("ccld timeout")
-        assert await broker.cancel_order("ORD_ORG", symbol="005930") is False
+        cancel_result = await broker.cancel_order("ORD_ORG", symbol="005930")
+        assert cancel_result is False
         assert [o.order_id for o in broker.get_pending_orders()] == ["ORD_ORG"]
         client.inquire_daily_ccld.side_effect = None
 
         # Clean up ORD_ORG via normal cancel
         client.order_cancel.return_value = {"rt_cd": "0"}
-        assert await broker.cancel_order("ORD_ORG", symbol="005930") is True
+        cancel_result = await broker.cancel_order("ORD_ORG", symbol="005930")
+        assert cancel_result is True
 
         # 2. P1-5: cancel_order preserves OrderSide.SELL even when order is only tracked in _order_sides
         client.order_cash_sell.return_value = {"rt_cd": "0", "output": {"ODNO": "S_ONLY"}}
         await broker.submit_order(OrderRequest("005930", OrderSide.SELL, OrderType.LIMIT, 5, 51000.0, created_at=t0))
         broker._pending_orders.pop("S_ONLY", None)
-        assert await broker.cancel_order("S_ONLY", symbol="005930") is True
+        cancel_result = await broker.cancel_order("S_ONLY", symbol="005930")
+        assert cancel_result is True
         assert events[-1].side == OrderSide.SELL and events[-1].status == OrderStatus.CANCELLED
         await executor.drain_order_events()
 
@@ -324,7 +329,8 @@ def test_broker_cancel_org_no_sell_side_partial_zero_delta_and_open_preserve() -
             client.inquire_daily_ccld.return_value = [
                 {"odno": oid, "pdno": sym, "ord_qty": "10", "tot_ccld_qty": "4", "avg_prvs": "10000", "rmn_qty": "0"}
             ]
-            assert await broker.cancel_order(oid, symbol=sym) is False
+            cancel_result = await broker.cancel_order(oid, symbol=sym)
+            assert cancel_result is False
             await executor.drain_order_events()
             ev = events[-1]
             assert ev.status == OrderStatus.CANCELLED and ev.side == side

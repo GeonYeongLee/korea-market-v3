@@ -337,7 +337,7 @@ class TelemetryManager:
         try:
             self.flush_psearch_summary()
         except Exception:
-            pass
+            logger.debug("Failed to flush pending psearch summary", exc_info=True)
         async_writer.flush(timeout=timeout)
 
 

@@ -232,7 +232,9 @@ def test_zero_cash_executor_race_exception_and_cancel_reconcile() -> None:
     st0.on_day_open(d, prev_closes={"005930": 49_000.0}, cash=0.0)
     assert st0.compute_order_quantity(10_000.0, 0.0) == 0
     sig = st0.entry.evaluate_entry("005930", bar0, context_state={"day_open": 50_000.0})
-    assert sig is not None and _run_coro(OrderExecutor(st0, b0, FakeClock(), DailyRiskGuard()).submit_entry_order("005930", bar0, sig)) is None
+    assert sig is not None
+    result = _run_coro(OrderExecutor(st0, b0, FakeClock(), DailyRiskGuard()).submit_entry_order("005930", bar0, sig))
+    assert result is None
     assert "005930" not in st0.entry._entered_symbols_today
 
     st1, b1, f1 = _make_strategy(max_pos=3), FakeBroker(), FakeFeed([])
@@ -246,11 +248,13 @@ def test_zero_cash_executor_race_exception_and_cancel_reconcile() -> None:
     assert pos_ok is not None and "000660" in f1.unsubscribed and "005930" not in st1._pending_buy_symbols and st1._daily_trade_count == 1
     b1.buy_outcomes["035420"] = OrderStatus.REJECTED
     b1.on_submit_hook = lambda _: b1.emit(OrderEvent("o_other", "000660", OrderSide.SELL, OrderStatus.FILLED, dt=dt0))
-    assert _run_coro(ex1.submit_entry_order("035420", bar0, st1.entry.evaluate_entry("035420", MinuteBar("035420", dt0, 50_000.0, 52_600.0, 49_900.0, 52_400.0, 100), context_state={"day_open": 50_000.0}))) is None
+    result = _run_coro(ex1.submit_entry_order("035420", bar0, st1.entry.evaluate_entry("035420", MinuteBar("035420", dt0, 50_000.0, 52_600.0, 49_900.0, 52_400.0, 100), context_state={"day_open": 50_000.0})))
+    assert result is None
     assert "035420" not in st1._pending_buy_symbols and st1._daily_trade_count == 1 and "035420" not in st1.entry._entered_symbols_today
 
     b1.on_submit_hook = lambda _: (_ for _ in ()).throw(RuntimeError("boom"))
-    assert _run_coro(ex1.submit_entry_order("035420", bar0, st1.entry.evaluate_entry("035420", MinuteBar("035420", dt0, 50_000.0, 52_600.0, 49_900.0, 52_400.0, 100), context_state={"day_open": 50_000.0}))) is None
+    result = _run_coro(ex1.submit_entry_order("035420", bar0, st1.entry.evaluate_entry("035420", MinuteBar("035420", dt0, 50_000.0, 52_600.0, 49_900.0, 52_400.0, 100), context_state={"day_open": 50_000.0})))
+    assert result is None
     assert "035420" not in st1._pending_buy_symbols and st1._daily_trade_count == 1 and "035420" not in st1._pending_ref_bars and "035420" not in st1.entry._entered_symbols_today
     _run_coro(ex1.submit_exit_order("005930", pos_ok.quantity, 52_000.0, "TEST", dt0))
     assert "005930" not in st1._pending_sell_symbols

@@ -141,9 +141,12 @@ def reconcile_submit_ack(
         else:
             msg = "WS_EARLY_FILLED" if rem == 0 else "WS_EARLY_PARTIAL_FILL"
         ev = build_fill_event(
-            odno, req.symbol, req.side, status, avg_px, ev_qty, rem, cum_q, req_px, req.quantity,
-            broker._order_cum_comm.get(odno, 0.0), broker._order_cum_tax.get(odno, 0.0),
-            broker._order_cum_pnl.get(odno, 0.0), now_dt, msg, req.client_order_id, req.tag,
+            odno, req.symbol, req.side, status,
+            price=avg_px, delta_qty=ev_qty, unfilled_qty=rem, cum_qty=cum_q,
+            req_price=req_px, req_qty=req.quantity,
+            cum_comm=broker._order_cum_comm.get(odno, 0.0), cum_tax=broker._order_cum_tax.get(odno, 0.0),
+            cum_pnl=broker._order_cum_pnl.get(odno, 0.0), dt=now_dt, msg=msg,
+            client_order_id=req.client_order_id, tag=req.tag,
         )
         if status == OrderStatus.PARTIALLY_FILLED:
             broker._pending_orders[odno] = ev
@@ -179,10 +182,13 @@ def promote_deferred_ws_fill(
         avg_px = broker._order_cum_notional.get(odno, 0.0) / cum_q
         req_px = float(rounded_price or req.price or 0.0)
         ev = build_fill_event(
-            odno, sym, side, status, avg_px, cum_q, rem, cum_q, req_px, req.quantity,
-            broker._order_cum_comm.get(odno, 0.0), broker._order_cum_tax.get(odno, 0.0),
-            broker._order_cum_pnl.get(odno, 0.0), ws_dt or now_dt,
-            "WS_FILL_OVERRIDED_REST_REJECT", req.client_order_id, req.tag,
+            odno, sym, side, status,
+            price=avg_px, delta_qty=cum_q, unfilled_qty=rem, cum_qty=cum_q,
+            req_price=req_px, req_qty=req.quantity,
+            cum_comm=broker._order_cum_comm.get(odno, 0.0), cum_tax=broker._order_cum_tax.get(odno, 0.0),
+            cum_pnl=broker._order_cum_pnl.get(odno, 0.0), dt=ws_dt or now_dt,
+            msg="WS_FILL_OVERRIDED_REST_REJECT",
+            client_order_id=req.client_order_id, tag=req.tag,
         )
         if status == OrderStatus.PARTIALLY_FILLED:
             broker._pending_orders[odno] = ev
@@ -205,9 +211,11 @@ def drain_deferred_ws_fills(broker: Any, symbol: str, side: OrderSide) -> List[O
             broker._early_ws_emitted[odno] = OrderStatus.FILLED
             to_emit.append(
                 build_fill_event(
-                    odno, sym, s, OrderStatus.FILLED, avg_px, cum_q, 0, cum_q, avg_px, cum_q,
-                    broker._order_cum_comm.get(odno, 0.0), broker._order_cum_tax.get(odno, 0.0),
-                    broker._order_cum_pnl.get(odno, 0.0), dt, "WS_EXECUTION_FILLED",
+                    odno, sym, s, OrderStatus.FILLED,
+                    price=avg_px, delta_qty=cum_q, unfilled_qty=0, cum_qty=cum_q,
+                    req_price=avg_px, req_qty=cum_q,
+                    cum_comm=broker._order_cum_comm.get(odno, 0.0), cum_tax=broker._order_cum_tax.get(odno, 0.0),
+                    cum_pnl=broker._order_cum_pnl.get(odno, 0.0), dt=dt, msg="WS_EXECUTION_FILLED",
                     tag=broker._order_tags.get(odno, ""),
                 )
             )
@@ -231,9 +239,11 @@ def reconcile_cancel_ccld(
                 cum_q, cum_c, cum_t, cum_pnl = broker._record_fill_delta(order_id, sym, delta, fp, side, now_dt)
                 st = OrderStatus.PARTIALLY_FILLED if is_open else OrderStatus.FILLED
                 ev_fill = build_fill_event(
-                    order_id, sym, side, st, fp, delta, rmn or 0, cum_q, fp,
-                    cur_req_qty or (cum_q + (rmn or 0)), cum_c, cum_t, cum_pnl,
-                    now_dt, "FILLED_ON_CANCEL_REJECT", tag=broker._order_tags.get(order_id, ""),
+                    order_id, sym, side, st,
+                    price=fp, delta_qty=delta, unfilled_qty=rmn or 0, cum_qty=cum_q,
+                    req_price=fp, req_qty=cur_req_qty or (cum_q + (rmn or 0)),
+                    cum_comm=cum_c, cum_tax=cum_t, cum_pnl=cum_pnl,
+                    dt=now_dt, msg="FILLED_ON_CANCEL_REJECT", tag=broker._order_tags.get(order_id, ""),
                 )
             if is_open and ev_fill is not None:
                 broker._pending_orders[order_id] = ev_fill
@@ -243,11 +253,13 @@ def reconcile_cancel_ccld(
                     if fq >= cur_req_qty > 0:
                         if order_id not in broker._filled_emitted:
                             ev_fill = build_fill_event(
-                                order_id, sym, side, OrderStatus.FILLED, fp, 0, 0, fq, fp,
-                                cur_req_qty, broker._order_cum_comm.get(order_id, 0.0),
-                                broker._order_cum_tax.get(order_id, 0.0),
-                                broker._order_cum_pnl.get(order_id, 0.0),
-                                now_dt, "FILLED_ON_CANCEL_REJECT", tag=broker._order_tags.get(order_id, ""),
+                                order_id, sym, side, OrderStatus.FILLED,
+                                price=fp, delta_qty=0, unfilled_qty=0, cum_qty=fq,
+                                req_price=fp, req_qty=cur_req_qty,
+                                cum_comm=broker._order_cum_comm.get(order_id, 0.0),
+                                cum_tax=broker._order_cum_tax.get(order_id, 0.0),
+                                cum_pnl=broker._order_cum_pnl.get(order_id, 0.0),
+                                dt=now_dt, msg="FILLED_ON_CANCEL_REJECT", tag=broker._order_tags.get(order_id, ""),
                             )
                     else:
                         cancel_info = ("CANCELLED_PARTIAL_CONFIRMED_BY_CCLD", fq)
@@ -292,6 +304,9 @@ def apply_ws_execution_notice(broker: Any, notice: Dict[str, Any], now_dt: datet
             broker._early_ws_emitted[odno] = status
         tag = broker._order_tags.get(odno, "")
     return build_fill_event(
-        odno, sym, side, status, px, delta, rem, cum_q, px, req_qty or cum_q,
-        cum_c, cum_t, cum_pnl, now_dt, f"WS_EXECUTION_{status.value}", tag=tag,
+        odno, sym, side, status,
+        price=px, delta_qty=delta, unfilled_qty=rem, cum_qty=cum_q,
+        req_price=px, req_qty=req_qty or cum_q,
+        cum_comm=cum_c, cum_tax=cum_t, cum_pnl=cum_pnl,
+        dt=now_dt, msg=f"WS_EXECUTION_{status.value}", tag=tag,
     )

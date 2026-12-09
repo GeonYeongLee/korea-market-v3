@@ -41,6 +41,7 @@ class BacktestScreenerAdapter(IScreenerPort):
                 for s, v in load_market_map().items()
             }
         except Exception:
+            logger.debug("Failed to load market map for screener name filtering; continuing without names", exc_info=True)
             self._name_map = {}
 
     def _find_cutoff_row(self, day_idx: DayBarIndex, as_of: datetime) -> int:

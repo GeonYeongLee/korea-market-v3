@@ -183,6 +183,7 @@ def parse_ws_control_frame(raw: str) -> Dict[str, Any]:
     try:
         data = json.loads(raw)
     except Exception:
+        logger.debug("Failed to parse WS control frame as JSON; ignoring frame", exc_info=True)
         return {}
     tr_id = str(data.get("header", {}).get("tr_id") or "")
     if tr_id == "PINGPONG":

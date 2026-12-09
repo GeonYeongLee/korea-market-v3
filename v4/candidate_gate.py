@@ -40,8 +40,8 @@ def resolve_is_nxt(
 
 
 def _emit_gate(
-    audit_sink: Optional[IAuditSink], as_of: datetime, symbol: str, seq: str,
-    passed: bool, reason: str, day_open: float, krx_day_low: float,
+    audit_sink: Optional[IAuditSink], as_of: datetime, symbol: str, *,
+    seq: str, passed: bool, reason: str, day_open: float, krx_day_low: float,
     cum_turnover: float, eff_min_to: float, is_nxt: Optional[bool],
     strategy: Optional[CompositeStrategyV4] = None,
 ) -> None:
@@ -176,10 +176,10 @@ async def process_condition_candidates(
             or (need_snapshot and snapshot is None and (known_day_open <= 0.0 or known_day_low <= 0.0))
         ):
             _emit_gate(
-                audit_sink, as_of, sym, eff_seq, False, "SNAPSHOT_UNAVAILABLE",
-                known_day_open,
-                known_day_low,
-                cum_turnover, eff_min_to, is_nxt, strategy,
+                audit_sink, as_of, sym, seq=eff_seq, passed=False, reason="SNAPSHOT_UNAVAILABLE",
+                day_open=known_day_open,
+                krx_day_low=known_day_low,
+                cum_turnover=cum_turnover, eff_min_to=eff_min_to, is_nxt=is_nxt, strategy=strategy,
             )
             continue
 
@@ -204,7 +204,7 @@ async def process_condition_candidates(
 
         if passed_eval:
             if not await feed.subscribe(sym, is_nxt=is_nxt):
-                _emit_gate(audit_sink, as_of, sym, eff_seq, False, "WS_CAP_FULL", day_open, krx_day_low, cum_turnover, eff_min_to, is_nxt, strategy)
+                _emit_gate(audit_sink, as_of, sym, seq=eff_seq, passed=False, reason="WS_CAP_FULL", day_open=day_open, krx_day_low=krx_day_low, cum_turnover=cum_turnover, eff_min_to=eff_min_to, is_nxt=is_nxt, strategy=strategy)
                 continue
             aborted = _is_poll_aborted(strategy, should_abort)
             if aborted or _is_symbol_ineligible(strategy, sym, ignore_disqualified=was_disqualified):
@@ -217,7 +217,7 @@ async def process_condition_candidates(
                 if aborted:
                     return
                 continue
-            _emit_gate(audit_sink, as_of, sym, eff_seq, True, "PASSED", day_open, krx_day_low, cum_turnover, eff_min_to, is_nxt, strategy)
+            _emit_gate(audit_sink, as_of, sym, seq=eff_seq, passed=True, reason="PASSED", day_open=day_open, krx_day_low=krx_day_low, cum_turnover=cum_turnover, eff_min_to=eff_min_to, is_nxt=is_nxt, strategy=strategy)
             if day_open > 0.0:
                 strategy.entry.register_day_open(sym, day_open)
             strategy._active_candidates.add(sym)
@@ -227,7 +227,7 @@ async def process_condition_candidates(
             reason = strategy.scanner.get_reject_reason(sym) or "REJECTED"
             if turnover_certain_fail and reason == "SAME_BAR_MISS":
                 reason = "TURNOVER_LOW"
-            _emit_gate(audit_sink, as_of, sym, eff_seq, False, reason, day_open, krx_day_low, cum_turnover, eff_min_to, is_nxt, strategy)
+            _emit_gate(audit_sink, as_of, sym, seq=eff_seq, passed=False, reason=reason, day_open=day_open, krx_day_low=krx_day_low, cum_turnover=cum_turnover, eff_min_to=eff_min_to, is_nxt=is_nxt, strategy=strategy)
             if (
                 strategy.scanner.is_disqualified(sym)
                 and sym in feed.active_symbols()

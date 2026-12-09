@@ -198,8 +198,8 @@ def build_sell_trade_record(
 
 
 def build_fill_event(
-    order_id: str, symbol: str, side: OrderSide, status: OrderStatus, price: float,
-    delta_qty: int, unfilled_qty: int, cum_qty: int, req_price: float, req_qty: int,
+    order_id: str, symbol: str, side: OrderSide, status: OrderStatus, *,
+    price: float, delta_qty: int, unfilled_qty: int, cum_qty: int, req_price: float, req_qty: int,
     cum_comm: float, cum_tax: float, cum_pnl: float, dt: datetime, msg: str,
     client_order_id: str = "", tag: str = "",
 ) -> OrderEvent:

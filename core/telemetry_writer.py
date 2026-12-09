@@ -75,11 +75,27 @@ class AsyncJsonLinesWriter:
             logger.debug(f"Failed to write record to {file_path}: {e}")
 
     def flush(self, timeout: float = 2.0) -> None:
-        """Blocks until all queued records are flushed to disk."""
+        """Blocks until all queued records are flushed to disk, at most ``timeout`` seconds.
+
+        ``timeout <= 0`` returns immediately (best-effort/no-wait). If the queue
+        does not drain within the budget, a warning is logged instead of blocking
+        forever (which the previous unbounded ``queue.join()`` could do).
+        """
+        if timeout is None or timeout <= 0:
+            return
         try:
-            self._queue.join()
+            joiner = threading.Thread(
+                target=self._queue.join, daemon=True, name="AsyncTelemetryWriterFlush"
+            )
+            joiner.start()
+            joiner.join(timeout=timeout)
+            if joiner.is_alive():
+                logger.warning(
+                    "Telemetry flush timed out after %.3fs with %d unfinished task(s) pending",
+                    timeout, self._queue.unfinished_tasks,
+                )
         except Exception:
-            pass
+            logger.debug("Telemetry flush failed", exc_info=True)
 
     def close(self, timeout: float = 2.0) -> None:
         """Flushes remaining items and stops the background thread."""
@@ -89,13 +105,13 @@ class AsyncJsonLinesWriter:
         try:
             self.flush(timeout=timeout)
         except Exception:
-            pass
+            logger.debug("Telemetry flush during close failed", exc_info=True)
         if self._worker_thread and self._worker_thread.is_alive():
             try:
                 self._queue.put_nowait(None)
                 self._worker_thread.join(timeout=timeout)
             except Exception:
-                pass
+                logger.debug("Telemetry worker stop during close failed", exc_info=True)
 
 
 def _compact_value(value: Any) -> Any:

@@ -167,7 +167,7 @@ class KisRealtimeFeed(IRealtimeFeedPort):
             try:
                 await self._ws.close()
             except Exception:
-                pass
+                logger.debug("Failed to close KIS WebSocket during shutdown", exc_info=True)
             self._ws = None
 
     async def stop(self) -> None:

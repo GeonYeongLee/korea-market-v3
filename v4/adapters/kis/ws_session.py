@@ -192,6 +192,7 @@ async def run_pulse_and_watchdog_loop(feed: Any) -> None:
                         try:
                             pending = feed.broker.get_pending_orders()
                         except Exception:
+                            logger.debug("broker.get_pending_orders() failed; treating as no pending orders", exc_info=True)
                             pending = []
                         if pending:
                             last_housekeep_mono = now_mono

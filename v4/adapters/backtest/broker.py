@@ -156,9 +156,16 @@ class BacktestBrokerAdapter(IBrokerPort):
             self._fill_buy(oid, req, exec_price, bar.dt, submitted_at, "FILLED_CLOSE_AUCTION")
 
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
+        ev_dt = req.created_at or self.current_dt
+        if ev_dt is None:
+            raise ValueError(
+                "BacktestBrokerAdapter.submit_order requires a deterministic timestamp: "
+                "set req.created_at or drive current_dt via on_tick/on_bar first "
+                "(wall-clock time must never leak into backtest replay)"
+                f" (symbol={req.symbol!r}, side={req.side!r})"
+            )
         oid = req.client_order_id or f"ord_{self._order_seq}"
         self._order_seq += 1
-        ev_dt = req.created_at or self.current_dt or datetime.now()
 
         if req.is_auction and req.side == OrderSide.BUY:
             limit_px = float(req.price or 0.0)
@@ -222,6 +229,17 @@ class BacktestBrokerAdapter(IBrokerPort):
         return ev
 
     async def cancel_order(self, order_id: str, symbol: str = "") -> bool:
+        pend = self.pending_orders.get(order_id)
+        if pend is None:
+            return False
+        cancel_dt = self.current_dt or pend.dt or pend.submitted_at
+        if cancel_dt is None:
+            raise ValueError(
+                "BacktestBrokerAdapter.cancel_order requires a deterministic timestamp: "
+                "current_dt, pend.dt, and pend.submitted_at are all None "
+                "(wall-clock time must never leak into backtest replay)"
+                f" (order_id={order_id!r}, symbol={pend.symbol!r})"
+            )
         pend = self.pending_orders.pop(order_id, None)
         req_entry = self._pending_reqs.pop(order_id, None)
         if req_entry is not None:
@@ -230,7 +248,7 @@ class BacktestBrokerAdapter(IBrokerPort):
             return False
         self._emit_event(OrderEvent(
             order_id=pend.order_id, symbol=pend.symbol, side=pend.side, status=OrderStatus.CANCELLED,
-            cum_filled_quantity=pend.cum_filled_quantity, dt=self.current_dt or datetime.now(),
+            cum_filled_quantity=pend.cum_filled_quantity, dt=cancel_dt,
             submitted_at=pend.submitted_at, client_order_id=pend.client_order_id,
             message="CANCELLED", tag=pend.tag, strategy_id=pend.strategy_id,
         ))
