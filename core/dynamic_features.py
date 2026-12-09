@@ -99,7 +99,14 @@ class DynamicFeatureProvider:
             df = dataset.to_table(columns=cols, filter=filt).to_pandas()
             if not df.empty:
                 return df
-        except (ImportError, OSError, ValueError, KeyError, AttributeError) as e:
+        except (
+            ImportError,
+            OSError,
+            ValueError,
+            KeyError,
+            AttributeError,
+            TypeError,
+        ) as e:
             logger.debug(
                 f"Predicate pushdown fallback to full read for {self.daily_file}: {e}",
                 exc_info=True,

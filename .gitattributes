@@ -2,3 +2,6 @@
 # working tree on every platform; pin it here so Windows autocrlf checkouts
 # do not flip files back to CRLF and re-break `ruff format --check`.
 * text=auto eol=lf
+# Windows batch scripts must stay CRLF to execute correctly.
+*.bat text eol=crlf
+*.cmd text eol=crlf

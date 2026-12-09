@@ -6,6 +6,7 @@ Provides bidirectional lookup (symbol -> name, name -> symbol) with caching.
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
@@ -100,6 +101,7 @@ def refresh_krx_symbols(force_download: bool = False) -> dict[str, str]:
                 IndexError,
                 AttributeError,
                 zipfile.BadZipFile,
+                http.client.IncompleteRead,
             ) as e:
                 logger.debug(f"Could not download {market} master from KIS: {e}")
 
@@ -200,6 +202,7 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
             IndexError,
             AttributeError,
             zipfile.BadZipFile,
+            http.client.IncompleteRead,
         ) as e:
             logger.debug(f"Could not download {market} master from KIS: {e}")
 

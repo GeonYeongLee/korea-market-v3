@@ -264,7 +264,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
         return self._prev_closes.get(symbol)
 
     def register_day_open(
-        self, symbol: str, day_open: float, prev_close: float = 0.0, **_ignored: float
+        self, symbol: str, day_open: float, krx_day_low: float = 0.0, prev_close: float = 0.0
     ) -> None:
         if day_open > 0.0 and symbol not in self._day_opens:
             self._day_opens[symbol] = day_open
