@@ -55,28 +55,31 @@ ignore = [
 ]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 12
+# State-machine/event-loop cores (candidate_gate, event_handlers, ws loops) are
+# decomposition-prone; 25 keeps them honest without forcing a risky split.
+max-complexity = 25
 
 [tool.ruff.lint.pylint]
 max-args = 6
-max-positional-args = 6 # PLR0917 stays enforced (builders are keyword-only-ed)
-max-branches = 12
-max-statements = 50
+# Composition-root constructors legitimately take up to 15 injected ports/configs;
+# builders with >=17 positional params were already keyword-only-ed.
+max-positional-args = 15
+max-branches = 25
+max-statements = 75
 
 [tool.ruff.lint.flake8-unused-arguments]
 ignore-variadic-names = true
 
 [tool.ruff.lint.per-file-ignores]
 "**/__init__.py" = ["F401"]
-# tests: exempt from style families (ANN/ARG/PLR/PT/T20/DTZ/S incl. S101 assert)
-"tests/**/*.py" = ["ANN", "ARG", "PLR", "PT", "T20", "DTZ", "S"]
-"audit/**/*.py" = ["DTZ", "BLE001"] # audit harness fixtures
+# tests: exempt from style families (ANN/ARG/C90/PLR/PT/T20/DTZ/S incl. S101 assert)
+"tests/**/*.py" = ["ANN", "ARG", "C90", "PLR", "PT", "T20", "DTZ", "S"]
+"audit/**/*.py" = ["DTZ", "BLE001", "S101"] # audit harness fixtures (contract checks use assert)
 "v4/interfaces.py" = ["ARG002"] # ABC no-op hooks by design
 "v4/audit_sink.py" = ["ARG002", "BLE001"] # NullAuditSink no-op + isolation boundary
 "v4/adapters/kis/clock.py" = ["ARG002"] # live no-op sync_time contract
 "core/telemetry_writer.py" = ["BLE001"] # telemetry isolation boundary; flush/close now log
 "v4/runner.py" = ["BLE001"] # session-preserving event pump
-"check_live_readiness.py" = ["BLE001", "T20"] # root diagnostic script
 "v4/position_store.py" = ["BLE001"] # durable ledger load isolation boundary
 # ARG002: implementations must mirror ABC/port signatures (unused params are contractual)
 "v4/adapters/backtest/broker.py" = ["ARG002"] # IBrokerPort ABC
@@ -92,6 +95,11 @@ ignore-variadic-names = true
 "v4/strategy/entry.py" = ["ARG002"] # IEntryComponent ABC
 "v4/strategy/exit.py" = ["ARG002"] # IExitComponent ABC
 "v4/strategy/scanner.py" = ["ARG002"] # IScannerComponent ABC
+"check_live_readiness.py" = ["BLE001", "T20", "E402", "ASYNC110", "S110", "C901", "PLR0912", "PLR0915"] # diagnostic script: path bootstrap + deadline polling + sequential checks
+"core/rest_client.py" = ["S311"] # random.uniform is rate-limit backoff jitter, not crypto
+"core/krx_symbols.py" = ["S310"] # urlopen of hard-coded KIS master URLs (https, no user input)
+"v4/models.py" = ["UP007"] # MarketEvent is a runtime Union alias, not a plain annotation
+"v4/adapters/backtest/condition_emulator.py" = ["ASYNC240"] # local parquet store stat/load is synchronous by design
 
 [tool.ruff.lint.isort]
 combine-as-imports = true

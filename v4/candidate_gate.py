@@ -246,7 +246,8 @@ async def process_condition_candidates(
 
 async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> None:
     """Runs cross-sectional screener scan and submits auction EntrySignals (retries up to 3x)."""
-    assert runner.screener is not None
+    if runner.screener is None:
+        raise RuntimeError("run_screener_window requires runner.screener to be configured")
     runner._screener_attempts += 1
     try:
         raw_candidates = await runner.screener.scan_universe(as_of=ev.dt, max_candidates=30)

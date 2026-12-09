@@ -530,17 +530,20 @@ def test_ws_session_pingpong_auto_cni_subscribe_and_watchdog() -> None:
             f_loop._running = True
             sent_subs: list[tuple[str, str]] = []
 
-            async def _fake_sub(sym: str, tr_id: str, tr_type: str, key: str) -> None:
-                sent_subs.append((sym, tr_id))
+            async def _fake_sub(sym: str, tr_id: str, tr_type: str, key: str, _sent=sent_subs) -> None:
+                _sent.append((sym, tr_id))
 
             f_loop._send_ws_sub = _fake_sub  # type: ignore[method-assign]
 
             class _FakeWs:
+                def __init__(self, _loop=f_loop):
+                    self._loop = _loop
+
                 def __aiter__(self):
                     return self
 
                 async def __anext__(self):
-                    f_loop._running = False
+                    self._loop._running = False
                     raise StopAsyncIteration
 
             class _FakeWsMod:
