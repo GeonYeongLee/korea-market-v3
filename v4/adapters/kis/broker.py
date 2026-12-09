@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 from datetime import datetime
 from typing import Any
@@ -246,24 +247,55 @@ class KisLiveBrokerAdapter(IBrokerPort):
         bal = await asyncio.to_thread(self.client.get_balance)
         if not isinstance(bal, dict) or ("holdings" not in bal and "summary" not in bal):
             return
+        orderable_cash: float | None = None
         fn = getattr(self.client, "inquire_psbl_order", None)
         if callable(fn):
             try:
                 psbl = await asyncio.to_thread(fn)
-                if isinstance(psbl, dict) and psbl.get("ord_psbl_cash") not in (None, ""):
-                    bal = {
-                        **bal,
-                        "summary": {
-                            **(bal.get("summary") or {}),
-                            "ord_psbl_cash": psbl["ord_psbl_cash"],
-                        },
-                    }
+                if isinstance(psbl, dict):
+                    if psbl.get("ord_psbl_cash") not in (None, ""):
+                        bal = {
+                            **bal,
+                            "summary": {
+                                **(bal.get("summary") or {}),
+                                "ord_psbl_cash": psbl["ord_psbl_cash"],
+                            },
+                        }
+                    # Sizing basis WITHOUT margin credit. Official KIS semantics:
+                    # 미수 사용 X -> `nrcvb_buy_amt` (미수없는매수금액, the no-margin
+                    # max buy amount); 미수 사용 O -> `max_buy_amt` (최대매수금액,
+                    # assumes margin use). This account must not size on margin,
+                    # so prefer `nrcvb_buy_amt` and use `max_buy_amt` only as a
+                    # fallback when nrcvb_buy_amt is missing/blank/unparseable.
+                    # Queried via the default inquire_psbl_order() context (symbol
+                    # 005930, price 0), so the amount is truncated to that
+                    # symbol/price context — still the best account-level proxy,
+                    # and authoritative when present even if smaller than deposit
+                    # cash (it is KIS's own max-buy computation). If both fields
+                    # are missing/blank/unparseable, orderable_cash stays None and
+                    # sizing falls back to cash.
+                    for key in ("nrcvb_buy_amt", "max_buy_amt"):
+                        raw = psbl.get(key)
+                        if raw is None or str(raw).strip() == "":
+                            continue
+                        try:
+                            parsed = float(raw)
+                        except (TypeError, ValueError):
+                            continue
+                        if not math.isfinite(parsed) or parsed < 0.0:
+                            continue
+                        orderable_cash = parsed
+                        break
             except Exception as exc:
                 logger.warning("inquire_psbl_order failed: %s", exc, exc_info=True)
         with self._lock:
             self._latest_balance = reconcile_balance_state(
-                self._positions, bal, self.initial_capital, now_dt
+                self._positions, bal, self.initial_capital, now_dt, orderable_cash=orderable_cash
             )
+            if orderable_cash is not None and self._latest_balance.cash > 0.0:
+                cash = self._latest_balance.cash
+                if abs(orderable_cash - cash) / cash > 0.01:
+                    logger.info("sizing basis: orderable=%s cash=%s", orderable_cash, cash)
 
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
         now_dt = req.created_at or self.clock.now()

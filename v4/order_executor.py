@@ -162,7 +162,7 @@ class OrderExecutor:
             )
         ):
             bal = self.broker.get_balance()
-            self.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
+            self.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
         if self.position_store is not None and ev.status == OrderStatus.FILLED:
             self.position_store.save(getattr(self.broker, "inner", self.broker).get_positions())
         return True
@@ -200,7 +200,9 @@ class OrderExecutor:
     ) -> Position | None:
         bal = self.broker.get_balance()
         reserved = sum(self._reserved_buy_notional.values())
-        avail_cash = max(0.0, bal.cash - reserved) if bal is not None else None
+        # Hard cap against over-ordering: size against the KIS max-orderable
+        # basis (bal.sizing_cash) minus this executor's reserved buy notional.
+        avail_cash = max(0.0, bal.sizing_cash - reserved) if bal is not None else None
         override_notional = signal.metadata.get("slot_notional_override")
         qty = self.strategy.compute_order_quantity(
             signal.collar_cap_price, avail_cash, target_notional=override_notional

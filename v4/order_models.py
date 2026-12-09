@@ -158,12 +158,25 @@ class Position:
 
 @dataclass(slots=True)
 class AccountBalance:
-    """Account cash & mark-to-market equity snapshot."""
+    """
+    Account cash & mark-to-market equity snapshot.
+
+    `cash` is deposit cash (`ord_psbl_cash`/`dnca_tot_amt`) used for reporting/MTM.
+    `orderable_cash` is the KIS max-orderable basis (`nrcvb_buy_amt` preferred,
+    `max_buy_amt` fallback-only) used only for live sizing; `None`
+    (backtest/fakes/unavailable) falls back to `cash`.
+    """
 
     total_equity: float
     cash: float
     positions: dict[str, Position] = field(default_factory=dict)
     initial_capital: float = 0.0
+    orderable_cash: float | None = None
+
+    @property
+    def sizing_cash(self) -> float:
+        """Sizing basis: KIS max-orderable amount when present, else deposit cash."""
+        return self.orderable_cash if self.orderable_cash is not None else self.cash
 
 
 @dataclass(slots=True)

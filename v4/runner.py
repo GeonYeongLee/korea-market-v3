@@ -134,7 +134,9 @@ class UnifiedTradingRunner:
             if can_poll_conditions(self, now_dt):
                 if self.strategy._daily_trade_count == 0 and not self.broker.get_positions():
                     bal = self.broker.get_balance()
-                    self.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
+                    self.strategy.refresh_effective_capital(
+                        bal.sizing_cash if bal is not None else None
+                    )
                 seq = resolve_condition_seq(self._market_open_time, now_dt)
                 cycle_start = pytime.monotonic()
                 calls_before = int(getattr(self.condition_search, "rest_call_count", 0))

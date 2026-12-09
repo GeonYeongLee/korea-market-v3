@@ -366,9 +366,17 @@ REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
         ),
         mock_payload={
             "rt_cd": "0",
-            "output": {"ord_psbl_cash": "4210663", "nrcvb_buy_amt": "4210663"},
+            "output": {
+                "ord_psbl_cash": "762151",
+                "nrcvb_buy_amt": "4285142",
+                "max_buy_amt": "4285142",
+            },
         },
-        verify_result=lambda res: _assert(res["ord_psbl_cash"] == "4210663"),
+        verify_result=lambda res: _assert(
+            res["ord_psbl_cash"] == "762151"
+            and res["nrcvb_buy_amt"] == "4285142"
+            and res["max_buy_amt"] == "4285142"
+        ),
     ),
 )
 

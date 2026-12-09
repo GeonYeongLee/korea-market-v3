@@ -164,7 +164,11 @@ class CompositeStrategyV4:
         return d
 
     def refresh_effective_capital(self, available_cash: float | None) -> None:
-        """Recomputes slot notional from current cash (capped at simple-interest total_capital)."""
+        """
+        Recomputes slot notional from the available sizing basis (capped at
+        simple-interest total_capital). Callers pass `AccountBalance.sizing_cash`
+        (KIS max-orderable amount when present, else deposit cash).
+        """
         if available_cash is not None and available_cash > 0.0:
             self.effective_capital = (
                 available_cash * 0.995
@@ -220,6 +224,10 @@ class CompositeStrategyV4:
 
         slots = self.base_max_daily_positions if not self.dynamic_slots else max(1, self.base_slots)
         self.max_daily_positions = max(0, slots)
+        # `cash` here keeps deposit-cash semantics (reporting/day-open balance).
+        # Live sizing to the KIS max-orderable basis happens when the runner
+        # refreshes effective capital from broker balance (bal.sizing_cash)
+        # before entries; on_day_open signature/semantics are unchanged.
         self.refresh_effective_capital(cash)
 
         m_open = session.market_open_time if session is not None else time(9, 0)

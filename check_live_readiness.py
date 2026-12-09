@@ -128,6 +128,18 @@ def test_balance(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
 
         ord_cash = psbl.get("ord_psbl_cash") if isinstance(psbl, dict) else None
         cash = float(ord_cash if ord_cash not in (None, "") else summary.get("dnca_tot_amt", 0.0))
+
+        def _psbl_amount(key: str) -> float | None:
+            raw = psbl.get(key) if isinstance(psbl, dict) else None
+            if raw is None or str(raw).strip() == "":
+                return None
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                return None
+
+        nrcvb_buy_amt = _psbl_amount("nrcvb_buy_amt")
+        max_buy_amt = _psbl_amount("max_buy_amt")
         tot_equity = float(summary.get("tot_evlu_amt", 0.0))
         eval_pnl = float(summary.get("evlu_pfls_smtl_amt", 0.0))
         scts_evlu = float(summary.get("scts_evlu_amt", 0.0))
@@ -136,6 +148,8 @@ def test_balance(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
             "status": "PASS",
             "latency_ms": round(t_el, 1),
             "cash": cash,
+            "nrcvb_buy_amt": nrcvb_buy_amt,
+            "max_buy_amt": max_buy_amt,
             "tot_equity": tot_equity,
             "eval_pnl": eval_pnl,
             "scts_evlu": scts_evlu,
@@ -455,8 +469,24 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
         scts = bal_res["scts_evlu"]
         holdings = bal_res["holdings"]
 
+        nrcvb_buy_amt = bal_res.get("nrcvb_buy_amt")
+        max_buy_amt = bal_res.get("max_buy_amt")
+        # No-margin priority: nrcvb_buy_amt (미수없는매수금액) is the sizing basis;
+        # max_buy_amt is fallback-only (it assumes margin use).
+        sizing_basis = nrcvb_buy_amt if nrcvb_buy_amt is not None else max_buy_amt
+        orderable_note = (
+            f"최대주문금액: {sizing_basis:,.0f}원"
+            if sizing_basis is not None
+            else "최대주문금액: 조회 불가(예수금 기준 폴백)"
+        )
         cap_note = f"단리 1,000만 원 고정 운용 기준 (가용현금: {cash:,.0f}원)"
-        checklist.append(("계좌 잔고 & 예수금 조회", "PASS", f"예수금: {cash:,.0f}원 ({cap_note})"))
+        checklist.append(
+            (
+                "계좌 잔고 & 예수금 조회",
+                "PASS",
+                f"예수금: {cash:,.0f}원 / {orderable_note} ({cap_note})",
+            )
+        )
         console.print(f"  [green]✓[/green] 잔고 조회 성공 ({bal_res['latency_ms']}ms)")
 
         t_bal = Table(title="[계좌 자산 현황 요약]", title_style="bold cyan")
@@ -468,6 +498,11 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
             "D+2 예수금 (가용 현금)",
             f"{cash:,.0f} 원",
             f"전략 배팅 자본: [bold green]{cap_note}[/bold green]",
+        )
+        t_bal.add_row(
+            "최대 주문가능금액 (사이징 기준)",
+            f"{sizing_basis:,.0f} 원" if sizing_basis is not None else "조회 불가",
+            "KIS nrcvb_buy_amt (미수없음, max_buy_amt 폴백), 1,000만 원 상한 적용",
         )
         t_bal.add_row("유가증권 평가금액", f"{scts:,.0f} 원", "보유 주식 평가액")
         t_bal.add_row("총 평가금액 (Total Equity)", f"{tot_eq:,.0f} 원", "순자산 합계")

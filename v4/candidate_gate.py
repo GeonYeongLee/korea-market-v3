@@ -344,7 +344,7 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         return
     runner._screener_ran_today = True
     bal = runner.broker.get_balance()
-    runner.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
+    runner.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
     planned = runner.strategy.plan_screener_entries(raw_candidates, ev.dt)
     if not planned:
         runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=len(raw_candidates))

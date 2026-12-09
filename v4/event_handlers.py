@@ -144,7 +144,9 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         and runner.strategy.scanner.start_time <= ev.time <= runner.strategy.scanner.end_time
     ):
         bal = runner.broker.get_balance()
-        runner.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
+        # Sizing basis: KIS max-orderable amount when present (bal.sizing_cash),
+        # else deposit cash. Backtest/fakes have orderable_cash=None -> cash.
+        runner.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
 
     if runner.is_live_tick_driven:
         for sig, cancel_sells in runner.strategy.exit_policy.planned_live_exit_actions(

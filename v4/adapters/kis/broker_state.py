@@ -68,12 +68,22 @@ def apply_fill_state(
         if side == OrderSide.BUY
         else (cash + price * qty - comm - tax)
     )
+    # Carry the KIS max-orderable basis across fills with the same cash rule, so
+    # multi-slot sizing stays on the orderable basis until the next _refresh_balance.
+    orderable_cash: float | None = None
+    if latest_balance is not None and latest_balance.orderable_cash is not None:
+        orderable_cash = (
+            max(0.0, latest_balance.orderable_cash - price * qty - comm)
+            if side == OrderSide.BUY
+            else (latest_balance.orderable_cash + price * qty - comm - tax)
+        )
     pos_val = sum(p.current_price * p.quantity for p in positions.values())
     balance = AccountBalance(
         total_equity=cash + pos_val,
         cash=cash,
         positions=dict(positions),
         initial_capital=initial_capital,
+        orderable_cash=orderable_cash,
     )
     return trade_seq, balance, comm, tax, net_pnl
 
@@ -83,8 +93,17 @@ def reconcile_balance_state(
     bal: dict[str, Any] | None,
     initial_capital: float,
     now_dt: datetime,
+    *,
+    orderable_cash: float | None = None,
 ) -> AccountBalance:
-    """Reconciles `get_balance()` holdings (`output1`) and cash/equity (`output2`) into `positions`."""
+    """
+    Reconciles `get_balance()` holdings (`output1`) and cash/equity (`output2`) into `positions`.
+
+    `cash` derivation is unchanged (`ord_psbl_cash` priority, then `dnca_tot_amt`).
+    `orderable_cash` is the separate KIS max-orderable sizing basis
+    (`nrcvb_buy_amt` preferred, `max_buy_amt` fallback-only); when `None`,
+    `AccountBalance.sizing_cash` falls back to `cash`.
+    """
     holdings = (bal or {}).get("holdings", []) or []
     summary = (bal or {}).get("summary", {}) or {}
 
@@ -132,7 +151,11 @@ def reconcile_balance_state(
             positions.pop(code, None)
 
     return AccountBalance(
-        total_equity=equity, cash=cash, positions=dict(positions), initial_capital=initial_capital
+        total_equity=equity,
+        cash=cash,
+        positions=dict(positions),
+        initial_capital=initial_capital,
+        orderable_cash=orderable_cash,
     )
 
 

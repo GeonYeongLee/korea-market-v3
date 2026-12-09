@@ -34,6 +34,7 @@ from v4.adapters.kis.broker_state import reconcile_balance_state
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.interfaces import IAuditSink
 from v4.models import (
+    EntrySignal,
     OrderEvent,
     OrderRequest,
     OrderSide,
@@ -744,3 +745,116 @@ def test_composite_balance_rejection_locks_symbol_without_retry_spam() -> None:
     assert strat._daily_trade_count == 0
     assert strat.is_locked_out("430690") is True
     assert strat.effective_capital == pytest.approx(2_000_000.0 * 0.995)
+
+
+def test_reconcile_balance_state_orderable_sizing_basis() -> None:
+    """Cash stays ord_psbl_cash; sizing_cash prefers the psbl-derived orderable basis."""
+    t0 = datetime(2026, 12, 10, 15, 40, 0)
+    bal = reconcile_balance_state(
+        {},
+        {
+            "holdings": [],
+            "summary": {"ord_psbl_cash": "762151", "dnca_tot_amt": "9999999"},
+        },
+        10_000_000.0,
+        t0,
+        orderable_cash=4_285_142.0,
+    )
+    assert bal.cash == pytest.approx(762_151.0)
+    assert bal.orderable_cash == pytest.approx(4_285_142.0)
+    assert bal.sizing_cash == pytest.approx(4_285_142.0)
+
+    bal_fallback = reconcile_balance_state(
+        {},
+        {"holdings": [], "summary": {"ord_psbl_cash": "762151"}},
+        10_000_000.0,
+        t0,
+    )
+    assert bal_fallback.orderable_cash is None
+    assert bal_fallback.sizing_cash == pytest.approx(bal_fallback.cash)
+
+
+def test_refresh_balance_merges_nrcvb_buy_amt_into_sizing_basis() -> None:
+    """_refresh_balance: cash=ord_psbl_cash, sizing=nrcvb_buy_amt (max fallback, else cash)."""
+    t0 = datetime(2026, 12, 10, 15, 40, 0)
+
+    async def _refresh(psbl: dict[str, Any]) -> KisLiveBrokerAdapter:
+        client = MagicMock()
+        client.get_balance.return_value = {
+            "holdings": [],
+            "summary": {"dnca_tot_amt": "762151", "tot_evlu_amt": "4345315"},
+        }
+        client.inquire_psbl_order.return_value = psbl
+        broker = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=client, clock=FakeClock(t0))
+        await broker._refresh_balance(t0)
+        return broker
+
+    # Both present (different values) -> no-margin nrcvb_buy_amt wins; max_buy_amt
+    # (margin-assuming) is fallback-only. Cash stays ord_psbl_cash.
+    b_both = asyncio.run(
+        _refresh(
+            {
+                "ord_psbl_cash": "762151",
+                "nrcvb_buy_amt": "3000000",
+                "max_buy_amt": "4285142",
+            }
+        )
+    )
+    assert b_both.get_balance().cash == pytest.approx(762_151.0)
+    assert b_both.get_balance().orderable_cash == pytest.approx(3_000_000.0)
+    assert b_both.get_balance().sizing_cash == pytest.approx(3_000_000.0)
+
+    # nrcvb blank/missing/unparseable + max present -> fallback to max_buy_amt.
+    for psbl in (
+        {"ord_psbl_cash": "762151", "nrcvb_buy_amt": "", "max_buy_amt": "4285142"},
+        {"ord_psbl_cash": "762151", "max_buy_amt": "4285142"},
+        {"ord_psbl_cash": "762151", "nrcvb_buy_amt": "N/A", "max_buy_amt": "4285142"},
+    ):
+        b_max = asyncio.run(_refresh(psbl))
+        assert b_max.get_balance().sizing_cash == pytest.approx(4_285_142.0)
+
+    # Only nrcvb_buy_amt present -> sizing uses nrcvb_buy_amt.
+    b_nrcvb = asyncio.run(_refresh({"ord_psbl_cash": "762151", "nrcvb_buy_amt": "3000000"}))
+    assert b_nrcvb.get_balance().sizing_cash == pytest.approx(3_000_000.0)
+
+    # Neither max field present (blank counts as missing) -> sizing falls back to cash.
+    b_none = asyncio.run(
+        _refresh({"ord_psbl_cash": "762151", "max_buy_amt": "", "nrcvb_buy_amt": "  "})
+    )
+    assert b_none.get_balance().orderable_cash is None
+    assert b_none.get_balance().sizing_cash == pytest.approx(762_151.0)
+
+
+def test_order_executor_entry_caps_by_sizing_cash_minus_reserved() -> None:
+    """submit_entry_order hard cap: avail = sizing_cash - reserved buy notional."""
+    trade_day, now_dt = date(2026, 12, 10), datetime(2026, 12, 10, 9, 10, 0)
+    strat = make_v4_strategy(mode="pessimistic", max_pos=2)
+    strat.on_day_open(trade_day, session=SessionSchedule(trade_day), cash=10_000_000.0)
+    broker = FakeBroker(initial_capital=762_151.0)
+    broker.cash = 762_151.0
+    # Inject an orderable basis via get_balance (FakeBroker defaults orderable=None).
+    _orig_get_balance = broker.get_balance
+
+    def _get_balance_with_orderable() -> Any:
+        bal = _orig_get_balance()
+        bal.orderable_cash = 4_285_142.0
+        return bal
+
+    broker.get_balance = _get_balance_with_orderable  # type: ignore[method-assign]
+    ex = OrderExecutor(strat, broker, FakeClock(now_dt), DailyRiskGuard())
+
+    sig = EntrySignal(
+        symbol="005930",
+        dt=now_dt,
+        trigger_price=50_000.0,
+        collar_cap_price=50_500.0,
+        metadata={},
+    )
+    pos = asyncio.run(ex.submit_entry_order("005930", None, sig))
+    assert pos is not None and pos.quantity > 0
+    assert broker.submitted_requests[-1].quantity == pos.quantity
+    # Sized off max orderable (4,285,142), not deposit cash (762,151): at 50,500
+    # KRW the deposit-cash cap alone would allow 15 shares, the slot notional
+    # (5,000,000) would allow 98, so the binding constraint is the orderable
+    # avail cap: floor(4,285,142 * 0.995 / 50,500) = 84 shares.
+    assert pos.quantity == 84

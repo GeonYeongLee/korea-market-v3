@@ -95,6 +95,7 @@ class ScopedBrokerAdapter(IBrokerPort):
             cash=bal.cash,
             positions=self.get_positions(),
             initial_capital=bal.initial_capital,
+            orderable_cash=bal.orderable_cash,
         )
 
     def get_positions(self) -> dict[str, Position]:
