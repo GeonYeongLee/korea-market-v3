@@ -4,7 +4,7 @@ Rich Console & CSV Report Rendering for Korea Market v4 Backtest CLI.
 from __future__ import annotations
 
 import argparse
-import os
+from pathlib import Path
 
 from rich.console import Console
 from rich.panel import Panel
@@ -142,7 +142,8 @@ def render_dual_report(
     if not args.no_export:
         out.print("")
         base_csv = getattr(args, "export_csv", None)
-        p_custom = f"{os.path.splitext(base_csv)[0]}_pessimistic{os.path.splitext(base_csv)[1]}" if base_csv else None
-        o_custom = f"{os.path.splitext(base_csv)[0]}_optimistic{os.path.splitext(base_csv)[1]}" if base_csv else None
+        p_path = Path(base_csv) if base_csv else None
+        p_custom = f"{p_path.with_suffix('')}_pessimistic{p_path.suffix}" if p_path else None
+        o_custom = f"{p_path.with_suffix('')}_optimistic{p_path.suffix}" if p_path else None
         save_backtest_reports(pess.trades, strat_name, args.start, args.end, "pessimistic", p_custom, out)
         save_backtest_reports(opti.trades, strat_name, args.start, args.end, "optimistic", o_custom, out)

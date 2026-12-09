@@ -10,6 +10,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
+from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
@@ -109,9 +110,9 @@ def _extract_minute_dts(ts_col: pa.ChunkedArray) -> tuple[list[datetime], list[t
 
 def _has_parquet_magic(path: str) -> bool:
     try:
-        if os.path.getsize(path) < 12:
+        if Path(path).stat().st_size < 12:
             return False
-        with open(path, "rb") as f:
+        with Path(path).open("rb") as f:
             data = f.read(4)
             f.seek(-4, os.SEEK_END)
             return data == b"PAR1" and f.read(4) == b"PAR1"
@@ -136,9 +137,9 @@ def _query_dataset(
 
 def packed_day_path(data_dir: str, trade_date: date) -> str:
     """Returns `.../daily_packed/YYYYMMDD.parquet` path alongside `data_dir`."""
-    norm = os.path.normpath(data_dir)
-    packed_dir = os.path.join(os.path.dirname(norm), f"{os.path.basename(norm)}_packed")
-    return os.path.join(packed_dir, f"{trade_date:%Y%m%d}.parquet")
+    norm = Path(data_dir)
+    packed_dir = norm.parent / f"{norm.name}_packed"
+    return str(packed_dir / f"{trade_date:%Y%m%d}.parquet")
 
 
 def _sort_day_table(table: pa.Table) -> pa.Table:
@@ -159,17 +160,17 @@ def _read_day_table(
     use_packed: bool = True,
 ) -> pa.Table | None:
     if use_packed:
-        packed_path = packed_day_path(os.path.dirname(os.path.normpath(day_dir)), trade_date)
-        if os.path.isfile(packed_path):
+        packed_path = packed_day_path(str(Path(day_dir).parent), trade_date)
+        if Path(packed_path).is_file():
             try:
                 return _query_dataset([packed_path], trade_date, columns, symbols)
             except (pa.ArrowInvalid, OSError) as exc:
                 logger.warning(f"Packed parquet read failed ({packed_path}): {exc}; falling back to raw dir.")
-    if not os.path.isdir(day_dir):
+    if not Path(day_dir).is_dir():
         return None
-    files = [os.path.join(day_dir, f) for f in os.listdir(day_dir) if f.endswith(".parquet")]
+    files = [str(p) for p in Path(day_dir).iterdir() if p.name.endswith(".parquet")]
     if symbols is not None:
-        files = [p for p in files if os.path.splitext(os.path.basename(p))[0] in symbols]
+        files = [p for p in files if Path(p).stem in symbols]
     if not files:
         return None
     try:

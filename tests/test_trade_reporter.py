@@ -3,8 +3,8 @@ Unit tests for trade reporter: symbol mapping, CSV export, and Rich table render
 """
 from __future__ import annotations
 
-import os
 from datetime import datetime
+from pathlib import Path
 
 from engine.trade_reporter import (
     export_trades_to_csv,
@@ -63,15 +63,15 @@ def test_export_trades_to_csv(tmp_path):
     ]
 
     res_path = export_trades_to_csv(trades, output_path)
-    assert os.path.exists(res_path)
+    assert Path(res_path).exists()
 
     # Verify BOM header for UTF-8-sig (0xEF, 0xBB, 0xBF)
-    with open(res_path, "rb") as f:
+    with Path(res_path).open("rb") as f:
         content_bytes = f.read()
     assert content_bytes.startswith(b"\xef\xbb\xbf")
 
     # Verify content read with utf-8-sig
-    with open(res_path, encoding="utf-8-sig") as f:
+    with Path(res_path).open(encoding="utf-8-sig") as f:
         lines = [line.strip() for line in f if line.strip()]
 
     header = lines[0].split(",")

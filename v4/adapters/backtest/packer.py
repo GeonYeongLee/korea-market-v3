@@ -6,8 +6,8 @@ Consolidates thousands of per-symbol `.parquet` files into one presorted
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date
+from pathlib import Path
 
 import pyarrow.parquet as pq
 
@@ -33,10 +33,10 @@ def pack_trading_days(
 
     for d in dates:
         out_path = packed_day_path(base_dir, d)
-        if not overwrite and os.path.isfile(out_path):
+        if not overwrite and Path(out_path).is_file():
             skipped += 1
             continue
-        day_dir = os.path.join(base_dir, d.strftime("%Y%m%d"))
+        day_dir = str(Path(base_dir) / d.strftime("%Y%m%d"))
         table = _read_day_table(day_dir, d, PACK_COLS, use_packed=False)
         if table is None or table.num_rows == 0:
             skipped += 1
@@ -48,10 +48,10 @@ def pack_trading_days(
         meta[b"v4_sorted"] = b"1"
         table = table.replace_schema_metadata(meta)
 
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         tmp_path = f"{out_path}.tmp"
         pq.write_table(table, tmp_path, compression="zstd")
-        os.replace(tmp_path, out_path)
+        Path(tmp_path).replace(out_path)
         packed += 1
 
     return packed, skipped

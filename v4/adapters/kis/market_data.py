@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 
 from core.dynamic_features import DynamicFeatureProvider
@@ -128,7 +128,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         except Exception as exc:
             logger.debug(f"KRX symbol map warm-up skipped: {exc}")
 
-        if os.path.exists(self.feature_provider.daily_file):
+        if Path(self.feature_provider.daily_file).exists():
             try:
                 df = self.feature_provider._read_recent_daily_parquet(
                     cols=["date", "symbol", "high"], lookback_days=120

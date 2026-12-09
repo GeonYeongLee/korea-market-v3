@@ -5,10 +5,10 @@ emitting `MinutePulseEvent` -> `BarCloseEvent` in `(dt ASC, turnover DESC, symbo
 """
 from __future__ import annotations
 
-import os
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.parquet_loader import (
@@ -115,7 +115,7 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
                     self._subscriptions.clear()
             self._last_streamed_date = d
 
-            day_dir = os.path.join(self.data_dir, d.strftime("%Y%m%d"))
+            day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
             day_idx = self.day_store.get_or_load(day_dir, d, symbols=self.symbols)
             if not day_idx.sorted_minutes:
                 continue

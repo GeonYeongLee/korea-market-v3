@@ -7,9 +7,9 @@ originate from day t-1 or earlier.
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -100,7 +100,7 @@ class DynamicFeatureProvider:
         return pd.read_parquet(self.daily_file, columns=cols)
 
     def _load_stock_features(self, live_only: bool = False, lookback_days: int = 60) -> None:
-        if not os.path.exists(self.daily_file):
+        if not Path(self.daily_file).exists():
             logger.warning(f"Daily file not found: {self.daily_file}")
             return
 

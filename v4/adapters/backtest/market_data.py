@@ -6,8 +6,8 @@ and `10:00` late-open day detection.
 """
 from __future__ import annotations
 
-import os
 from datetime import date, time, timedelta
+from pathlib import Path
 
 from core.dynamic_features import DynamicFeatureProvider
 from core.krx_symbols import load_nxt_symbol_set as load_nxt_symbols
@@ -141,8 +141,8 @@ class BacktestMarketDataAdapter(IMarketDataPort):
                 bounds = (day_idx.market_open_time, day_idx.market_close_time)
                 self._session_bounds[d] = bounds
                 return bounds
-        day_dir = os.path.join(self.data_dir, d.strftime("%Y%m%d"))
-        if os.path.isdir(day_dir):
+        day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
+        if Path(day_dir).is_dir():
             if self.day_store is not None:
                 day_idx = self.day_store.get_or_load(day_dir, d)
                 bounds = (day_idx.market_open_time, day_idx.market_close_time)

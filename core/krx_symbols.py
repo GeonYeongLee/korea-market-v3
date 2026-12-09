@@ -8,7 +8,6 @@ from __future__ import annotations
 import io
 import json
 import logging
-import os
 import re
 import urllib.request
 import zipfile
@@ -49,7 +48,7 @@ def load_market_map(path: str | Path | None = None) -> dict[str, str]:
         seen.add(p)
         if p.exists():
             try:
-                with open(p, encoding="utf-8") as f:
+                with p.open(encoding="utf-8") as f:
                     data = json.load(f)
                 mapping: dict[str, str] = {}
                 for code, info in data.items():
@@ -153,7 +152,7 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
     for p in _nxt_cache_candidates():
         if p.exists():
             try:
-                with open(p, encoding="utf-8") as f:
+                with p.open(encoding="utf-8") as f:
                     payload = json.load(f)
                 syms = {str(s).strip() for s in payload.get("symbols", []) if str(s).strip()}
                 if syms:
@@ -191,9 +190,9 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
             try:
                 if p.parent.exists():
                     tmp_p = p.with_suffix(".tmp")
-                    with open(tmp_p, "w", encoding="utf-8") as f:
+                    with tmp_p.open("w", encoding="utf-8") as f:
                         json.dump({"date": today_str, "symbols": sorted(downloaded)}, f)
-                    os.replace(tmp_p, p)
+                    tmp_p.replace(p)
                     break
             except Exception as e:
                 logger.debug(f"Could not persist NXT symbol cache {p}: {e}")
@@ -215,10 +214,10 @@ def get_nxt_symbols() -> set[str]:
 
 def load_nxt_symbol_set(nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH) -> set[str] | None:
     """Loads NXT-eligible 6-digit symbol codes from JSON metadata if present."""
-    if not nxt_file or not os.path.exists(nxt_file):
+    if not nxt_file or not Path(nxt_file).exists():
         return None
     try:
-        with open(nxt_file, encoding="utf-8") as f:
+        with Path(nxt_file).open(encoding="utf-8") as f:
             raw = json.load(f)
         if isinstance(raw, dict):
             if "symbols" in raw and isinstance(raw["symbols"], list):

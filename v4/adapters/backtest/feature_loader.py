@@ -5,9 +5,9 @@ Provides causal t-1 feature computation and predicate-pushdown parquet reading.
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Iterable
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -26,7 +26,7 @@ def choose_cutoff(daily_file: str, start_date: date | None, target_date: date | 
     if start_date is not None:
         ref = min(start_date, target_date) if target_date else start_date
         return ref - timedelta(days=120)
-    if os.path.exists(daily_file) and os.path.getsize(daily_file) <= 20_000_000:
+    if Path(daily_file).exists() and Path(daily_file).stat().st_size <= 20_000_000:
         return None
     base = target_date if target_date is not None else date(2024, 10, 1)
     return min(base, date(2024, 10, 1)) - timedelta(days=120)
@@ -36,7 +36,7 @@ def read_filtered_daily(
     daily_file: str, cols: list[str], cutoff: date | None, end_date: date | None
 ) -> pd.DataFrame:
     """Reads daily_bars parquet with optional `[cutoff, end_date]` pyarrow predicate pushdown."""
-    if not os.path.exists(daily_file):
+    if not Path(daily_file).exists():
         return pd.DataFrame()
     if cutoff is None and end_date is None:
         return pd.read_parquet(daily_file, columns=cols)

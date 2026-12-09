@@ -50,7 +50,7 @@ def test_async_writer_non_blocking_and_flush(tmp_path):
     writer.flush()
     assert test_file.exists()
 
-    with open(test_file, encoding="utf-8") as f:
+    with test_file.open(encoding="utf-8") as f:
         lines = [json.loads(line) for line in f]
 
     assert len(lines) == 10
@@ -95,7 +95,7 @@ def test_telemetry_live_api_and_ws_logging(tmp_path):
     tm.flush()
     assert tm.live_api_file.exists()
 
-    with open(tm.live_api_file, encoding="utf-8") as f:
+    with tm.live_api_file.open(encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) == 3
@@ -141,7 +141,7 @@ def test_rest_client_telemetry_recording(tmp_path):
     telemetry.flush()
     assert telemetry.live_api_file.exists()
 
-    with open(telemetry.live_api_file, encoding="utf-8") as f:
+    with telemetry.live_api_file.open(encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) >= 1
@@ -168,7 +168,7 @@ def test_psearch_successful_polls_compact_to_minute_summary(tmp_path):
 
     tm.flush()
 
-    with open(tm.live_api_file, encoding="utf-8") as f:
+    with tm.live_api_file.open(encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     errors = [r for r in records if r.get("status") == 500]

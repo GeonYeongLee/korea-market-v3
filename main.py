@@ -4,8 +4,8 @@ CLI Entry point for pure 1-minute bar backtesting, contract verification audit, 
 """
 from __future__ import annotations
 
-import os
 import sys
+from pathlib import Path
 
 # Ensure UTF-8 output on Windows console
 if sys.platform == "win32":
@@ -77,9 +77,9 @@ def cmd_audit(args: argparse.Namespace) -> None:
 
 def cmd_review_failures() -> None:
     """Prints the Failure & Lessons checklist for quick review."""
-    path = os.path.join(os.path.dirname(__file__), "docs", "00_FAILURES_AND_LESSONS.md")
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
+    path = Path(__file__).parent / "docs" / "00_FAILURES_AND_LESSONS.md"
+    if path.exists():
+        with path.open(encoding="utf-8") as f:
             console.print(f.read())
     else:
         console.print("[red]docs/00_FAILURES_AND_LESSONS.md not found![/red]")

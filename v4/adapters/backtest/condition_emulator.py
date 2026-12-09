@@ -6,8 +6,8 @@ isolation for `day_open`/`krx_day_low`, and `seq="0"` vs `seq="1"` surge semanti
 from __future__ import annotations
 
 import math
-import os
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from v4.adapters.backtest._causal_state import CausalDayState
 from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex, resolve_data_dir
@@ -90,8 +90,8 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
         st = self._state
         if st.day_idx is None or st.current_date != d:
-            day_dir = os.path.join(self.data_dir, d.strftime("%Y%m%d"))
-            idx = self.day_store.get_or_load(day_dir, d) if os.path.isdir(day_dir) else DayBarIndex(trade_date=d)
+            day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
+            idx = self.day_store.get_or_load(day_dir, d) if Path(day_dir).is_dir() else DayBarIndex(trade_date=d)
             st.reset(d, idx)
 
         if st.current_min is not None and target_min < st.current_min:

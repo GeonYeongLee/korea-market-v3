@@ -5,9 +5,9 @@ Implements `IScreenerPort` strictly using bars with `dt < as_of` (0% 15:30 looka
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 from core.krx_symbols import load_market_map
 from v4.adapters._symbol_filter import is_valid_krx_common_stock
@@ -63,7 +63,7 @@ class BacktestScreenerAdapter(IScreenerPort):
         d = as_of.date()
         day_idx = self.day_store.get(d)
         if day_idx is None:
-            day_dir = os.path.join(self.data_dir, d.strftime("%Y%m%d"))
+            day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
             day_idx = self.day_store.get_or_load(day_dir, d)
         if not day_idx.sorted_minutes:
             return []

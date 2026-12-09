@@ -50,7 +50,7 @@ class TokenManager:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         temp_file = file_path.with_suffix(f".tmp.{os.getpid()}_{time.time_ns()}")
         try:
-            with open(temp_file, "w", encoding="utf-8") as f:
+            with temp_file.open("w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
@@ -131,7 +131,7 @@ class TokenManager:
             return None
 
         try:
-            with open(cache_path, encoding="utf-8") as f:
+            with cache_path.open(encoding="utf-8") as f:
                 data = json.load(f)
 
             expires_at_str = data.get("expires_at")

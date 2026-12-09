@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from dataclasses import asdict, fields
 from datetime import datetime
 from pathlib import Path
@@ -77,7 +76,7 @@ class JsonPositionStore(IPositionStore):
                 json.dumps(payload, ensure_ascii=False, indent=2, default=lambda o: o.isoformat() if hasattr(o, "isoformat") else str(o)),
                 encoding="utf-8",
             )
-            os.replace(tmp_path, self.path)
+            tmp_path.replace(self.path)
 
     def upsert(self, position: Position) -> None:
         with self._lock:

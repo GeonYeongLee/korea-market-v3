@@ -69,7 +69,7 @@ class AsyncJsonLinesWriter:
     def _direct_write(file_path: Path, record: dict[str, Any]) -> None:
         try:
             file_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(file_path, "a", encoding="utf-8") as f:
+            with file_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(_compact_value(record), ensure_ascii=False) + "\n")
         except Exception as e:
             logger.debug(f"Failed to write record to {file_path}: {e}")

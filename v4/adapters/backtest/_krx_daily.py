@@ -13,6 +13,7 @@ from bisect import bisect_left
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -31,7 +32,7 @@ def _read_regular_table(
     packed_path: str, trade_date: date, req_cols: list[str]
 ) -> tuple[pa.Table | None, bool]:
     """Reads `packed_path` projected to `req_cols` (+ optional turnover/is_premarket) clamped to `[09:00, 15:30]`."""
-    if not os.path.isfile(packed_path):
+    if not Path(packed_path).is_file():
         return None, False
     try:
         pf = pq.ParquetFile(packed_path)
@@ -125,7 +126,7 @@ def load_krx_regular_prev_closes(
         if (d - d_prev).days > _MAX_PREV_DAY_GAP:
             continue
         p_path = packed_day_path(data_dir, d_prev)
-        if os.path.isfile(p_path):
+        if Path(p_path).is_file():
             day_pairs.append((d, d_prev))
             unique_prevs[d_prev] = p_path
     if not unique_prevs:

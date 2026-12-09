@@ -5,7 +5,7 @@ Provides Rich console visualization and BOM-encoded CSV export for Excel compati
 from __future__ import annotations
 
 import csv
-import os
+from pathlib import Path
 
 from rich.table import Table
 
@@ -40,9 +40,9 @@ def export_trades_to_csv(
     if symbol_map is None:
         symbol_map = load_symbol_map()
 
-    output_dir = os.path.dirname(os.path.abspath(output_path))
-    if output_dir:
-        os.makedirs(output_dir, exist_ok=True)
+    output_file = Path(output_path)
+    output_dir = output_file.absolute().parent
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     fieldnames = [
         "trade_id",
@@ -62,7 +62,7 @@ def export_trades_to_csv(
         "mfe_pct",
     ]
 
-    with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
+    with output_file.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for t in trades:
@@ -168,7 +168,7 @@ def save_backtest_reports(
     console=None,
 ) -> str:
     """Saves backtest trades to CSV and prints notification."""
-    default_csv = os.path.join("reports", f"trades_{scanner}_{start}_{end}_{mode}.csv")
+    default_csv = str(Path("reports") / f"trades_{scanner}_{start}_{end}_{mode}.csv")
     csv_path = custom_path or default_csv
     export_trades_to_csv(trades, csv_path)
     if console:
