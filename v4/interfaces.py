@@ -282,7 +282,7 @@ class IExitComponent(ABC):
 
     def elevate_to_phase2(self, position: Position, ref_bar: MinuteBar | None = None) -> None:
         """Syncs completed Bar 0 ref_bar metadata and elevates Phase 1 -> Phase 2 monotonically."""
-        return None
+        return
 
     @abstractmethod
     def evaluate_exit(
@@ -306,7 +306,7 @@ class IAuditSink(ABC):
 
     def close(self) -> None:
         """Flushes and closes any underlying sink resources."""
-        return None
+        return
 
 
 from v4.ports_ext import IPositionStore, IScreenerPort  # noqa: E402, F401

@@ -21,7 +21,7 @@ class KisLiveClock(IClock):
 
     def sync_time(self, dt: datetime) -> None:
         """No-op in live mode (wall clock is authoritative)."""
-        return None
+        return
 
     async def sleep(self, seconds: float) -> None:
         """Awaits wall-clock duration asynchronously (always yielding on 0.0)."""

@@ -80,8 +80,7 @@ class BarAccumulator:
             st.close = tick.price
             st.volume += tick.volume
             st.turnover += tick.turnover
-            if tick.cum_turnover > st.cum_turnover:
-                st.cum_turnover = tick.cum_turnover
+            st.cum_turnover = max(st.cum_turnover, tick.cum_turnover)
             if tick.vwap > 0.0:
                 st.vwap = tick.vwap
         return closed

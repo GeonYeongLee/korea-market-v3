@@ -581,6 +581,6 @@ def test_ws_session_pingpong_auto_cni_subscribe_and_watchdog() -> None:
 
 def test_check_live_readiness_covers_all_live_read_only_apis() -> None:
     """Ensures check_live_readiness.py stays 100% synced with live read-only REST APIs."""
-    assert check_live_readiness.CHECKED_READ_ONLY_APIS == live_read_only_api_names(), (
+    assert live_read_only_api_names() == check_live_readiness.CHECKED_READ_ONLY_APIS, (
         f"check_live_readiness.CHECKED_READ_ONLY_APIS out of sync with core/kis_api_contracts.py!\n{_GUIDE_HINT}"
     )

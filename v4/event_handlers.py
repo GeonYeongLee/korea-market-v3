@@ -137,7 +137,8 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
             if runner.position_store is not None:
                 runner.position_store.save(getattr(runner.broker, "inner", runner.broker).get_positions())
         if ev.time >= time(15, 31) and runner.broker.get_pending_orders():
-            await runner.broker.cancel_pending(); await runner.executor.drain_order_events()
+            await runner.broker.cancel_pending()
+            await runner.executor.drain_order_events()
 
     scanner = runner.strategy.scanner
     if runner.screener is not None and not runner._screener_ran_today and scanner.start_time <= ev.time <= scanner.end_time and not runner.strategy.is_daily_trading_completed and not runner.risk_guard.is_circuit_broken:
@@ -147,7 +148,8 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
     if hard_timeout is not None and ev.time >= hard_timeout:
         for sym, pos in list(runner.broker.get_positions().items()):
             if pos and pos.quantity > 0 and sym not in runner.strategy._pending_sell_symbols:
-                await runner.broker.cancel_pending(sym); await runner.executor.drain_order_events()
+                await runner.broker.cancel_pending(sym)
+                await runner.executor.drain_order_events()
                 cur = runner.broker.get_position(sym)
                 if cur and cur.quantity > 0:
                     await runner.executor.submit_exit_order(sym, cur.quantity, cur.current_price if cur.current_price > 0.0 else cur.avg_price, "HARD_TIMEOUT_1521", ev.dt)
@@ -195,11 +197,15 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
         await unsubscribe_if_idle(runner, sym)
         return
 
-    if sym not in runner.strategy._active_candidates and runner.strategy.scanner.start_time <= tick.time <= runner.strategy.scanner.end_time:
-        if forming_bar.open > 0.0 and forming_bar.cum_turnover > 0.0:
-            cands = runner.strategy.scanner.on_bar(forming_bar.date, forming_bar)
-            if cands and sym in cands:
-                runner.strategy._active_candidates.add(sym)
+    if (
+        sym not in runner.strategy._active_candidates
+        and runner.strategy.scanner.start_time <= tick.time <= runner.strategy.scanner.end_time
+        and forming_bar.open > 0.0
+        and forming_bar.cum_turnover > 0.0
+    ):
+        cands = runner.strategy.scanner.on_bar(forming_bar.date, forming_bar)
+        if cands and sym in cands:
+            runner.strategy._active_candidates.add(sym)
 
     if sym in runner.strategy._active_candidates:
         eval_bar = None if sym in runner.strategy._mid_minute_promoted else forming_bar

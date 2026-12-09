@@ -171,9 +171,13 @@ class AllWeatherExitV4(IExitComponent):
             position.metadata["tp_triggered"] = True
 
         if position.metadata.get("is_super_leader", False):
-            if bar is not None and position.entry_dt is not None and bar.dt > position.entry_dt:
-                if position.metadata.get("step_up_bars_held", 0) >= self.step_up_holding_bars:
-                    return self._make_signal(position, current_dt, bar.close, "SMART_STEP_UP_MATURED_EXIT")
+            if (
+                bar is not None
+                and position.entry_dt is not None
+                and bar.dt > position.entry_dt
+                and position.metadata.get("step_up_bars_held", 0) >= self.step_up_holding_bars
+            ):
+                return self._make_signal(position, current_dt, bar.close, "SMART_STEP_UP_MATURED_EXIT")
             return None
 
         if position.metadata.get("tp_triggered", False) and bar is not None:
@@ -234,8 +238,7 @@ class AllWeatherExitV4(IExitComponent):
                 return self._evaluate_stop_loss(position, check_price, current_dt)
             return self._evaluate_stop_loss(position, current_low, current_dt)
 
-        if current_high > position.high_water_mark:
-            position.high_water_mark = current_high
+        position.high_water_mark = max(position.high_water_mark, current_high)
 
         # 4. Optional Phase 3 Volume Cliff (Bar 1 only)
         if self.volume_cliff_enabled and bar is not None and position.phase == 2 and position.metadata.get("bars_held") == 1:

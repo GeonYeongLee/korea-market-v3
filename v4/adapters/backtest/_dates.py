@@ -20,7 +20,7 @@ def resolve_data_dir(custom_path: str | None = None) -> str:
 
 def parse_date_arg(val: date | str | None) -> date | None:
     """Parses `date`, `YYYY-MM-DD`, or `YYYYMMDD` into `datetime.date`."""
-    if val is None or isinstance(val, date) and not isinstance(val, datetime):
+    if val is None or (isinstance(val, date) and not isinstance(val, datetime)):
         return val
     if isinstance(val, datetime):
         return val.date()

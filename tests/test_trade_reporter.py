@@ -71,7 +71,7 @@ def test_export_trades_to_csv(tmp_path):
     assert content_bytes.startswith(b"\xef\xbb\xbf")
 
     # Verify content read with utf-8-sig
-    with open(res_path, "r", encoding="utf-8-sig") as f:
+    with open(res_path, encoding="utf-8-sig") as f:
         lines = [line.strip() for line in f if line.strip()]
 
     header = lines[0].split(",")

@@ -297,7 +297,8 @@ class OrderExecutor:
             self._limit_exits.track(ret.order_id, symbol, float(eff_price or 0.0), tag, ret.submitted_at or self.clock.now())
         drained = await self.drain_order_events()
         already_handled = self._reconcile_submit_result(ret, drained)
-        if ret.status not in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED):
-            if not (already_handled and ret.status == OrderStatus.FILLED):
-                await self._maybe_unsubscribe_idle(symbol)
+        if ret.status not in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED) and not (
+            already_handled and ret.status == OrderStatus.FILLED
+        ):
+            await self._maybe_unsubscribe_idle(symbol)
         return ret

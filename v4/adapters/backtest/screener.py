@@ -49,8 +49,7 @@ class BacktestScreenerAdapter(IScreenerPort):
             if m_dt >= as_of:
                 break
             _, sl_end = day_idx.get_minute_range(m_dt)
-            if sl_end > end_row:
-                end_row = sl_end
+            end_row = max(end_row, sl_end)
         return end_row
 
     async def scan_universe(
@@ -107,8 +106,7 @@ class BacktestScreenerAdapter(IScreenerPort):
                 reg_low[sym] = l if l > 0.0 else min(o, c)
                 reg_close[sym] = c
             else:
-                if h > reg_high[sym]:
-                    reg_high[sym] = h
+                reg_high[sym] = max(reg_high[sym], h)
                 if l > 0.0 and (reg_low[sym] <= 0.0 or l < reg_low[sym]):
                     reg_low[sym] = l
                 reg_close[sym] = c

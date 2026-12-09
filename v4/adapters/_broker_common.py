@@ -42,8 +42,7 @@ def update_position_mtm(
     hi = price if high is None else high
     lo = price if low is None else low
     pos.current_price = price
-    if hi > pos.high_water_mark:
-        pos.high_water_mark = hi
+    pos.high_water_mark = max(pos.high_water_mark, hi)
     if pos.low_water_mark <= 0.0 or lo < pos.low_water_mark:
         pos.low_water_mark = lo
 

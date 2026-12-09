@@ -341,8 +341,7 @@ async def test_websocket_handshake(cfg: Settings) -> tuple[bool, dict[str, Any]]
                 "hts_id": cfg.hts_id,
                 "hts_verified": hts_ack_ok,
             }
-        else:
-            return False, {"status": "FAIL", "error": "WebSocket connection timed out (5s)", "url": cfg.endpoints.ws_url}
+        return False, {"status": "FAIL", "error": "WebSocket connection timed out (5s)", "url": cfg.endpoints.ws_url}
     except Exception as e:
         try:
             await feed.stop()

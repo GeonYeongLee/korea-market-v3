@@ -174,8 +174,11 @@ class AnchorOvernightScannerV4(IScannerComponent):
             and c.day_open > 0.0 and c.current_price > 0.0 and c.prev_close > 0.0
         ]
 
-        bo_fn = lambda c: compute_score_alpha1(c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret)
-        ldr_fn = lambda c: compute_score_leader(c.turnover_rank, _close_loc(c), c.ratio_60d, c.body_ret)
+        def bo_fn(c: ScreenerCandidate) -> float:
+            return compute_score_alpha1(c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret)
+
+        def ldr_fn(c: ScreenerCandidate) -> float:
+            return compute_score_leader(c.turnover_rank, _close_loc(c), c.ratio_60d, c.body_ret)
 
         selected: list[ScreenerCandidate]
         if mkt_med <= -1.5:

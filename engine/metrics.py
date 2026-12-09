@@ -166,14 +166,11 @@ def calculate_performance(trades: list[TradeRecord], initial_capital: float = 10
 
     for t in trades:
         equity += t.net_pnl
-        if equity > peak:
-            peak = equity
+        peak = max(peak, equity)
         dd_amt = peak - equity
         dd_pct = dd_amt / peak if peak > 0 else 0.0
-        if dd_amt > max_dd_amt:
-            max_dd_amt = dd_amt
-        if dd_pct > max_dd_pct:
-            max_dd_pct = dd_pct
+        max_dd_amt = max(max_dd_amt, dd_amt)
+        max_dd_pct = max(max_dd_pct, dd_pct)
 
     total_net = sum(t.net_pnl for t in trades)
     total_gross = sum(t.gross_pnl for t in trades)

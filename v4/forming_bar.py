@@ -48,8 +48,7 @@ def update_forming_bar(
     prev.close = tick.price
     prev.volume += max(0, int(tick.volume))
     prev.turnover += max(0.0, float(tick.turnover))
-    if tick.cum_turnover > prev.cum_turnover:
-        prev.cum_turnover = tick.cum_turnover
+    prev.cum_turnover = max(prev.cum_turnover, tick.cum_turnover)
     return prev
 
 

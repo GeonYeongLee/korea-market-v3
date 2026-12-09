@@ -23,18 +23,17 @@ def get_krx_tick_size(price: float) -> int:
     p = abs(price)
     if p < 2_000:
         return 1
-    elif p < 5_000:
+    if p < 5_000:
         return 5
-    elif p < 20_000:
+    if p < 20_000:
         return 10
-    elif p < 50_000:
+    if p < 50_000:
         return 50
-    elif p < 200_000:
+    if p < 200_000:
         return 100
-    elif p < 500_000:
+    if p < 500_000:
         return 500
-    else:
-        return 1_000
+    return 1_000
 
 
 def round_to_krx_tick(
@@ -67,12 +66,11 @@ def round_to_krx_tick(
     round_mode = round_mode.lower()
     if round_mode == "floor":
         return int(math.floor(price / tick) * tick)
-    elif round_mode == "ceil":
+    if round_mode == "ceil":
         return int(math.ceil(price / tick) * tick)
-    elif round_mode == "round":
+    if round_mode == "round":
         return int(round(price / tick) * tick)
-    else:
-        raise ValueError(f"Invalid round_mode: {round_mode}. Must be 'floor', 'ceil', or 'round'.")
+    raise ValueError(f"Invalid round_mode: {round_mode}. Must be 'floor', 'ceil', or 'round'.")
 
 
 def add_krx_ticks(price: float, ticks: int, side: str = "BUY") -> int:

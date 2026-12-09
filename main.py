@@ -79,7 +79,7 @@ def cmd_review_failures() -> None:
     """Prints the Failure & Lessons checklist for quick review."""
     path = os.path.join(os.path.dirname(__file__), "docs", "00_FAILURES_AND_LESSONS.md")
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             console.print(f.read())
     else:
         console.print("[red]docs/00_FAILURES_AND_LESSONS.md not found![/red]")

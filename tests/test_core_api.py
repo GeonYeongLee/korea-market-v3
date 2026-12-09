@@ -331,12 +331,12 @@ def test_cli_live_safety_gate():
 def test_cli_check_live_invocation():
     """Verify `python main.py check-live --skip-ws` calls run_preflight_checks."""
     test_args = ["main.py", "check-live", "--env", "vts", "--skip-ws"]
-    with patch.object(sys, "argv", test_args):
-        with patch("check_live_readiness.run_preflight_checks", return_value=True) as mock_check:
-            with pytest.raises(SystemExit) as exc:
-                main()
-            assert exc.value.code == 0
-            mock_check.assert_called_once_with(env_override="vts", skip_ws=True)
+    with patch.object(sys, "argv", test_args), patch(
+        "check_live_readiness.run_preflight_checks", return_value=True
+    ) as mock_check, pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 0
+    mock_check.assert_called_once_with(env_override="vts", skip_ws=True)
 
 
 def test_v4_adapters_readiness_preflight():

@@ -61,10 +61,10 @@ def _emit_gate(
         suppressed = getattr(strategy, "_suppressed_gate_count", None)
         if cache is None:
             cache = {}
-            setattr(strategy, "_last_audit_gate_sig", cache)
+            strategy._last_audit_gate_sig = cache
         if suppressed is None:
             suppressed = {}
-            setattr(strategy, "_suppressed_gate_count", suppressed)
+            strategy._suppressed_gate_count = suppressed
         if not passed and cache.get(symbol) == sig:
             suppressed[symbol] = int(suppressed.get(symbol, 0)) + 1
             return
@@ -123,7 +123,7 @@ async def process_condition_candidates(
     if audit_sink is not None:
         poll_sig = (eval_min, seq, tuple(c.symbol for c in candidates))
         if getattr(strategy, "_last_audit_poll_sig", None) != poll_sig:
-            setattr(strategy, "_last_audit_poll_sig", poll_sig)
+            strategy._last_audit_poll_sig = poll_sig
             audit_sink.emit("CANDIDATE_POLL", as_of, seq=seq, count=len(candidates), symbols=list(poll_sig[2]))
 
     for cand in candidates:

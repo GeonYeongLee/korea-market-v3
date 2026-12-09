@@ -50,7 +50,7 @@ def test_async_writer_non_blocking_and_flush(tmp_path):
     writer.flush()
     assert test_file.exists()
 
-    with open(test_file, "r", encoding="utf-8") as f:
+    with open(test_file, encoding="utf-8") as f:
         lines = [json.loads(line) for line in f]
 
     assert len(lines) == 10
@@ -95,7 +95,7 @@ def test_telemetry_live_api_and_ws_logging(tmp_path):
     tm.flush()
     assert tm.live_api_file.exists()
 
-    with open(tm.live_api_file, "r", encoding="utf-8") as f:
+    with open(tm.live_api_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) == 3
@@ -131,15 +131,17 @@ def test_rest_client_telemetry_recording(tmp_path):
     mock_resp.status_code = 200
     mock_resp.json.return_value = {"rt_cd": "0", "msg1": "정상조회", "output": []}
 
-    with patch.object(client.session, "request", return_value=mock_resp):
-        with patch.object(client.limiter, "acquire_sync"):
-            with patch.object(client.token_mgr, "get_access_token", return_value="FAKE_TOKEN_123456"):
-                client.get_volume_rank(market_div="J")
+    with (
+        patch.object(client.session, "request", return_value=mock_resp),
+        patch.object(client.limiter, "acquire_sync"),
+        patch.object(client.token_mgr, "get_access_token", return_value="FAKE_TOKEN_123456"),
+    ):
+        client.get_volume_rank(market_div="J")
 
     telemetry.flush()
     assert telemetry.live_api_file.exists()
 
-    with open(telemetry.live_api_file, "r", encoding="utf-8") as f:
+    with open(telemetry.live_api_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) >= 1
@@ -166,7 +168,7 @@ def test_psearch_successful_polls_compact_to_minute_summary(tmp_path):
 
     tm.flush()
 
-    with open(tm.live_api_file, "r", encoding="utf-8") as f:
+    with open(tm.live_api_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     errors = [r for r in records if r.get("status") == 500]

@@ -110,7 +110,7 @@ class TokenManager:
                 raise RuntimeError(f"KIS Token response did not contain access_token: {data}")
 
             expires_in = data.get("expires_in", 86400)
-            
+
             # Parse expiration string if provided, else compute from expires_in
             expired_str = data.get("access_token_token_expired")
             if expired_str:
@@ -131,7 +131,7 @@ class TokenManager:
             return None
 
         try:
-            with open(cache_path, "r", encoding="utf-8") as f:
+            with open(cache_path, encoding="utf-8") as f:
                 data = json.load(f)
 
             expires_at_str = data.get("expires_at")

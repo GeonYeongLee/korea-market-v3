@@ -193,9 +193,12 @@ class DynamicFeatureProvider:
             return day_dict[symbol]
 
         # Point-in-Time Forward Lookup: If querying day T > latest completed date in file
-        if self._latest_settled_stock_date and d_str > self._latest_settled_stock_date:
-            if symbol in self._latest_settled_features:
-                return self._latest_settled_features[symbol]
+        if (
+            self._latest_settled_stock_date
+            and d_str > self._latest_settled_stock_date
+            and symbol in self._latest_settled_features
+        ):
+            return self._latest_settled_features[symbol]
 
         # Point-in-Time Historical Lookup: If querying a weekend/holiday or date between historical dates
         if self._sorted_stock_dates:

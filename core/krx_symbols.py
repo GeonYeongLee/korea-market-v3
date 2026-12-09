@@ -49,7 +49,7 @@ def load_market_map(path: str | Path | None = None) -> dict[str, str]:
         seen.add(p)
         if p.exists():
             try:
-                with open(p, "r", encoding="utf-8") as f:
+                with open(p, encoding="utf-8") as f:
                     data = json.load(f)
                 mapping: dict[str, str] = {}
                 for code, info in data.items():
@@ -153,7 +153,7 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
     for p in _nxt_cache_candidates():
         if p.exists():
             try:
-                with open(p, "r", encoding="utf-8") as f:
+                with open(p, encoding="utf-8") as f:
                     payload = json.load(f)
                 syms = {str(s).strip() for s in payload.get("symbols", []) if str(s).strip()}
                 if syms:
@@ -218,7 +218,7 @@ def load_nxt_symbol_set(nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH) -> set[
     if not nxt_file or not os.path.exists(nxt_file):
         return None
     try:
-        with open(nxt_file, "r", encoding="utf-8") as f:
+        with open(nxt_file, encoding="utf-8") as f:
             raw = json.load(f)
         if isinstance(raw, dict):
             if "symbols" in raw and isinstance(raw["symbols"], list):

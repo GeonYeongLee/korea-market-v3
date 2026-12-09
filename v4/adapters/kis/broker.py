@@ -111,17 +111,22 @@ class KisLiveBrokerAdapter(IBrokerPort):
 
     def get_balance(self) -> AccountBalance:
         with self._lock:
-            if self._latest_balance is not None: return self._latest_balance
+            if self._latest_balance is not None:
+                return self._latest_balance
             pos_val = sum(p.current_price * p.quantity for p in self._positions.values())
             return AccountBalance(total_equity=self.initial_capital + pos_val, cash=self.initial_capital, positions=dict(self._positions), initial_capital=self.initial_capital)
     def get_positions(self) -> dict[str, Position]:
-        with self._lock: return dict(self._positions)
+        with self._lock:
+            return dict(self._positions)
     def get_position(self, symbol: str) -> Position | None:
-        with self._lock: return self._positions.get(symbol)
+        with self._lock:
+            return self._positions.get(symbol)
     def get_pending_orders(self) -> list[OrderEvent]:
-        with self._lock: return list(self._pending_orders.values())
+        with self._lock:
+            return list(self._pending_orders.values())
     def get_completed_trades(self) -> list[TradeRecord]:
-        with self._lock: return list(self._completed_trades)
+        with self._lock:
+            return list(self._completed_trades)
 
     def on_bar(self, bar: MinuteBar) -> None:
         with self._lock: update_position_mtm(self._positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
@@ -225,8 +230,10 @@ class KisLiveBrokerAdapter(IBrokerPort):
             resolved_exch = str(resp.get("_resolved_exchange") or exchange or "")
             if odno and (req.strategy_id or resolved_exch):
                 with self._lock:
-                    if req.strategy_id: self._order_strategy_ids[odno] = req.strategy_id
-                    if resolved_exch: self._order_exchanges[odno] = resolved_exch
+                    if req.strategy_id:
+                        self._order_strategy_ids[odno] = req.strategy_id
+                    if resolved_exch:
+                        self._order_exchanges[odno] = resolved_exch
             ev, should_emit = reconcile_submit_ack(self, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0), str(resp.get("msg1") or ""), now_dt)
             if should_emit: self._emit_event(ev)
             return ev
