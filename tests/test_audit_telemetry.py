@@ -103,22 +103,21 @@ def test_telemetry_live_api_and_ws_logging(tmp_path):
         records = [json.loads(line) for line in f]
 
     assert len(records) == 3
-    # Check REST record
+    # Check REST record (compact schema: no constant "channel", success msg fields omitted)
     rest_rec = records[0]
-    assert rest_rec["channel"] == "REST"
+    assert "channel" not in rest_rec
     assert rest_rec["method"] == "POST"
     assert "***" in rest_rec["body"]["CANO"]
-    assert rest_rec["latency_ms"] == 45.2
-    assert rest_rec["rt_cd"] == "0"
+    assert rest_rec["latency"] == 45.2
+    assert rest_rec["rt"] == "0"
+    assert "msg1" not in rest_rec and "msg_cd" not in rest_rec
 
     # Check WS records
     ws_tick = records[1]
-    assert ws_tick["channel"] == "WS"
     assert ws_tick["frame_type"] == "TICK"
     assert ws_tick["symbol"] == "005930"
 
     ws_exec = records[2]
-    assert ws_exec["channel"] == "WS"
     assert ws_exec["frame_type"] == "EXECUTION_NOTICE"
     assert ws_exec["data"]["order_no"] == "0001234567"
 
@@ -149,10 +148,45 @@ def test_rest_client_telemetry_recording(tmp_path):
 
     assert len(records) >= 1
     api_rec = records[0]
-    assert api_rec["channel"] == "REST"
-    assert "/uapi/domestic-stock/v1/quotations/volume-rank" in api_rec["endpoint"]
-    assert api_rec["rt_cd"] == "0"
-    assert api_rec["latency_ms"] >= 0.0
+    assert "quotations/volume-rank" in api_rec["endpoint"]
+    assert api_rec["rt"] == "0"
+    assert api_rec["latency"] >= 0.0
+
+
+def test_psearch_successful_polls_compact_to_minute_summary(tmp_path):
+    """Successful/empty psearch polls collapse into one minute-level summary record."""
+    from core.telemetry import TelemetryManager
+
+    tm = TelemetryManager(logs_dir=tmp_path / "logs")
+    tm.set_audit_enabled(True)
+    endpoint = "/uapi/domestic-stock/v1/quotations/psearch-result"
+
+    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=200, rt_cd="0", latency_ms=42.0)
+    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "1"}, status_code=200, rt_cd="1", latency_ms=55.0, extra={"msg_cd": "MCA05918"})
+    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=200, rt_cd="0", latency_ms=61.0)
+
+    # Error records still land immediately and carry the running poll counts.
+    tm.record_api_call(endpoint=endpoint, method="GET", params={"seq": "0"}, status_code=500, rt_cd="1", msg1="server error", latency_ms=10.0, extra={"msg_cd": "MCA00000"})
+
+    tm.flush()
+
+    with open(tm.live_api_file, "r", encoding="utf-8") as f:
+        records = [json.loads(line) for line in f]
+
+    errors = [r for r in records if r.get("status") == 500]
+    assert len(errors) == 1
+    assert errors[0]["psearch_ok_calls"] == 3
+    assert errors[0]["psearch_empty_calls"] == 1
+
+    summaries = [r for r in records if r.get("record_type") == "PSEARCH_SUMMARY"]
+    assert len(summaries) == 1
+    summary = summaries[0]
+    assert summary["endpoint"] == "quotations/psearch-result"
+    assert summary["calls"] == 3
+    assert summary["empty_calls"] == 1
+    assert summary["max_latency"] == 61.0
+    assert summary["last_rt"] == "0"
+    assert summary["minute"]
 
 
 

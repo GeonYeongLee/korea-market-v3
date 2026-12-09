@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, IO, Optional
 
+from core.telemetry_writer import _compact_value
+
 from v4.interfaces import IAuditSink
 
 logger = logging.getLogger("korea_market.v4.audit_sink")
@@ -43,8 +45,11 @@ class JsonlAuditSink(IAuditSink):
         if self._fp is None:
             return
         try:
-            payload = {"event": event_type, "dt": dt.isoformat(), "symbol": symbol, **data}
-            self._fp.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str) + "\n")
+            payload: dict[str, Any] = {"event": event_type, "dt": dt.isoformat(timespec="seconds")}
+            if symbol:
+                payload["symbol"] = symbol
+            payload.update(data)
+            self._fp.write(json.dumps(_compact_value(payload), ensure_ascii=False, separators=(",", ":"), default=str) + "\n")
             if event_type in ("ENTRY_SIGNAL", "ORDER_EVENT"):
                 self._fp.flush()
         except Exception as exc:

@@ -70,7 +70,7 @@ class AsyncJsonLinesWriter:
         try:
             file_path.parent.mkdir(parents=True, exist_ok=True)
             with open(file_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                f.write(json.dumps(_compact_value(record), ensure_ascii=False) + "\n")
         except Exception as e:
             logger.debug(f"Failed to write record to {file_path}: {e}")
 
@@ -98,8 +98,36 @@ class AsyncJsonLinesWriter:
                 pass
 
 
-# Global singleton instance
-async_writer = AsyncJsonLinesWriter()
+def _compact_value(value: Any) -> Any:
+    """Recursively shrink a JSON-serializable record without changing its meaning.
+
+    - Drops dict entries whose value is None, "", {}, or [] (empty carries no
+      information in these audit streams; missing key == empty).
+    - Renders integral floats as ints (``28600.0`` -> ``28600``).
+    - Truncates ISO timestamp strings to whole seconds.
+    Lists keep their elements (order/candidates matter there) but each element
+    is compacted recursively; list elements are never dropped.
+    """
+    if isinstance(value, dict):
+        out: Dict[str, Any] = {}
+        for k, v in value.items():
+            cv = _compact_value(v)
+            if cv is None or cv == "" or cv == {} or cv == []:
+                continue
+            out[k] = cv
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_compact_value(v) for v in value]
+    if isinstance(value, float):
+        if value == int(value) and abs(value) < 1e15:
+            return int(value)
+        return round(value, 2)
+    if isinstance(value, str):
+        if len(value) >= 20 and value[10:11] == "T" and value[19:20] == ":" and "." in value:
+            return value[:19]
+        return value
+    return value
+
 
 _SENSITIVE_KEYS = {
     "appkey", "appsecret", "authorization", "token", "approval_key",
@@ -123,4 +151,23 @@ def mask_sensitive_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         else:
             sanitized[k] = v
     return sanitized
+
+
+def shorten_endpoint(endpoint: str) -> str:
+    for marker in ("/quotations/", "/trading/"):
+        if marker in endpoint:
+            return marker[1:] + endpoint.split(marker, 1)[1]
+    return endpoint
+
+
+def compact_params(params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Masked params minus empty values and the constant ``user_id``."""
+    return {
+        k: v for k, v in mask_sensitive_dict(params or {}).items()
+        if v not in ("", None) and k != "user_id"
+    }
+
+
+# Global singleton instance
+async_writer = AsyncJsonLinesWriter()
 

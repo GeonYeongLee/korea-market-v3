@@ -88,8 +88,11 @@ def test_nxt_low_turnover_gate_throttles_snapshots_and_emits_turnover_low() -> N
     assert throttled.snapshot_cache_hits == 18
     assert throttled.rest_call_count == 4  # 2 fetches * (UN + J)
     gates = [e for e in audit.events if e["event"] == "CANDIDATE_GATE" and e["symbol"] == "029530"]
-    assert len(gates) == 20
-    assert all(g["passed"] is False and g["reason"] == "TURNOVER_LOW" for g in gates)
+    assert len(gates) == 1
+    assert gates[0]["passed"] is False and gates[0]["reason"] == "TURNOVER_LOW"
+    # Suppressed same-minute repeats are counted and carried on the next emitted event.
+    assert "suppressed_count" not in gates[0]
+    assert strat._suppressed_gate_count["029530"] == 19
 
 
 def test_self_invalidation_on_sudden_krx_turnover_surge() -> None:

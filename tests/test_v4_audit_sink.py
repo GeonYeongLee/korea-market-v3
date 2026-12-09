@@ -69,7 +69,7 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
     records = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     events_by_type: dict[str, list[dict]] = {}
     for rec in records:
-        assert {"event", "dt", "symbol"}.issubset(rec.keys())
+        assert {"event", "dt"}.issubset(rec.keys())
         events_by_type.setdefault(rec["event"], []).append(rec)
 
     polls = events_by_type.get("CANDIDATE_POLL", [])
