@@ -77,6 +77,21 @@ ignore-variadic-names = true
 "core/telemetry_writer.py" = ["BLE001"] # telemetry isolation boundary; flush/close now log
 "v4/runner.py" = ["BLE001"] # session-preserving event pump
 "check_live_readiness.py" = ["BLE001", "T20"] # root diagnostic script
+"v4/position_store.py" = ["BLE001"] # durable ledger load isolation boundary
+# ARG002: implementations must mirror ABC/port signatures (unused params are contractual)
+"v4/adapters/backtest/broker.py" = ["ARG002"] # IBrokerPort ABC
+"v4/adapters/backtest/clock.py" = ["ARG002"] # IClock.sleep ABC no-op
+"v4/adapters/kis/broker.py" = ["ARG002"] # IBrokerPort.set_execution_mode no-op in live
+"v4/adapters/kis/feed.py" = ["ARG002"] # IRealtimeFeedPort ABC params
+"v4/market_rules.py" = ["ARG002"] # IMarketRules ABC impls
+"v4/risk.py" = ["ARG002"] # IRiskGuard ABC impl
+"v4/strategy/anchor_entry.py" = ["ARG002"] # IEntryComponent ABC
+"v4/strategy/anchor_exit.py" = ["ARG002"] # IExitComponent ABC
+"v4/strategy/anchor_scanner.py" = ["ARG002"] # IScannerComponent ABC
+"v4/strategy/composite.py" = ["ARG002"] # audit harness lifecycle hooks (on_start/on_stop)
+"v4/strategy/entry.py" = ["ARG002"] # IEntryComponent ABC
+"v4/strategy/exit.py" = ["ARG002"] # IExitComponent ABC
+"v4/strategy/scanner.py" = ["ARG002"] # IScannerComponent ABC
 
 [tool.ruff.lint.isort]
 combine-as-imports = true

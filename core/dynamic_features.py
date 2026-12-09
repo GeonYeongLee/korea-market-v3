@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -83,7 +83,8 @@ class DynamicFeatureProvider:
 
             dataset = ds.dataset(self.daily_file, format="parquet")
             date_type = dataset.schema.field("date").type
-            cutoff_date = (datetime.now() - timedelta(days=lookback_days)).date()
+            # KRX market dates are KST; a host-local "today" would shift the window near midnight.
+            cutoff_date = (datetime.now(timezone(timedelta(hours=9))) - timedelta(days=lookback_days)).date()
 
             if patypes.is_date(date_type):
                 filt = ds.field("date") >= cutoff_date
@@ -95,8 +96,8 @@ class DynamicFeatureProvider:
             df = dataset.to_table(columns=cols, filter=filt).to_pandas()
             if not df.empty:
                 return df
-        except Exception as e:
-            logger.debug(f"Predicate pushdown fallback to full read for {self.daily_file}: {e}")
+        except (ImportError, OSError, ValueError, KeyError, AttributeError) as e:
+            logger.debug(f"Predicate pushdown fallback to full read for {self.daily_file}: {e}", exc_info=True)
         return pd.read_parquet(self.daily_file, columns=cols)
 
     def _load_stock_features(self, live_only: bool = False, lookback_days: int = 60) -> None:
@@ -177,7 +178,7 @@ class DynamicFeatureProvider:
                 f"Latest settled EOD date: {self._latest_settled_stock_date} ({len(self._latest_settled_features)} symbols)."
             )
         except Exception as e:
-            logger.warning(f"Failed to load stock features from {self.daily_file}: {e}")
+            logger.warning(f"Failed to load stock features from {self.daily_file}: {e}", exc_info=True)
 
     def get_stock_features(self, current_date: date | str, symbol: str) -> SymbolDynamicFeatures:
         """

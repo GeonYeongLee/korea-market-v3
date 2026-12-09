@@ -57,8 +57,8 @@ def read_filtered_daily(
             expr = (ds.field("date") >= val) if op == ">=" else (ds.field("date") <= val)
             filt = expr if filt is None else (filt & expr)
         return dataset.to_table(columns=avail, filter=filt).to_pandas()
-    except Exception as exc:
-        logger.debug(f"Predicate pushdown fallback for {daily_file}: {exc}")
+    except (ImportError, OSError, ValueError, KeyError, AttributeError) as exc:
+        logger.debug(f"Predicate pushdown fallback for {daily_file}: {exc}", exc_info=True)
         return pd.read_parquet(daily_file, columns=cols)
 
 

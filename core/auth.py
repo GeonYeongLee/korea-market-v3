@@ -10,7 +10,7 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,11 @@ import requests
 from config.settings import Settings, settings
 
 logger = logging.getLogger("kis.auth")
+
+# KIS returns the token expiry string in KST market time; token-expiry
+# comparisons are monotonic durations, so both sides are kept timezone-aware
+# UTC to stay correct regardless of the host local timezone.
+_KST = timezone(timedelta(hours=9))
 
 
 class TokenManager:
@@ -56,12 +61,12 @@ class TokenManager:
                 os.fsync(f.fileno())
             temp_file.replace(file_path)
         except Exception as e:
-            logger.warning(f"Failed to persist cache atomically to {file_path}: {e}")
+            logger.warning(f"Failed to persist cache atomically to {file_path}: {e}", exc_info=True)
             if temp_file.exists():
                 try:
                     temp_file.unlink()
                 except Exception:
-                    pass
+                    logger.debug("Failed to remove stale temp cache file %s", temp_file, exc_info=True)
 
     def get_access_token(self, force_refresh: bool = False) -> str:
         """
@@ -96,7 +101,7 @@ class TokenManager:
                     try:
                         err_json = resp.json()
                         err_desc = err_json.get("error_description") or err_json.get("msg1") or ""
-                    except Exception:
+                    except (ValueError, AttributeError):
                         pass
                     msg = f"HTTP {resp.status_code}" + (f" ({err_desc})" if err_desc else "")
                     raise RuntimeError(f"KIS Token acquisition failed: {msg}")
@@ -115,11 +120,12 @@ class TokenManager:
             expired_str = data.get("access_token_token_expired")
             if expired_str:
                 try:
-                    expires_at = datetime.strptime(expired_str, "%Y-%m-%d %H:%M:%S")
+                    # KIS expiry strings carry no offset; they are KST market time.
+                    expires_at = datetime.strptime(expired_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=_KST)
                 except ValueError:
-                    expires_at = datetime.now() + timedelta(seconds=int(expires_in))
+                    expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
             else:
-                expires_at = datetime.now() + timedelta(seconds=int(expires_in))
+                expires_at = datetime.now(UTC) + timedelta(seconds=int(expires_in))
 
             self._save_token(access_token, expires_at)
             logger.info(f"[{self.cfg.env.upper()}] Successfully issued new token, expires at {expires_at}")
@@ -139,15 +145,18 @@ class TokenManager:
                 return None
 
             expires_at = datetime.fromisoformat(expires_at_str)
+            if expires_at.tzinfo is None:
+                # Legacy cache entries were written naive; they are KST market time.
+                expires_at = expires_at.replace(tzinfo=_KST)
             # Renew if remaining time is less than 60 minutes
-            if datetime.now() + timedelta(minutes=60) >= expires_at:
+            if datetime.now(UTC) + timedelta(minutes=60) >= expires_at:
                 logger.info("Cached token is near expiration (under 60 min), refreshing.")
                 return None
 
             self._cached_token = data.get("access_token")
             self._cached_token_expires_at = expires_at
             return self._cached_token
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"Error reading token cache: {e}")
             return None
 
@@ -158,7 +167,7 @@ class TokenManager:
             "access_token": token,
             "expires_at": expires_at.isoformat(),
             "env": self.cfg.env,
-            "saved_at": datetime.now().isoformat(),
+            "saved_at": datetime.now(UTC).isoformat(),
         }
         self._atomic_write_json(self._token_cache_file, data)
 
@@ -193,7 +202,7 @@ class TokenManager:
                     try:
                         err_json = resp.json()
                         err_desc = err_json.get("error_description") or err_json.get("msg1") or ""
-                    except Exception:
+                    except (ValueError, AttributeError):
                         pass
                     msg = f"HTTP {resp.status_code}" + (f" ({err_desc})" if err_desc else "")
                     raise RuntimeError(f"WebSocket Approval failed: {msg}")

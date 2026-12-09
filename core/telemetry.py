@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import date, datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,10 @@ from core.telemetry_writer import (
 
 logger = logging.getLogger("kis.telemetry")
 
+# Telemetry timestamps/files are keyed by KRX market date (KST), so they must
+# not roll over at host-local midnight on non-KST hosts.
+_KST = timezone(timedelta(hours=9))
+
 
 class TelemetryManager:
     """Manages structured JSONL telemetry streams using non-blocking async disk writes."""
@@ -37,7 +41,7 @@ class TelemetryManager:
     def __init__(self, logs_dir: Path | None = None):
         self.logs_dir = logs_dir or settings.logs_dir
         self.logs_dir.mkdir(parents=True, exist_ok=True)
-        self.today_str = datetime.now().strftime("%Y%m%d")
+        self.today_str = datetime.now(_KST).strftime("%Y%m%d")
         self._recompute_file_paths()
         self._logging_configured = False
         # Per-minute compact summary of successful/empty /psearch-result polls.
@@ -84,7 +88,7 @@ class TelemetryManager:
         return self.app_log_file
 
     def _psearch_minute_key(self, now: datetime | None = None) -> datetime:
-        return (now or datetime.now()).replace(second=0, microsecond=0)
+        return (now or datetime.now(_KST)).replace(second=0, microsecond=0)
 
     def _accumulate_psearch(self, endpoint: str, rt_cd: str, msg_cd: str, latency_ms: float) -> None:
         minute = self._psearch_minute_key()
@@ -114,7 +118,7 @@ class TelemetryManager:
         if not s.get("calls"):
             return
         rec = {
-            "ts": datetime.now().isoformat(timespec="seconds"),
+            "ts": datetime.now(_KST).isoformat(timespec="seconds"),
             "record_type": "PSEARCH_SUMMARY",
             "endpoint": shorten_endpoint(str(s.get("endpoint", ""))),
             "minute": s["minute"].isoformat(timespec="seconds"),
@@ -148,7 +152,7 @@ class TelemetryManager:
             return
         is_ok = status_code == 200 and (str(rt_cd) == "0" or msg_cd == "MCA05918")
         rec = {
-            "ts": datetime.now().isoformat(timespec="seconds"),
+            "ts": datetime.now(_KST).isoformat(timespec="seconds"),
             "endpoint": shorten_endpoint(endpoint),
             "params": compact_params(params),
             "body": mask_sensitive_dict(body),
@@ -182,7 +186,7 @@ class TelemetryManager:
         if not self.audit_enabled:
             return
         rec = {
-            "ts": datetime.now().isoformat(timespec="seconds"),
+            "ts": datetime.now(_KST).isoformat(timespec="seconds"),
             "frame_type": frame_type,
             "tr_id": tr_id,
             "symbol": symbol,
@@ -204,7 +208,7 @@ class TelemetryManager:
         if not self.audit_enabled:
             return
         rec = {
-            "timestamp": (dt or datetime.now()).isoformat(),
+            "timestamp": (dt or datetime.now(_KST)).isoformat(),
             "eval_type": eval_type.upper(),
             "symbol": symbol,
             "decision": decision,
@@ -234,7 +238,7 @@ class TelemetryManager:
         if not self.audit_enabled:
             return
         rec = {
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(_KST).isoformat(),
             "event_type": event_type,
             "symbol": symbol,
             "order_no": str(order_no),
@@ -271,7 +275,7 @@ class TelemetryManager:
         if not self.audit_enabled:
             return
         rec = {
-            "timestamp": datetime.now().isoformat(), "symbol": symbol, "name": name,
+            "timestamp": datetime.now(_KST).isoformat(), "symbol": symbol, "name": name,
             "open_gain_pct": round(open_gain_pct, 2), "turnover_krw": round(turnover_krw),
             "turnover_eok": round(turnover_krw / 1e8, 2), "day_open": day_open,
             "current_price": current_price, "day_low": day_low,
@@ -302,8 +306,9 @@ class TelemetryManager:
         active_symbols: list[str],
     ) -> None:
         """Records 1-minute candidate stock selection snapshot."""
-        now_iso = datetime.now().isoformat()
-        today = date.today().isoformat()
+        now_kst = datetime.now(_KST)
+        now_iso = now_kst.isoformat()
+        today = now_kst.date().isoformat()
         summary = {
             "record_type": "1MIN_SUMMARY", "timestamp": now_iso, "date": today, "minute": minute_str,
             "total_candidates": len(candidates), "active_symbols": list(active_symbols), "promoted_count": len(active_symbols),
@@ -330,7 +335,7 @@ class TelemetryManager:
         if not self.audit_enabled:
             return
         rec = {
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(_KST).isoformat(),
             "event_type": event_type,
             "symbol": symbol,
             **data,

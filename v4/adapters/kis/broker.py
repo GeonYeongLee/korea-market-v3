@@ -183,7 +183,7 @@ class KisLiveBrokerAdapter(IBrokerPort):
                 if isinstance(psbl, dict) and psbl.get("ord_psbl_cash") not in (None, ""):
                     bal = {**bal, "summary": {**(bal.get("summary") or {}), "ord_psbl_cash": psbl["ord_psbl_cash"]}}
             except Exception as exc:
-                logger.warning("inquire_psbl_order failed: %s", exc)
+                logger.warning("inquire_psbl_order failed: %s", exc, exc_info=True)
         with self._lock:
             self._latest_balance = reconcile_balance_state(self._positions, bal, self.initial_capital, now_dt)
 
@@ -221,7 +221,7 @@ class KisLiveBrokerAdapter(IBrokerPort):
                         try:
                             await self._refresh_balance(now_dt)
                         except Exception as exc:
-                            logger.warning("Balance refresh after BUY reject failed: %s", exc)
+                            logger.warning("Balance refresh after BUY reject failed: %s", exc, exc_info=True)
                 return self._make_reject(oid, req, float(rounded_price or req.price or 0.0), now_dt, msg)
             if req.side == OrderSide.BUY:
                 self._consecutive_buy_rejections[sid_key] = 0

@@ -251,7 +251,7 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
     try:
         raw_candidates = await runner.screener.scan_universe(as_of=ev.dt, max_candidates=30)
     except Exception as exc:
-        logger.warning("scan_universe attempt %d failed at %s: %s", runner._screener_attempts, ev.dt, exc)
+        logger.warning("scan_universe attempt %d failed at %s: %s", runner._screener_attempts, ev.dt, exc, exc_info=True)
         if runner._screener_attempts >= 3:
             runner._screener_ran_today = True
         return

@@ -88,7 +88,7 @@ class KisMarketDataAdapter(IMarketDataPort):
             if refreshed:
                 nxt_set = refreshed
         except Exception as exc:
-            logger.debug(f"refresh_nxt_symbols failed; falling back to local file: {exc}")
+            logger.debug(f"refresh_nxt_symbols failed; falling back to local file: {exc}", exc_info=True)
         if not nxt_set:
             nxt_set = load_nxt_symbol_set(nxt_file)
         self.nxt_symbols: set[str] | None = nxt_set
@@ -126,7 +126,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         try:
             get_krx_name_map()
         except Exception as exc:
-            logger.debug(f"KRX symbol map warm-up skipped: {exc}")
+            logger.debug(f"KRX symbol map warm-up skipped: {exc}", exc_info=True)
 
         if Path(self.feature_provider.daily_file).exists():
             try:
@@ -144,7 +144,7 @@ class KisMarketDataAdapter(IMarketDataPort):
                         )
                         self._prev_60d_highs = {str(k): float(v) for k, v in df_h.items() if float(v) > 0.0}
             except Exception as exc:
-                logger.warning(f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}")
+                logger.warning(f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}", exc_info=True)
         self._features_loaded = True
 
     @staticmethod

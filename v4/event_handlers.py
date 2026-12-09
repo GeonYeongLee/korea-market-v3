@@ -79,7 +79,7 @@ async def _sync_and_drain(runner: UnifiedTradingRunner) -> None:
         await runner.broker.sync_open_orders()
         await runner.executor.drain_order_events()
     except Exception as exc:
-        logger.warning("Reconcile sync_open_orders failed: %s", exc)
+        logger.warning("Reconcile sync_open_orders failed: %s", exc, exc_info=True)
 
 
 async def _submit_exit_signal(

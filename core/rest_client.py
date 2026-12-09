@@ -98,6 +98,7 @@ class KISRestClient:
                         msg_cd = str(data.get("msg_cd", ""))
                         msg1 = str(data.get("msg1", ""))
                 except Exception:
+                    logger.debug("Failed to parse KIS response JSON for telemetry fields", exc_info=True)
                     rt_cd, msg_cd, msg1 = "", "", ""
 
                 # Explicitly classify KIS rate-limit rejections (HTTP 429 / EGW00201) as retryable
@@ -367,8 +368,8 @@ class KISRestClient:
 
         def _get_rate(x: dict[str, Any]) -> float:
             try:
-                return float(x.get("oprc_vrss_prpr_rate", 0.0))
-            except Exception:
+                return float(x.get("oprc_vrss_prpr_rate", 0.0) or 0.0)
+            except (TypeError, ValueError):
                 return 0.0
 
         sorted_list = sorted(merged.values(), key=_get_rate, reverse=True)
@@ -453,7 +454,7 @@ class KISRestClient:
                     raw_out = data.get("output2") or []
                     return [b for b in raw_out if float(b.get("cntg_vol") or b.get("volume") or 0) > 0]
             except Exception as e:
-                logger.warning(f"get_today_minute_bars({symbol}, {m_div}) failed: {e}")
+                logger.warning(f"get_today_minute_bars({symbol}, {m_div}) failed: {e}", exc_info=True)
             return []
 
         bars = _fetch_valid_bars(market_div)
@@ -508,6 +509,7 @@ class KISRestClient:
             if isinstance(parsed, dict):
                 data = parsed
         except Exception:
+            logger.debug("get_condition_search_result: non-JSON response body (treated as empty)", exc_info=True)
             data = {}
 
         rt_cd = str(data.get("rt_cd", "")) if data else ""

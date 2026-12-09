@@ -193,7 +193,7 @@ class UnifiedTradingRunner:
         """Flushes day close at stream end (honoring `allow_overnight` and `close_on_end`)."""
         do_close = self.close_on_end if force_close is None else bool(force_close)
         if self._current_date is not None and do_close:
-            await self._on_day_close(self._current_date)
+            await self._on_day_close()
 
     async def _dispatch_event(self, ev: MarketEvent) -> None:
         await self._ensure_day_open(ev.date)
@@ -211,7 +211,7 @@ class UnifiedTradingRunner:
             return
         self._day_ready = False
         if self._current_date is not None and self._current_date != d:
-            await self._on_day_close(self._current_date)
+            await self._on_day_close()
         session = await self.market_data.get_session_schedule(d)
         self._day_features = await self.market_data.get_symbol_features(d)
         self._day_prev_closes = await self.market_data.get_prev_closes(d)
@@ -252,7 +252,7 @@ class UnifiedTradingRunner:
         self._current_date = d
         self._day_ready = True
 
-    async def _on_day_close(self, d: date) -> None:
+    async def _on_day_close(self) -> None:
         await self.executor.drain_order_events()
         await self.broker.cancel_pending()
         await self.executor.drain_order_events()

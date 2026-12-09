@@ -124,8 +124,8 @@ def parse_execution_notice(
         try:
             cipher = AES.new(aes_key.encode("utf-8"), AES.MODE_CBC, aes_iv.encode("utf-8"))
             payload = unpad(cipher.decrypt(base64.b64decode(data_str)), AES.block_size).decode("utf-8")
-        except Exception as exc:
-            logger.error(f"Failed to decrypt execution notice: {exc}")
+        except (ValueError, TypeError, UnicodeDecodeError) as exc:
+            logger.error(f"Failed to decrypt execution notice: {exc}", exc_info=True)
             return None
 
     fields = payload.split("^")

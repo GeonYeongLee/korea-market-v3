@@ -204,7 +204,7 @@ async def submit_rest_order(
         try:
             records = await asyncio.to_thread(client.inquire_daily_ccld, None, req.symbol, "00")
         except Exception as ccld_err:
-            logger.error("Phase-2 inquire_daily_ccld failed: %s", ccld_err)
+            logger.error("Phase-2 inquire_daily_ccld failed: %s", ccld_err, exc_info=True)
             records = []
 
         matched = _find_ccld_match(records, req.symbol, req.quantity, req.side, known_order_ids)
@@ -288,7 +288,7 @@ async def cancel_rest_order(
         resp = await asyncio.to_thread(client.order_cancel, order_id, org_no, 0, True, **kw)
     except Exception as exc:
         resp, msg = _parse_http_error(getattr(exc, "response", None), exc)
-        logger.warning("order_cancel failed for %s (%s): %s", order_id, symbol, msg)
+        logger.warning("order_cancel failed for %s (%s): %s", order_id, symbol, msg, exc_info=True)
     ok = isinstance(resp, dict) and str(resp.get("rt_cd", "")) == "0"
     if ok or not symbol:
         return ok, resp, True, None
@@ -296,5 +296,5 @@ async def cancel_rest_order(
         records = await asyncio.to_thread(client.inquire_daily_ccld, order_id, symbol, "00")
         return False, resp, True, inspect_ccld_order(records, order_id)
     except Exception as exc:
-        logger.warning("inquire_daily_ccld after cancel reject failed for %s: %s", order_id, exc)
+        logger.warning("inquire_daily_ccld after cancel reject failed for %s: %s", order_id, exc, exc_info=True)
         return False, resp, False, None

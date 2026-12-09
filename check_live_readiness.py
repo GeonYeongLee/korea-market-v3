@@ -23,7 +23,7 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -363,7 +363,7 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
     console.print(Panel.fit(
         f"[bold {env_color}]🚀 한국투자증권 Open API 실전매매 전 진단 검사 (Pre-Flight Healthcheck)[/bold {env_color}]\n"
         f"[cyan]실행 환경:[/cyan] [bold {env_color}]{env_title}[/bold {env_color}]  |  "
-        f"[cyan]진단 시각:[/cyan] {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"[cyan]진단 시각:[/cyan] {datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M:%S')}",
         border_style=env_color,
     ))
 

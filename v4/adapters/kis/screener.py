@@ -59,7 +59,7 @@ class KisScreenerAdapter(IScreenerPort):
             ][:60]
             val = max(highs) if highs else 0.0
         except Exception as exc:
-            logger.debug("get_daily_bars fallback failed for %s: %s", symbol, exc)
+            logger.debug("get_daily_bars fallback failed for %s: %s", symbol, exc, exc_info=True)
             val = 0.0
         self._daily_60d_cache[key] = val
         return val
@@ -101,7 +101,7 @@ class KisScreenerAdapter(IScreenerPort):
             try:
                 quote = await asyncio.to_thread(self.client.get_current_price, sym, "J")
             except Exception as exc:
-                logger.warning("get_current_price(%s, 'J') failed: %s", sym, exc)
+                logger.warning("get_current_price(%s, 'J') failed: %s", sym, exc, exc_info=True)
                 continue
 
             d_open = safe_float(quote.get("stck_oprc"))

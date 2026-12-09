@@ -4,6 +4,7 @@ Rich Console & CSV Report Rendering for Korea Market v4 Backtest CLI.
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
 
 from rich.console import Console
@@ -20,11 +21,14 @@ from engine.trade_reporter import render_trades_table, save_backtest_reports
 from v4.models import TradeRecord
 from v4.strategy.factory import resolve_strategy_name
 
+logger = logging.getLogger(__name__)
+
 
 def _strategy_label(args: argparse.Namespace) -> str:
     try:
         return resolve_strategy_name(args)
-    except Exception:
+    except ValueError:
+        logger.debug("resolve_strategy_name rejected args; falling back to raw label fields", exc_info=True)
         return str(getattr(args, "strategy", None) or getattr(args, "scanner", "all_weather"))
 
 

@@ -69,7 +69,7 @@ class KisConditionSearchAdapter(IConditionSearchPort):
             self.rest_call_count += 1
             rows = await asyncio.to_thread(self.client.get_condition_search_result, seq)
         except Exception as exc:
-            logger.warning("poll_candidates(seq=%s) failed: %s", seq, exc)
+            logger.warning("poll_candidates(seq=%s) failed: %s", seq, exc, exc_info=True)
             return []
         candidates: list[ConditionCandidate] = []
         dropped_codes: list[str] = []
@@ -123,14 +123,14 @@ class KisConditionSearchAdapter(IConditionSearchPort):
                 self.rest_call_count += 1
                 un_out = await asyncio.to_thread(self.client.get_current_price, symbol, "UN") or {}
             except Exception as exc:
-                logger.warning("get_current_price(%s, UN) failed: %s", symbol, exc)
+                logger.warning("get_current_price(%s, UN) failed: %s", symbol, exc, exc_info=True)
 
         try:
             await self._acquire_if_unshared()
             self.rest_call_count += 1
             j_out = await asyncio.to_thread(self.client.get_current_price, symbol, "J") or {}
         except Exception as exc:
-            logger.warning("get_current_price(%s, J) failed: %s", symbol, exc)
+            logger.warning("get_current_price(%s, J) failed: %s", symbol, exc, exc_info=True)
 
         if not un_out and not j_out:
             return None
@@ -242,7 +242,7 @@ class KisConditionSearchAdapter(IConditionSearchPort):
                 else:
                     raw_bars = await asyncio.to_thread(fn, symbol, to_hour, m_div)
             except Exception as exc:
-                logger.warning("get_today_minute_bars(%s, %s) failed: %s", symbol, m_div, exc)
+                logger.warning("get_today_minute_bars(%s, %s) failed: %s", symbol, m_div, exc, exc_info=True)
                 continue
             if not raw_bars:
                 continue

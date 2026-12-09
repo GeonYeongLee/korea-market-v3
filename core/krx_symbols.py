@@ -11,12 +11,15 @@ import logging
 import re
 import urllib.request
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config.settings import settings
 
 logger = logging.getLogger("kis.symbols")
+
+# Daily-cache freshness is keyed by KRX market date, so use KST explicitly.
+_KST = timezone(timedelta(hours=9))
 
 DEFAULT_NXT_SYMBOLS_PATH: str = "data/metadata/nxt_symbols.json"
 DEFAULT_MARKET_MAP_PATH: str = "data/metadata/market_map.json"
@@ -58,7 +61,7 @@ def load_market_map(path: str | Path | None = None) -> dict[str, str]:
                         mapping[code] = _clean_name(info)
                 if mapping:
                     return mapping
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"Failed to read local symbols from {p}: {e}")
     return {}
 
@@ -87,7 +90,14 @@ def refresh_krx_symbols(force_download: bool = False) -> dict[str, str]:
                         if len(code) == 6 and code.isdigit():
                             name = line[21:60].strip()
                             downloaded[code] = _clean_name(name)
-            except Exception as e:
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                IndexError,
+                AttributeError,
+                zipfile.BadZipFile,
+            ) as e:
                 logger.debug(f"Could not download {market} master from KIS: {e}")
 
     # Fall back to local metadata if download returned nothing
@@ -147,7 +157,7 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
     if not force_download and _nxt_loaded:
         return set(_nxt_symbols)
 
-    today_str = datetime.now().strftime("%Y%m%d")
+    today_str = datetime.now(_KST).strftime("%Y%m%d")
     cached_fallback: set[str] = set()
     for p in _nxt_cache_candidates():
         if p.exists():
@@ -162,7 +172,7 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
                         _nxt_loaded = True
                         return set(_nxt_symbols)
                     break
-            except Exception as e:
+            except (OSError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"Failed reading NXT symbol cache {p}: {e}")
 
     downloaded: set[str] = set()
@@ -180,7 +190,14 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
                     code = line[:9].strip()
                     if len(code) == 6 and code.isdigit():
                         downloaded.add(code)
-        except Exception as e:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            IndexError,
+            AttributeError,
+            zipfile.BadZipFile,
+        ) as e:
             logger.debug(f"Could not download {market} master from KIS: {e}")
 
     if downloaded:
@@ -194,7 +211,7 @@ def refresh_nxt_symbols(force_download: bool = False) -> set[str]:
                         json.dump({"date": today_str, "symbols": sorted(downloaded)}, f)
                     tmp_p.replace(p)
                     break
-            except Exception as e:
+            except (OSError, ValueError, TypeError) as e:
                 logger.debug(f"Could not persist NXT symbol cache {p}: {e}")
     elif cached_fallback:
         _nxt_symbols = cached_fallback
@@ -225,6 +242,6 @@ def load_nxt_symbol_set(nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH) -> set[
             return {str(k).strip() for k, v in raw.items() if v and str(k).strip()}
         if isinstance(raw, list):
             return {str(s).strip() for s in raw if str(s).strip()}
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
         logger.warning(f"Failed to load NXT symbols from {nxt_file}: {exc}")
     return None

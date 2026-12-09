@@ -139,7 +139,7 @@ async def run_ws_loop(feed: Any, websockets_mod: Any) -> None:
             if any(k in err for k in ("401", "403", "approval", "auth")):
                 feed.connection_state = "AUTH_FAILED"
                 await asyncio.to_thread(feed.token_mgr.invalidate_approval_key)
-                logger.error("WS auth failed: %s", exc)
+                logger.error("WS auth failed: %s", exc, exc_info=True)
                 telemetry.record_ws_frame(
                     frame_type="AUTH_FAILED",
                     tr_id="WS",
@@ -147,7 +147,7 @@ async def run_ws_loop(feed: Any, websockets_mod: Any) -> None:
                 )
             else:
                 feed.connection_state = "DISCONNECTED"
-                logger.warning("WS disconnected (%s); reconnecting in 3s", exc)
+                logger.warning("WS disconnected (%s); reconnecting in 3s", exc, exc_info=True)
                 telemetry.record_ws_frame(
                     frame_type="DISCONNECT",
                     tr_id="WS",
