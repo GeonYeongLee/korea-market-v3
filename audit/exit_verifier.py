@@ -131,14 +131,14 @@ class ExitContractVerifier:
         pos = self._create_position()
         exit_policy.on_position_opened(pos)
 
-        # Case 1: In Phase 1, create an extreme ambiguous bar
-        # Price 50,000 -> SL is -2.0% (49,000). Ambiguous bar has High=53,000 (+6%), Low=48,000 (-4%)
+        # Case 1: extreme ambiguous bar on the first Phase 2 bar.
+        # Price 50,000 -> SL floor is -2.0% (49,000). Bar has High=53,500 (+7%), Low=48,000 (-4%).
         ambiguous_bar = MinuteBar(
             symbol="005930",
-            dt=datetime(2024, 10, 21, 9, 2),  # Bar 0 in-flight
+            dt=datetime(2024, 10, 21, 9, 3),
             open=50000.0,
             high=53500.0,  # +7.0% (Would trigger any TP)
-            low=48000.0,  # -4.0% (Touches Emergency SL 49,000)
+            low=48000.0,  # -4.0% (Touches SL floor 49,000)
             close=52000.0,
             volume=20000,
         )

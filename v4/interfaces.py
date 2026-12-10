@@ -338,7 +338,7 @@ class IExitComponent(ABC):
 
     @abstractmethod
     def on_position_opened(self, position: Position) -> None:
-        """Initializes Phase 1 emergency SL and dynamic TP targets upon fill."""
+        """Initializes SL/TP targets upon fill; Bar 0 evaluation starts at Phase 2."""
 
     def elevate_to_phase2(self, position: Position, ref_bar: MinuteBar | None = None) -> None:
         """Syncs completed Bar 0 ref_bar metadata and elevates Phase 1 -> Phase 2 monotonically."""
@@ -351,7 +351,7 @@ class IExitComponent(ABC):
         bar: MinuteBar | None = None,
         tick: TickEvent | None = None,
     ) -> ExitSignal | None:
-        """Evaluates bar/tick exit rules (Phase 1 emergency SL vs Phase 2+ trailing/TP/timeout)."""
+        """Evaluates bar/tick exit rules from Phase 2 onward (trailing/TP/timeout)."""
 
     def planned_live_exit_actions(
         self, positions: dict[str, Position], dt: datetime

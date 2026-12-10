@@ -90,7 +90,6 @@ def test_limit_exit_tracker_plan_scope() -> None:
     for sl_reason in (
         "LOCKED_SL",
         "SMART_STEP_UP_TRAILING_SL",
-        "GRACE_EMERGENCY_SL",
         "HARD_TIMEOUT_1521",
     ):
         ot, px, upg = live.plan(OrderType.MARKET, 48_000.0, sl_reason, False)

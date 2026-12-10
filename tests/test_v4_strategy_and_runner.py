@@ -103,9 +103,8 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
         and trades[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
     )
 
-    def run_bar0(bar: MinuteBar, krx_low: float, mode: str, enable_bar_sl: bool = True):
+    def run_bar0(bar: MinuteBar, krx_low: float, mode: str):
         st = _make_strategy(mode)
-        st.exit_policy.enable_bar0_bar_sl = enable_bar_sl
         c = FakeConditionSearch()
         c.polls[dt_pulse] = [
             ConditionCandidate(
@@ -161,7 +160,8 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
     t_green = run_bar0(bar_green, 49_500.0, "pessimistic")
     assert len(t_green) == 1 and t_green[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
 
-    # Valid Bar 0 SL Case A (open > SL & low <= SL) and Case B (open <= SL & close <= SL)
+    # Bar 0 has no SL/TP evaluation in either mode. A crash-shaped entry bar is held
+    # through Phase 1 and only becomes exit-eligible from the next (Phase 2) bar.
     bar_sl_open_hi = MinuteBar(
         "005930",
         dt_pulse,
@@ -186,18 +186,17 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
     )
     for b_sl, k_low in [(bar_sl_open_hi, 50_000.0), (bar_sl_close_lo, 49_500.0)]:
         tp, to = run_bar0(b_sl, k_low, "pessimistic"), run_bar0(b_sl, k_low, "optimistic")
-        assert len(tp) == 1 and tp[0].exit_reason == "GRACE_EMERGENCY_SL"
+        assert len(tp) == 1 and tp[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
         assert len(to) == 1 and to[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
-    t_dis = run_bar0(bar_sl_open_hi, 50_000.0, "pessimistic", enable_bar_sl=False)
-    assert len(t_dis) == 1 and t_dis[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
+
+    # Tick path is symmetric: no Phase 1 exit signal during Bar 0.
     st_tick = _make_strategy("pessimistic")
-    st_tick.exit_policy.enable_bar0_bar_sl = False
     pos_tick = Position("005930", 10, 52_600.0, 52_600.0, entry_dt=dt_pulse)
     st_tick.exit_policy.on_position_opened(pos_tick)
     sig_tick = st_tick.exit_policy.evaluate_exit(
         pos_tick, tick=TickEvent("005930", dt_pulse, 51_500.0, 1)
     )
-    assert sig_tick is not None and sig_tick.reason == "GRACE_EMERGENCY_SL"
+    assert sig_tick is None
 
 
 def test_live_bar0_rollover_no_sl_retrigger() -> None:
@@ -850,12 +849,12 @@ def test_zero_cash_executor_race_exception_and_cancel_reconcile() -> None:
     _run_coro(r3._ensure_day_open(d))
     st3._pending_buy_symbols.add("005930")
     b3.positions["005930"] = Position(
-        "005930", 50, 52_000.0, 52_000.0, entry_dt=dt0, phase=1, stop_loss_price=51_000.0
+        "005930", 50, 52_000.0, 52_000.0, entry_dt=dt0, phase=2, stop_loss_price=51_000.0
     )
     b3.pending["o_p"] = OrderEvent("o_p", "005930", OrderSide.BUY, OrderStatus.PENDING, dt=dt0)
     b3.on_cancel_hook = lambda _: setattr(b3.positions["005930"], "quantity", 80)
     _run_coro(
-        r3._dispatch_event(TickEvent("005930", datetime(2026, 11, 26, 9, 2, 10), 50_900.0, 10))
+        r3._dispatch_event(TickEvent("005930", datetime(2026, 11, 26, 9, 3, 10), 50_900.0, 10))
     )
     assert [req.quantity for req in b3.submitted_requests if req.side == OrderSide.SELL] == [80]
 

@@ -272,7 +272,7 @@ def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival
 
     broker = FakeBroker()
     broker.positions["005930"] = Position(
-        "005930", 10, 10000.0, 10000.0, entry_dt=datetime(2026, 11, 30, 9, 1, 0)
+        "005930", 10, 10000.0, 10000.0, entry_dt=datetime(2026, 11, 30, 9, 0, 0)
     )
     orig_on_tick = broker.on_tick
 
@@ -284,6 +284,7 @@ def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival
     broker.on_tick = _on_tick_with_boom  # type: ignore[method-assign]
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     strat.exit_policy.on_position_opened(broker.positions["005930"])
+    broker.positions["005930"].phase = 2
 
     sell_before_poll1_end = False
 

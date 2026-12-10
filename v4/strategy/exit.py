@@ -1,7 +1,7 @@
 """
 All-Weather Quad-Layer Exit Policy for Korea Market v4.
-Enforces Bar 0 Phase 1 Emergency SL isolation, monotonic ratchet SL,
-Smart Step-Up Super Leader holding, and 15:21 Hard Timeout liquidation.
+Skips SL/TP evaluation during Bar 0, then applies monotonic ratchet SL,
+Smart Step-Up Super Leader holding, and 15:21 Hard Timeout liquidation from Phase 2.
 """
 
 from __future__ import annotations
@@ -30,11 +30,11 @@ def make_ref_bar_dict(bar: MinuteBar, prior_atr20_pct: float | None = None) -> d
 
 class AllWeatherExitV4(IExitComponent):
     """
-    Quad-layer exit policy with strict Bar 0 Phase 1 isolation and Dual-Bounds support.
+    Quad-layer exit policy with no SL/TP evaluation during Bar 0 and Dual-Bounds support.
     Dynamic targets (KRX-15:30 T1-SLC20+SU10):
       - TP target: clip(0.35 * prior_atr, 2.0%, 4.5%) (fixed fallback: +3.0%)
       - Step-Up promotion: eff_tp + 1.0% (fixed fallback: +4.0%)
-      - Emergency SL: -clip(0.22 * prior_atr, 1.5%, 2.0%) (fixed fallback: -2.0%)
+      - SL floor: -clip(0.22 * prior_atr, 1.5%, 2.0%) (fixed fallback: -2.0%)
     """
 
     name: str = "all_weather_exit"
@@ -53,7 +53,6 @@ class AllWeatherExitV4(IExitComponent):
         execution_mode: ExecutionMode = "pessimistic",
         ambiguity_mode: ExecutionMode | None = None,
         use_dynamic_targets: bool = True,
-        enable_bar0_bar_sl: bool = True,
     ) -> None:
         self.emergency_sl_pct = emergency_sl_pct
         self.tp_target_pct = tp_target_pct
@@ -69,7 +68,6 @@ class AllWeatherExitV4(IExitComponent):
             ambiguity_mode if ambiguity_mode is not None else execution_mode
         )
         self.use_dynamic_targets = use_dynamic_targets
-        self.enable_bar0_bar_sl = enable_bar0_bar_sl
 
     @staticmethod
     def _make_signal(position: Position, dt: datetime, price: float, reason: str) -> ExitSignal:
@@ -165,10 +163,6 @@ class AllWeatherExitV4(IExitComponent):
     ) -> ExitSignal | None:
         if position.stop_loss_price <= 0.0 or current_low > position.stop_loss_price:
             return None
-        if position.phase == 1:
-            return self._make_signal(
-                position, current_dt, position.stop_loss_price, "GRACE_EMERGENCY_SL"
-            )
         if position.metadata.get("is_super_leader", False):
             promoted_dt = position.metadata.get("step_up_promoted_dt")
             if promoted_dt is not None and current_dt <= promoted_dt:
@@ -275,18 +269,11 @@ class AllWeatherExitV4(IExitComponent):
             if position.phase == 1:
                 self.elevate_to_phase2(position)
 
-        # 3. CRITICAL BAR 0 INVARIANT: Phase 1 evaluates GRACE_EMERGENCY_SL ONLY (never TP / center SL)
+        # 3. Bar 0 has no SL/TP evaluation; Phase 2 begins on the next bar.
         if position.phase == 1:
             if tick is not None and current_high > position.high_water_mark:
                 position.high_water_mark = current_high
-            if self.execution_mode == "optimistic":
-                return None
-            if bar is not None and tick is None:
-                if not self.enable_bar0_bar_sl:
-                    return None
-                check_price = bar.low if bar.open > position.stop_loss_price else bar.close
-                return self._evaluate_stop_loss(position, check_price, current_dt)
-            return self._evaluate_stop_loss(position, current_low, current_dt)
+            return None
 
         position.high_water_mark = max(position.high_water_mark, current_high)
 

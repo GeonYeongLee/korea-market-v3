@@ -120,7 +120,7 @@ class OrderEvent:
 class Position:
     """
     Active position state owned by IBrokerPort and mutated synchronously by IExitComponent.
-    `phase == 1`: Bar 0 in-flight (ONLY `GRACE_EMERGENCY_SL` permitted).
+    `phase == 1`: Bar 0 in-flight (no SL/TP evaluation).
     `phase == 2`: Bar 1+ completed ref bar (`LOCKED_SL`, `SMART_STEP_UP`, `HARD_TIMEOUT_1521`).
     """
 

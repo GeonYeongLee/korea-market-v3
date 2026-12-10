@@ -29,7 +29,7 @@
    - `stream_events()`는 `market_close_time`(`15:30`)까지 `MinutePulseEvent`를 지속 발행해 틱이 없는 비-NXT 포지션도 `15:20~15:30` 동시호가에 즉시 청산.
 4. **10:00 지연 개장일 & Bar 0 수명주기 정합**:
    - `MarketIndexRegime`의 `market_open_time`/`market_close_time` (`2026-01-02` `10:00~15:19`, `2026-11-19`/`2025-11-13` `10:00~15:30`)을 전파 (`v4` 기본 `shift_to_market_open=True`, `v3` 교차검증용 `False` 지원).
-   - `IExitComponent`는 `phase == 1`에서 오직 `GRACE_EMERGENCY_SL`만 평가하며(`optimistic` 시 스킵), Bar 0 종료 직후 `ref_bar` 동기화 및 `phase = 2` 승격으로 Bar 1 중복 평가를 원천 차단.
+   - `IExitComponent`는 `phase == 1` 동안 SL/TP를 평가하지 않으며, Bar 0 종료 직후 `ref_bar` 동기화 및 `phase = 2` 승격으로 Bar 1 중복 평가를 원천 차단.
 
 ---
 

@@ -67,7 +67,6 @@ def build_all_weather_strategy(
     exit_kwargs: dict[str, Any] = {
         "execution_mode": execution_mode,
         "use_dynamic_targets": dynamic,
-        "enable_bar0_bar_sl": not strict_parity,
     }
     if hard_timeout_override is not None:
         exit_kwargs["hard_timeout"] = hard_timeout_override

@@ -101,7 +101,7 @@ korea-market_v3/
 │   │   └── breakout_cap.py      # BreakoutCapEntry (+4.5% 시초가 돌파, +0.5% 호가 캡 방어)
 │   ├── exits/
 │   │   ├── fixed_risk_reward.py # FixedRiskRewardExit (TP +3.0% / SL -1.0%, 15:15 타임아웃, Dual-Bounds 지원)
-│   │   └── two_phase_atr.py     # TwoPhaseAtrExit (Phase 1 비상손절 -2% -> Phase 2 기준봉 중심선/트레일링)
+│   │   └── two_phase_atr.py     # TwoPhaseAtrExit (Bar 0 평가 없음 -> Phase 2 기준봉 중심선/트레일링)
 │   └── scanners/
 │       └── top_turnover.py      # TopTurnoverScanner (09:00~09:15 누적대금 10억, 1분봉 3억, 양봉 +1.5%)
 ├── tests/
@@ -313,7 +313,7 @@ sequenceDiagram
                 Broker->>Engine: OrderEvent(BUY, FILLED)
                 Engine->>Strat: on_order_event(BUY, FILLED)
                 Strat->>Strat: position.metadata["ref_bar"]에 Bar 0 스냅샷 이관
-                Strat->>Exit: on_position_opened(position) -> Phase 1 비상손절(-2%) 장착
+                Strat->>Exit: on_position_opened(position) -> Phase 2 SL/TP 목표 장착
             else 당일 2연패 또는 -50만 원 초과 상태
                 Risk-->>Ctx: False (매수 차단)
                 Strat->>Strat: 슬롯 카운트 롤백
@@ -330,8 +330,8 @@ sequenceDiagram
 ### ① Bar 0 Causal Integrity (Lookahead 0% 사수)
 - **문제점**: 09:01에 매수 주문이 체결될 때, 09:01 봉의 고가나 종가는 아직 미래 시점의 데이터이므로 알 수 없습니다.
 - **해결책 (Two-Phase Lifecycle)**:
-  - **Phase 1 (진입 분봉 진행 중)**: 진입 평단가 대비 `-2.0% Emergency SL`만 작동.
-  - **Phase 2 (다음 분봉 시작 시)**: 09:02 분봉이 인입되어 09:01 봉이 완전히 마감된 순간, 박제해 둔 진입봉 스냅샷(`metadata["ref_bar"]`)의 중심선 `(open + close) / 2`로 손절가를 안전하게 승격.
+  - **Phase 1 (진입 분봉 진행 중)**: SL/TP 평가를 하지 않는다.
+  - **Phase 2 (다음 분봉 시작 시)**: 09:02 분봉이 인입되어 09:01 봉이 완전히 마감된 순간, 박제해 둔 진입봉 스냅샷(`metadata["ref_bar"]`)의 중심선 `(open + close) / 2`와 SL floor로 손절가를 안전하게 승격.
 
 ### ② KRX 법정 호가 규약 준수 (KRX Tick Conformance)
 - **원칙**: 국내 코스피/코스닥의 7단계 호가 단위 규약 준수 (`core/krx_ticks.py`).

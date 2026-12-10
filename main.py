@@ -202,7 +202,7 @@ def main() -> None:
         "--strict-v3-parity",
         action="store_true",
         default=False,
-        help="Pin 09:01~09:15 schedule & skip Bar0 SL for cross-validation",
+        help="Pin 09:01~09:15 schedule for v3 cross-validation",
     )
 
     # audit

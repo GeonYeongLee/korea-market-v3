@@ -61,23 +61,22 @@ flowchart TD
     Pulse["MinutePulseEvent(dt=M) -> poll_candidates + snapshot/bars + subscribe(is_nxt)"] --> CheckPos{"Position exists<br/>prior to M?"}
     CheckPos -->|No| Entry["Eval Bar 0 Entry (NEVER reads bar.close)<br/>pessimistic: bar_M.low in MAE | optimistic: prior_krx_day_low only"]
     Entry -->|BUY Filled, phase=1| Phase1{"Bar 0 Exit Check<br/>IExitComponent(phase=1)"}
-    Phase1 -->|pessimistic & bar(O>SL:L, else:C)/tick <= SL| EmgSL["GRACE_EMERGENCY_SL ONLY<br/>-> SELL MARKET"]
-    Phase1 -->|optimistic OR intact| SyncBar0["End of Bar M: ref_bar = bar_M<br/>phase = 2, SL = max(SL, center_sl, floor_sl)"]
+    Phase1 -->|Bar 0 completes| SyncBar0["End of Bar M: ref_bar = bar_M<br/>phase = 2, SL = max(SL, center_sl, floor_sl)"]
     CheckPos -->|Yes, entry_min < M| Phase2["Phase 2+: LOCKED_SL / SMART_STEP_UP / 15:21 TIMEOUT"]
 ```
 
 ### Mandatory Execution Flows (Minute `M`, `BarCloseEvent.dt = HH:MM:00`)
-- **`IExitComponent` Phase 1 Rule**: Whenever `position.phase == 1`, `evaluate_exit()` **MUST evaluate `GRACE_EMERGENCY_SL` ONLY** (never TP, Super Leader promotion, or body-center SL inside Bar 0; skipped when `execution_mode == "optimistic"`).
+- **`IExitComponent` Phase 1 Rule**: While `position.phase == 1`, `evaluate_exit()` emits no SL/TP signal (never TP, Super Leader promotion, or body-center SL inside Bar 0); exit evaluation starts in Phase 2.
 - **Backtest Flow for Minute `M`**:
   1. `MinutePulseEvent(dt=M, is_minute_boundary=True)` triggers `poll_candidates(as_of=M, seq=...)` + snapshot/recent-bar verification + `feed.subscribe(sym, is_nxt=...)`.
   2. `BarCloseEvent(dt=M, bar=bar_M)` (excluding premarket rows `< market_open_time` / `is_premarket=True`):
      - **No prior position**: evaluate entry without `bar_M.close` (`pessimistic` checks `bar_M.low` in MAE; `optimistic` checks `prior_krx_day_low` strictly `< M`). If filled on `bar_M`:
-       1. Immediately run Phase 1 `GRACE_EMERGENCY_SL` ONLY on `bar_M` (`pessimistic`: check `bar_M.low <= stop_loss_price` when `bar_M.open > stop_loss_price`, else `bar_M.close <= stop_loss_price` ONLY to prevent false stopouts on green breakout candles; `optimistic`: skip).
-       2. Immediately *after* Phase 1 check at end of `bar_M`, if still open: set `position.metadata["ref_bar"]` from `bar_M` and promote `position.phase = 2` (`stop_loss_price = max(stop_loss_price, center_sl, floor_sl)`). Bar `M+1` starts cleanly in Phase 2 with zero double-processing.
+       1. Do not evaluate SL/TP on `bar_M` while `position.phase == 1`.
+       2. At the end of `bar_M`, if still open: set `position.metadata["ref_bar"]` from `bar_M` and promote `position.phase = 2` (`stop_loss_price = max(stop_loss_price, center_sl, floor_sl)`). Bar `M+1` starts cleanly in Phase 2 with zero double-processing.
      - **Existing position (`entry_min < M`)**: run Phase 2+ `IExitComponent.evaluate_exit(pos, bar=bar_M)` (`pessimistic`: SL before TP; `optimistic`: TP before SL).
 - **Live Flow for Minute `M`**:
   1. Sub-second `MinutePulseEvent(dt, is_minute_boundary=...)` polls HTS condition search.
-  2. `TickEvent` updates forming bar `M`, evaluates Bar 0 entry (`bar.close` unused), and if `position.phase == 1` (`entry_min == M`), evaluates Phase 1 `GRACE_EMERGENCY_SL` ONLY (`tick.price <= stop_loss_price`).
+  2. `TickEvent` updates forming bar `M` and evaluates Bar 0 entry (`bar.close` unused); while `position.phase == 1` (`entry_min == M`), it emits no SL/TP exit signal.
   3. `BarCloseEvent(dt=M)` (including a wall-clock rollover flush at `M+1:00.1` so quiet symbols close on time) **ONLY** syncs `ref_bar` + promotes `phase = 2` when `entry_min == M` (never re-evaluates `bar_M.low`/`bar_M.high`), or evaluates Phase 2+ when `entry_min < M`.
 
 ---
