@@ -67,6 +67,7 @@ def build_all_weather_strategy(
     exit_kwargs: dict[str, Any] = {
         "execution_mode": execution_mode,
         "use_dynamic_targets": dynamic,
+        "enable_bar0_bar_sl": not strict_parity,
     }
     if hard_timeout_override is not None:
         exit_kwargs["hard_timeout"] = hard_timeout_override
@@ -92,17 +93,17 @@ def build_anchor_overnight_strategy(
     args: argparse.Namespace,
     execution_mode: ExecutionMode = "pessimistic",
 ) -> CompositeStrategyV4:
-    slots = getattr(args, "slots", None)
-    base_slots = int(slots) if slots is not None else 2
+    # Anchor is unconditionally alpha1 Top-2 at a fixed 5,000,000 KRW per symbol;
+    # the CLI --slots value is intentionally ignored for this profile.
+    base_slots = 2
     return CompositeStrategyV4(
         scanner=AnchorOvernightScannerV4(
-            max_universe_size=base_slots,
+            max_universe_size=2,
             min_turnover_krw=50_000_000_000.0,
-            min_ratio_60d=0.98,
             execution_mode=execution_mode,
         ),
-        entry=AnchorCloseEntryV4(collar_cap_pct=0.010, single_slot_allocation_pct=0.80),
-        exit_policy=AnchorOvernightExitV4(nxt_tp_pct=0.070, execution_mode=execution_mode),
+        entry=AnchorCloseEntryV4(collar_cap_pct=0.010, fixed_notional_krw=5_000_000.0),
+        exit_policy=AnchorOvernightExitV4(execution_mode=execution_mode),
         total_capital=float(getattr(args, "capital", 10_000_000.0)),
         max_daily_positions=base_slots,
         base_slots=base_slots,
@@ -111,7 +112,7 @@ def build_anchor_overnight_strategy(
         name="Composite_anchor_overnight_v4",
         strategy_id="anchor_overnight",
         allow_overnight=True,
-        enable_premarket=True,
+        enable_premarket=False,
         market_rules=KrxEquityMarketRules(),
     )
 

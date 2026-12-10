@@ -23,6 +23,7 @@ class _FormingBarState:
     turnover: float
     cum_turnover: float
     vwap: float
+    tr_id: str = ""
 
 
 class BarAccumulator:
@@ -45,7 +46,7 @@ class BarAccumulator:
             vwap=st.vwap if st.vwap > 0.0 else st.close,
             cum_turnover=st.cum_turnover,
             is_premarket=(st.bar_dt.time() < self.market_open_time),
-            source="kis_ws",
+            source=("kis_ws_un" if st.tr_id == "H0UNCNT0" else "kis_ws_j"),
         )
         return BarCloseEvent(symbol=st.symbol, dt=st.bar_dt, bar=bar)
 
@@ -74,6 +75,7 @@ class BarAccumulator:
                 turnover=tick.turnover,
                 cum_turnover=tick.cum_turnover,
                 vwap=tick.vwap or tick.price,
+                tr_id=tick.tr_id,
             )
         else:
             st.high = max(st.high, tick.price)

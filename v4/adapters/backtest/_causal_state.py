@@ -21,6 +21,7 @@ class CausalDayState:
         self.current_min: datetime | None = None
 
         self.day_open: dict[str, float] = {}
+        self.krx_open_confirmed: dict[str, float] = {}
         self.krx_day_low: dict[str, float] = {}
         self.krx_day_high: dict[str, float] = {}
         self.prior_low_before_min: dict[str, float] = {}
@@ -41,6 +42,7 @@ class CausalDayState:
         self.current_min = None
         for store in (
             self.day_open,
+            self.krx_open_confirmed,
             self.krx_day_low,
             self.krx_day_high,
             self.prior_low_before_min,
@@ -84,7 +86,14 @@ class CausalDayState:
 
             if open_p <= 0.0 or high_p <= 0.0 or low_p <= 0.0 or close_p <= 0.0:
                 continue
-            self.day_open.setdefault(sym, open_p)
+            # The confirmed KRX open is set only by the first regular bar
+            # with volume > 0. A zero-volume placeholder bar (prev-close
+            # fill from the data vendor) must never lock the open: it would
+            # silently flip the overnight gap sign (P0-2). cum_turnover /
+            # latest_price above are still updated for such bars.
+            if vol > 0:
+                self.day_open.setdefault(sym, open_p)
+                self.krx_open_confirmed.setdefault(sym, open_p)
             if self.last_reg_min.get(sym) != m_dt:
                 self.prior_low_before_min[sym] = self.krx_day_low.get(sym, 0.0)
                 self.last_reg_min[sym] = m_dt

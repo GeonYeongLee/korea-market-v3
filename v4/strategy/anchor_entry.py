@@ -30,12 +30,14 @@ class AnchorCloseEntryV4(IEntryComponent):
         collar_cap_pct: float = 0.010,
         target_notional: float = 10_000_000.0,
         single_slot_allocation_pct: float = 0.80,
+        fixed_notional_krw: float = 5_000_000.0,
         start_time: time = time(15, 20),
         end_time: time = time(15, 29),
     ) -> None:
         self.collar_cap_pct = float(collar_cap_pct)
         self.target_notional = float(target_notional)
         self.single_slot_allocation_pct = min(1.0, max(0.0, float(single_slot_allocation_pct)))
+        self.fixed_notional_krw = float(fixed_notional_krw)
         self.base_start_time = start_time
         self.base_end_time = end_time
         self.start_time = start_time
@@ -70,13 +72,12 @@ class AnchorCloseEntryV4(IEntryComponent):
     def resolve_slot_notional(
         self, selected_count: int, effective_capital: float, default_slot_notional: float
     ) -> float:
-        """Concentrates up to `single_slot_allocation_pct` when only 1 candidate qualifies."""
-        if selected_count == 1 and self.single_slot_allocation_pct > 0.0:
-            return min(
-                effective_capital,
-                max(default_slot_notional, effective_capital * self.single_slot_allocation_pct),
-            )
-        return default_slot_notional
+        """Fixed 5,000,000 KRW per symbol regardless of selected count; capped by effective capital.
+
+        `single_slot_allocation_pct` is retained only for constructor compatibility and
+        intentionally has no effect on sizing.
+        """
+        return max(0.0, min(float(self.fixed_notional_krw), float(effective_capital)))
 
     def rollback_entered_symbol(self, symbol: str) -> None:
         self._entered_symbols_today.discard(symbol)

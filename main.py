@@ -202,9 +202,8 @@ def main() -> None:
         "--strict-v3-parity",
         action="store_true",
         default=False,
-        help="Pin 09:01~09:15 schedule for v3 cross-validation",
+        help="Pin 09:01~09:15 schedule & skip Bar0 SL for cross-validation",
     )
-
     # audit
     audit_parser = subparsers.add_parser(
         "audit", help="Run Universal Strategy Contract Suite audit (v4)"
@@ -276,7 +275,7 @@ def main() -> None:
     # check-live
     check_parser = subparsers.add_parser("check-live", help="Run pre-flight live readiness checks")
     check_parser.add_argument(
-        "--env", choices=["vts", "real"], default="vts", help="Environment to check (vts/real)"
+        "--env", choices=["vts", "real"], default="real", help="Environment to check (vts/real)"
     )
     check_parser.add_argument(
         "--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake"

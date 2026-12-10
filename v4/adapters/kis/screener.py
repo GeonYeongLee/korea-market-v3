@@ -91,15 +91,15 @@ class KisScreenerAdapter(IScreenerPort):
                 filtered.append((sym, name, to_val, cp_hint))
 
         filtered.sort(key=lambda r: (-r[2], r[0]))
-        max_scan = max(1, int(max_candidates))
-        limit = min(max_scan, max(1, self.top_quote_limit))
+        target_n = max(1, int(max_candidates))
+        # Quote-lookup cap only (not a success-count stop): widen so the J-turnover
+        # rerank below sees enough UN-ranked candidates to fill `max_candidates`.
+        max_scan = max(60, target_n, int(self.top_quote_limit))
 
         features = await self.market_data.get_symbol_features(as_of.date())
         date_str = as_of.strftime("%Y%m%d")
-        out: list[ScreenerCandidate] = []
-        for sym, name, to_val, cp_hint in filtered[:max_scan]:
-            if len(out) >= limit:
-                break
+        surveyed: list[ScreenerCandidate] = []
+        for sym, name, un_to, cp_hint in filtered[:max_scan]:
             try:
                 quote = await asyncio.to_thread(self.client.get_current_price, sym, "J")
             except Exception as exc:
@@ -118,18 +118,21 @@ class KisScreenerAdapter(IScreenerPort):
             if d_open <= 0.0 or cp <= 0.0 or pc <= 0.0:
                 continue
 
+            # Regular-session (J) turnover drives the rerank; UN turnover only as fallback.
+            j_to = safe_float(quote.get("acml_tr_pbmn"))
+            turnover = j_to if j_to > 0.0 else un_to
             rng = d_high - d_low
             u_shadow = (d_high - max(d_open, cp)) / rng if rng > 0.0 else 0.0
             l_shadow = (min(d_open, cp) - d_low) / rng if rng > 0.0 else 0.0
             h60 = await self._resolve_prev_60d_high(sym, features, date_str)
             ratio_60d = (cp / h60) if h60 > 0.0 else 0.0
-            out.append(
+            surveyed.append(
                 ScreenerCandidate(
                     symbol=sym,
                     name=name,
                     as_of=as_of,
-                    turnover=to_val,
-                    turnover_rank=len(out) + 1,
+                    turnover=turnover,
+                    turnover_rank=0,
                     day_open=d_open,
                     day_high=d_high,
                     day_low=d_low,
@@ -144,4 +147,9 @@ class KisScreenerAdapter(IScreenerPort):
                     is_nxt_eligible=self.venue.is_nxt(sym),
                 )
             )
+
+        surveyed.sort(key=lambda c: (-c.turnover, c.symbol))
+        out = surveyed[:target_n]
+        for rank, cand in enumerate(out, start=1):
+            cand.turnover_rank = rank
         return out

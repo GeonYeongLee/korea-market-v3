@@ -319,11 +319,32 @@ async def process_condition_candidates(
                 await feed.unsubscribe(sym)
 
 
+def _screener_window_closed(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> bool:
+    """True once the screener window is over: at/after the scanner end time.
+
+    Retries are bounded by the window close (15:29 pulse), never by an
+    attempt count: a transient failure at 15:20 must not kill the anchor
+    entry for the day. ``_screener_ran_today`` is fixed only here (window
+    closed) or after a successful non-empty scan that produced planned
+    entries (the daily slots are then filled anyway).
+    """
+    scanner = runner.strategy.scanner
+    end_time = getattr(scanner, "end_time", None)
+    return end_time is not None and ev.time >= end_time
+
+
 async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> None:
-    """Runs cross-sectional screener scan and submits auction EntrySignals (retries up to 3x)."""
+    """Runs cross-sectional screener scan and submits auction EntrySignals.
+
+    Attempts repeat on every pulse until the window closes (scanner end
+    time, e.g. the 15:29 pulse); ``_screener_ran_today`` is fixed only when
+    the window closes or when planned entries were submitted. Every failed
+    or empty attempt emits a ``SCREENER_EMPTY`` audit event.
+    """
     if runner.screener is None:
         raise RuntimeError("run_screener_window requires runner.screener to be configured")
     runner._screener_attempts += 1
+    window_closed = _screener_window_closed(runner, ev)
     try:
         raw_candidates = await runner.screener.scan_universe(as_of=ev.dt, max_candidates=30)
     except Exception as exc:
@@ -334,21 +355,24 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
             exc,
             exc_info=True,
         )
-        if runner._screener_attempts >= 3:
+        runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=0, error=str(exc))
+        if window_closed:
             runner._screener_ran_today = True
         return
     if not raw_candidates:
-        if runner._screener_attempts >= 3:
+        runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=0)
+        if window_closed:
             runner._screener_ran_today = True
-            runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=0)
         return
-    runner._screener_ran_today = True
     bal = runner.broker.get_balance()
     runner.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
     planned = runner.strategy.plan_screener_entries(raw_candidates, ev.dt)
     if not planned:
         runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=len(raw_candidates))
+        if window_closed:
+            runner._screener_ran_today = True
         return
+    runner._screener_ran_today = True
     for cand, sig in planned:
         if runner.strategy.is_daily_trading_completed or runner.risk_guard.is_circuit_broken:
             break

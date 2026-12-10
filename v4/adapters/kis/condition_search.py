@@ -188,6 +188,34 @@ class KisConditionSearchAdapter(IConditionSearchPort):
             ),
         )
 
+    async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
+        """
+        Returns the KRX regular-session open (`FHKST01010100` `"J"` `stck_oprc`).
+
+        Exists for NXT (`H0UNCNT0`) symbols whose ticks carry no
+        `krx_day_open`: the authoritative KRX open comes from the `"J"`
+        quote, never from a tick price or the `"UN"` premarket fields.
+        Confirmation predicate: `stck_oprc > 0 AND acml_vol > 0 AND
+        stck_prpr > 0`. A positive `stck_oprc` with `acml_vol == 0` is a
+        pre-trade/residual snapshot (previous close or untraded placeholder),
+        never a confirmed open. Returns None on failure / unconfirmed quote
+        so the caller retries on a later pulse (the overnight fail-safe still
+        fires at hold expiry). Never propagates exceptions.
+        """
+        if as_of.time() < self.market_open_time:
+            return None
+        try:
+            await self._acquire_if_unshared()
+            self.rest_call_count += 1
+            j_out = await asyncio.to_thread(self.client.get_current_price, symbol, "J") or {}
+        except Exception as exc:
+            logger.warning("get_krx_open_price(%s, J) failed: %s", symbol, exc, exc_info=True)
+            return None
+        if _f(j_out.get("stck_prpr")) <= 0.0 or _i(j_out.get("acml_vol")) <= 0:
+            return None
+        open_px = _f(j_out.get("stck_oprc"))
+        return open_px if open_px > 0.0 else None
+
     def _parse_regular_minute_bars(
         self, symbol: str, raw_bars: list[dict[str, Any]], as_of: datetime
     ) -> list[MinuteBar]:

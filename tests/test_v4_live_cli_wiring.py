@@ -43,9 +43,11 @@ from v4.models import (
     OrderEvent,
     OrderSide,
     OrderStatus,
+    OrderType,
     Position,
     SessionSchedule,
     SymbolFeatures,
+    TickEvent,
 )
 from v4.ports_ext import IPositionStore, IScreenerPort
 from v4.strategy.factory import build_v4_strategies
@@ -205,8 +207,9 @@ def test_dry_run_returns_after_protected_sync_without_starting_feed(tmp_path) ->
     assert set(feed.subscriptions) == {SYM, "000660"}
     assert feed.started is False and feed.stopped is False
     assert store.saved == []  # no session run -> no ledger save
-    # FakeBroker has no private ledgers -> reconcile block must be skipped safely.
-    assert store.reconciled == []
+    # Reconcile runs through the public get_positions() path: the fake
+    # broker's holdings are reconciled (no private-attr dependency).
+    assert len(store.reconciled) == 1 and SYM in store.reconciled[0]
 
 
 def test_private_attr_reconcile_runs_when_broker_exposes_ledgers(tmp_path) -> None:
@@ -241,11 +244,32 @@ def test_private_attr_reconcile_runs_when_broker_exposes_ledgers(tmp_path) -> No
     assert broker._order_strategy_ids["ord_1"] == "anchor_overnight"
 
 
-def _adapters_with_pulse(
-    tmp_path, clock_dt: datetime
+def _adapters_with_open_gap_events(
+    tmp_path, clock_dt: datetime, *, krx_open_price: float
 ) -> tuple[FakeBroker, FakeFeed, FakePositionStore, AdvancingClock, LiveAdapters]:
-    pulse = MinutePulseEvent(dt=datetime(2026, 12, 7, 8, 0, 0), is_minute_boundary=True)
-    feed = FakeFeed([pulse])
+    events: list[MinutePulseEvent | TickEvent] = [
+        # Premarket pulse: enable_premarket=False -> no intervention at all.
+        MinutePulseEvent(dt=datetime(2026, 12, 7, 8, 0, 0), is_minute_boundary=True),
+        # First KRX regular-session tick records the open price; gap vs
+        # avg_price (50,000 in _overnight_position) decides the exit.
+        TickEvent(
+            symbol=SYM,
+            dt=datetime(2026, 12, 7, 9, 0, 5),
+            price=krx_open_price,
+            volume=100,
+            cum_volume=100,
+            turnover=krx_open_price * 100.0,
+            cum_turnover=krx_open_price * 100.0,
+            day_open=krx_open_price,
+            krx_day_open=krx_open_price,
+            krx_day_low=krx_open_price,
+            tr_id="H0STCNT0",  # KRX regular-session tick ("H0UNCNT0" is NXT)
+        ),
+    ]
+    if krx_open_price < 50_000.0:
+        # gap < 0: held until open + 30m, then planned exit on the pulse.
+        events.append(MinutePulseEvent(dt=datetime(2026, 12, 7, 9, 30, 0), is_minute_boundary=True))
+    feed = FakeFeed(events)
     broker = FakeBroker(initial_capital=10_000_000.0)
     broker.positions[SYM] = _overnight_position()
     store = FakePositionStore()
@@ -257,8 +281,10 @@ def _adapters_with_pulse(
 
 
 def test_full_run_with_fakes_completes_and_persists(tmp_path) -> None:
-    broker, feed, store, _clock, adapters = _adapters_with_pulse(
-        tmp_path, datetime(2026, 12, 7, 8, 0, 0)
+    # gap < 0 branch (KRX open 49,000 < avg 50,000): the 09:00 tick records
+    # the open, the position is held, and the 09:30 pulse fires the planned exit.
+    broker, feed, store, _clock, adapters = _adapters_with_open_gap_events(
+        tmp_path, datetime(2026, 12, 7, 8, 0, 0), krx_open_price=49_000.0
     )
 
     asyncio.run(run_v4_live_async(_make_args(nowait=True), adapters=adapters))
@@ -266,43 +292,54 @@ def test_full_run_with_fakes_completes_and_persists(tmp_path) -> None:
     assert feed.started is True and feed.stopped is True
     # SELL fill auto-unsubscribes the idle symbol (executor cleanup).
     assert SYM in feed.unsubscribed and SYM not in feed.subscriptions
-    # 08:00 NXT planned exit filled at +7% -> position closed, trade recorded.
+    # 09:30 KRX_OPEN_GAP_NEG_HOLD_EXIT filled at the held current price -> closed.
     assert SYM not in broker.positions
     assert len(broker.submitted_requests) == 1
     req = broker.submitted_requests[0]
-    assert req.side == OrderSide.SELL and req.exchange == "NXT"
+    assert req.side == OrderSide.SELL and req.exchange == "KRX"
+    assert req.order_type == OrderType.MARKET and req.is_auction is False
+    assert req.tag == "KRX_OPEN_GAP_NEG_HOLD_EXIT"
     assert len(broker.completed_trades) == 1
-    assert broker.completed_trades[0].symbol == SYM
-    assert broker.completed_trades[0].net_pnl > 0
+    trade = broker.completed_trades[0]
+    assert trade.symbol == SYM
+    assert trade.exit_reason == "KRX_OPEN_GAP_NEG_HOLD_EXIT"
+    assert trade.exit_dt == datetime(2026, 12, 7, 9, 30, 0)
     # Overnight strategy -> position store saved (executor + run_v4_live_async).
     assert store.saved
     assert SYM not in store.saved[-1]
 
 
 def test_full_run_waits_until_preopen_with_advancing_clock(tmp_path) -> None:
-    broker, feed, _store, clock, adapters = _adapters_with_pulse(
-        tmp_path, datetime(2026, 12, 7, 7, 30, 0)
+    # gap >= 0 branch (KRX open 51,000 >= avg 50,000): the 09:00 first KRX tick
+    # decides the exit (KRX_OPEN_GAP_EXIT at the open) -- no premarket wake.
+    broker, feed, _store, clock, adapters = _adapters_with_open_gap_events(
+        tmp_path, datetime(2026, 12, 7, 7, 30, 0), krx_open_price=51_000.0
     )
 
-    # nowait=False -> _resolve_wake_target_time (NXT carried -> 08:00) and
-    # _wait_until_preopen (target 07:55) driven by AdvancingClock.sleep.
+    # nowait=False -> _resolve_wake_target_time returns market open (09:00,
+    # enable_premarket=False even for carried NXT) and _wait_until_preopen
+    # sleeps until 08:55, driven by AdvancingClock.sleep.
     asyncio.run(run_v4_live_async(_make_args(nowait=False), adapters=adapters))
 
-    assert clock.now() >= datetime(2026, 12, 7, 7, 55, 0)
+    assert clock.now() >= datetime(2026, 12, 7, 8, 55, 0)
     assert clock.slept_total > 0
     assert len(broker.completed_trades) == 1
+    assert broker.completed_trades[0].exit_reason == "KRX_OPEN_GAP_EXIT"
+    assert broker.completed_trades[0].exit_dt == datetime(2026, 12, 7, 9, 0, 5)
     assert feed.started is True
 
 
 def test_resolve_wake_target_time_premarket_nxt_position() -> None:
+    # New spec: anchor enable_premarket=False -> even a carried NXT position
+    # resolves to the market open (09:00); no 08:00 premarket wake.
     strategies = build_v4_strategies(SimpleNamespace(strategy="anchor_overnight"))
+    assert all(s.enable_premarket is False for s in strategies)
     broker = FakeBroker()
     broker.positions[SYM] = _overnight_position(metadata={})  # no is_nxt metadata yet
     market_data = _VendorMarketData(nxt_symbols={SYM})
     session = SessionSchedule(TODAY)  # open 09:00
 
-    assert _resolve_wake_target_time(strategies, broker, session, market_data) == time(8, 0)
-    assert broker.positions[SYM].metadata["is_nxt_eligible"] is True
+    assert _resolve_wake_target_time(strategies, broker, session, market_data) == time(9, 0)
 
 
 def test_resolve_wake_target_time_krx_only_position() -> None:
@@ -377,8 +414,8 @@ def test_cmd_v4_live_without_yes_exits_1() -> None:
 
 
 def test_cmd_v4_live_with_yes_runs_injected_adapters(tmp_path, monkeypatch) -> None:
-    _broker, _feed, store, _clock, adapters = _adapters_with_pulse(
-        tmp_path, datetime(2026, 12, 7, 8, 0, 0)
+    _broker, _feed, store, _clock, adapters = _adapters_with_open_gap_events(
+        tmp_path, datetime(2026, 12, 7, 8, 0, 0), krx_open_price=51_000.0
     )
     broker = adapters.broker
 
@@ -387,6 +424,7 @@ def test_cmd_v4_live_with_yes_runs_injected_adapters(tmp_path, monkeypatch) -> N
     monkeypatch.setattr(live_cli, "build_live_adapters", lambda a, s: adapters)
     cmd_v4_live(_make_args(yes=True, nowait=True))
     assert len(broker.completed_trades) == 1
+    assert broker.completed_trades[0].exit_reason == "KRX_OPEN_GAP_EXIT"
     assert store.saved
 
 

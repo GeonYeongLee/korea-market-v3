@@ -304,6 +304,15 @@ class CompositeStrategyV4:
                 current_position is None or current_position.quantity <= 0
             ):
                 self._active_positions.discard(event.symbol)
+        elif event.side == OrderSide.SELL and event.status == OrderStatus.PARTIALLY_FILLED:
+            # Keep `_pending_sell_symbols` (the unfilled remainder is still a
+            # live order — no duplicate submission), but re-open the exit
+            # policy so the next pulse re-signals the residual quantity
+            # once the pending order clears (P0-3). The exit policy's own
+            # rapid/backoff retry caps still apply.
+            rb = getattr(self.exit_policy, "rollback_live_exit", None)
+            if callable(rb):
+                rb(event.symbol, at=event.dt)
 
     def _apply_buy_fill_to_position(self, position: Position, event: OrderEvent) -> None:
         ref_bar = self._pending_ref_bars.get(event.symbol)
@@ -338,6 +347,17 @@ class CompositeStrategyV4:
         if pos and pos.quantity > 0:
             bar_min = bar.dt.replace(second=0, microsecond=0)
             entry_min = pos.entry_dt.replace(second=0, microsecond=0) if pos.entry_dt else None
+            # Only a traded KRX/J or parquet regular bar may record the
+            # confirmed open: UN-origin bars (`kis_ws_un`), the synthetic
+            # 15:30 fallback bar, and zero-volume placeholder bars are all
+            # excluded (P0-1/P0-2 — first-wins would lock a wrong open).
+            note_open = getattr(self.exit_policy, "note_regular_open_price", None)
+            if (
+                callable(note_open)
+                and bar.volume > 0
+                and bar.source not in ("kis_ws_un", "daily_close_auction_fallback")
+            ):
+                note_open(bar.symbol, bar.dt, bar.open)
             if entry_min is not None and bar_min <= entry_min:
                 if bar_min == entry_min and hasattr(self.exit_policy, "elevate_to_phase2"):
                     self.exit_policy.elevate_to_phase2(pos, ref_bar=bar)

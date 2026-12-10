@@ -95,9 +95,9 @@ class BacktestScreenerAdapter(IScreenerPort):
 
         for i in range(end_row):
             sym = syms[i]
-            tot_to[sym] = tot_to.get(sym, 0.0) + tos[i]
             if is_pms[i]:
                 continue
+            tot_to[sym] = tot_to.get(sym, 0.0) + tos[i]
             o = opens[i]
             h = highs[i]
             lo = lows[i]

@@ -53,6 +53,7 @@ from v4.position_store import JsonPositionStore
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
 from v4.strategy.anchor_exit import AnchorOvernightExitV4
+from v4.strategy.anchor_scanner import compute_score_alpha1
 from v4.strategy.factory import build_v4_strategies
 
 
@@ -343,8 +344,9 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
     """
     Full 2-day E2E live-clock simulation:
     Day 1 15:20: 2 closing-auction BUYs (005930 NXT, 000660 non-NXT) -> 15:30 fills -> ledger saved.
-    Day 2 restart at 07:55: ledger restores Day 1 entry_dt -> 08:00 NXT LIMIT TP submitted & filled for 005930;
-    08:50 KRX MARKET open auction submitted & filled for 000660 -> 09:01 all_weather breakout -> 15:15 timeout.
+    Day 2 restart at 07:55: ledger restores Day 1 entry_dt -> 08:00 pulse is inert (no premarket
+    intervention); 09:00 ticks record the KRX opens (005930 gap<0 held, 000660 gap>=0 immediate
+    MARKET exit); 09:30 pulse submits the held 005930 exit -> 09:01 all_weather breakout -> 15:15 timeout.
     """
     ledger_path = tmp_path / "positions_ledger.json"
     d1, d2 = date(2026, 11, 25), date(2026, 11, 26)
@@ -577,10 +579,34 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
 
     strats_day2 = build_v4_strategies(args, "pessimistic")
     events_day2 = [
-        MinutePulseEvent(datetime(2026, 11, 26, 8, 0, 0)),  # NXT resting LIMIT TP for 005930 fills
+        MinutePulseEvent(
+            datetime(2026, 11, 26, 8, 0, 0)
+        ),  # premarket pulse: no intervention for either leg
         MinutePulseEvent(
             datetime(2026, 11, 26, 8, 50, 0)
-        ),  # KRX MARKET open auction for 000660 fills
+        ),  # still premarket: no planned exit either
+        TickEvent(
+            "005930",
+            datetime(2026, 11, 26, 9, 0, 5),
+            price=50_100.0,
+            volume=100,
+            cum_turnover=3_000_000_000.0,
+            day_open=49_000.0,
+            krx_day_open=49_000.0,
+            krx_day_low=49_000.0,
+            tr_id="H0STCNT0",
+        ),  # KRX open 49,000 < avg 50,000 -> gap<0, held until 09:30
+        TickEvent(
+            "000660",
+            datetime(2026, 11, 26, 9, 0, 6),
+            price=100_500.0,
+            volume=100,
+            cum_turnover=3_000_000_000.0,
+            day_open=100_500.0,
+            krx_day_open=100_500.0,
+            krx_day_low=100_500.0,
+            tr_id="H0STCNT0",
+        ),  # KRX open 100,500 >= avg 100,000 -> gap>=0, immediate MARKET exit on the tick
         MinutePulseEvent(datetime(2026, 11, 26, 9, 1, 0)),  # all_weather refreshes freed cash
         MinutePulseEvent(datetime(2026, 11, 26, 9, 2, 0)),  # all_weather condition hits 035420
         TickEvent(
@@ -595,12 +621,18 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
             tr_id="H0UNCNT0",
         ),
         MinutePulseEvent(
+            datetime(2026, 11, 26, 9, 30, 0)
+        ),  # held 005930 gap<0 position exits at open+30m via planned pulse
+        MinutePulseEvent(
             datetime(2026, 11, 26, 15, 15, 0)
         ),  # all_weather hard_timeout=15:15 liquidation
     ]
     feed2 = _SimFeed(events_day2)
     clock2 = _SimClock(datetime(2026, 11, 26, 7, 55, 0))
-    broker_day2.latest_prices.update({"005930": 53_500.0, "000660": 101_000.0, "035420": 209_000.0})
+    # Day-2 MARKET sells settle at sig.target_price with 0.35% slippage (non-auction); the
+    # gap-deciding prices arrive via krx_day_open on the 09:00 ticks above, so only the
+    # exit reasons/strategy ids are asserted below -- never the slipped fill prices.
+    broker_day2.latest_prices.update({"005930": 50_100.0, "000660": 100_500.0, "035420": 209_000.0})
     runners2 = [
         UnifiedTradingRunner(
             s,
@@ -622,9 +654,191 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
     ]
     trades2 = _run(PortfolioCoordinator(feed2, broker_day2, runners2).run(d2, d2))
     reasons = {t.symbol: (t.exit_reason, t.strategy_id) for t in trades2}
-    assert reasons["005930"] == ("NXT_0800_EARLY_TAKE_PROFIT", "anchor_overnight")
-    assert reasons["000660"] == ("KRX_0900_OPEN_EXIT", "anchor_overnight")
+    assert reasons["005930"] == ("KRX_OPEN_GAP_NEG_HOLD_EXIT", "anchor_overnight")
+    assert reasons["000660"] == ("KRX_OPEN_GAP_EXIT", "anchor_overnight")
     assert reasons["035420"] == ("HARD_TIMEOUT_1521", "all_weather")
+
+
+def test_nxt_tick_krx_open_from_j_quote_not_tick_price_pollution() -> None:
+    """NXT tick (`krx_day_open=0`) must not record `tick.price` as the KRX open.
+
+    The authoritative J quote arrives via injected `get_krx_open_price`
+    (retried on the next tick after a None), while a J tick carrying
+    `krx_day_open` is recorded directly with no REST call.
+    """
+
+    class _Clock:
+        def __init__(self) -> None:
+            self._dt = datetime(2026, 11, 26, 7, 55, 0)
+
+        def now(self) -> datetime:
+            return self._dt
+
+        def sync_time(self, dt: datetime) -> None:
+            self._dt = dt
+
+        async def sleep(self, seconds: float) -> None:
+            pass
+
+    class _Mdata:
+        async def get_session_schedule(self, d: date) -> SessionSchedule:
+            return SessionSchedule(d, time(9, 0), time(15, 30))
+
+        async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
+            return {}
+
+        async def get_prev_closes(self, d: date) -> dict[str, float]:
+            return {}
+
+    class _Feed(IRealtimeFeedPort):
+        def __init__(self, events: list[MarketEvent]) -> None:
+            self._events = list(events)
+            self._subs: list[str] = []
+
+        async def start(self) -> None:
+            pass
+
+        async def stop(self) -> None:
+            pass
+
+        async def subscribe(self, symbol: str, is_nxt: bool | None = None) -> bool:
+            if symbol not in self._subs:
+                self._subs.append(symbol)
+            return True
+
+        async def unsubscribe(self, symbol: str) -> None:
+            if symbol in self._subs:
+                self._subs.remove(symbol)
+
+        def active_symbols(self) -> list[str]:
+            return list(self._subs)
+
+        async def stream_events(self, start_date=None, end_date=None):
+            for ev in self._events:
+                yield ev
+
+    class _FakeCond:
+        def __init__(self) -> None:
+            self.krx_open_calls: list[str] = []
+            self._attempts = 0
+
+        async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
+            self.krx_open_calls.append(symbol)
+            if symbol != "005930":
+                return None  # only the NXT symbol confirms via the quote
+            self._attempts += 1
+            # First J quote not ready yet -> pulse resolution retries next pulse.
+            return None if self._attempts == 1 else 49_000.0
+
+    d2 = date(2026, 11, 26)
+    args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
+    strat = build_v4_strategies(args, "pessimistic")[0]
+    strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
+    exit_policy = strat.exit_policy
+    assert isinstance(exit_policy, AnchorOvernightExitV4)
+
+    broker = BacktestBrokerAdapter(initial_capital=10_000_000.0, execution_mode="pessimistic")
+    broker.positions["005930"] = Position(
+        "005930",
+        quantity=100,
+        avg_price=50_000.0,
+        current_price=50_000.0,
+        entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+        strategy_id="anchor_overnight",
+        metadata={"is_nxt_eligible": True},
+    )
+    broker.positions["000660"] = Position(
+        "000660",
+        quantity=10,
+        avg_price=100_000.0,
+        current_price=100_000.0,
+        entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+        strategy_id="anchor_overnight",
+        metadata={"is_nxt_eligible": False},
+    )
+    broker.latest_prices.update({"005930": 51_200.0, "000660": 100_500.0})
+    cond = _FakeCond()
+    runner = UnifiedTradingRunner(
+        strat,
+        _Clock(),
+        _Mdata(),
+        cond,
+        _Feed([]),
+        ScopedBrokerAdapter(broker, strat.strategy_id, drive_mtm=True),
+        DailyRiskGuard(max_daily_loss=10_000_000.0, max_consecutive_losses=999),
+        is_live_tick_driven=True,
+    )
+    runner._market_open_time = time(9, 0)
+
+    # NXT tick 1: tick.price (51,000 > avg) would falsely signal gap>=0 if recorded.
+    # The tick path never awaits REST: nothing recorded, no exit, no REST call.
+    _run(
+        runner._handle_tick(
+            TickEvent(
+                "005930",
+                datetime(2026, 11, 26, 9, 0, 1),
+                price=51_000.0,
+                volume=100,
+                tr_id="H0UNCNT0",
+            )
+        )
+    )
+    assert exit_policy.recorded_open_price("005930") is None
+    assert broker.get_position("005930") is not None
+    assert broker.get_completed_trades() == []
+    assert cond.krx_open_calls == []  # tick path must not call REST
+
+    # Minute pulse 09:01: J quote attempt 1 returns None -> still unrecorded,
+    # retried on the next pulse (not the next tick). The pulse also probes
+    # the other carried symbol (000660) once per minute.
+    _run(runner._handle_minute_pulse(MinutePulseEvent(datetime(2026, 11, 26, 9, 1, 0))))
+    assert exit_policy.recorded_open_price("005930") is None
+    assert cond.krx_open_calls.count("005930") == 1
+
+    # NXT tick 2 (09:01:30): still no REST on the tick path.
+    _run(
+        runner._handle_tick(
+            TickEvent(
+                "005930",
+                datetime(2026, 11, 26, 9, 1, 30),
+                price=51_200.0,
+                volume=100,
+                tr_id="H0UNCNT0",
+            )
+        )
+    )
+    assert cond.krx_open_calls.count("005930") == 1
+    assert exit_policy.recorded_open_price("005930") is None
+
+    # Minute pulse 09:02: J quote (49,000 < avg -> gap<0 hold) recorded,
+    # never tick.price. One REST attempt per symbol per minute.
+    _run(runner._handle_minute_pulse(MinutePulseEvent(datetime(2026, 11, 26, 9, 2, 0))))
+    assert exit_policy.recorded_open_price("005930") == 49_000.0
+    assert broker.get_position("005930") is not None  # gap<0: held until hold expiry
+    assert broker.get_completed_trades() == []
+    assert cond.krx_open_calls.count("005930") == 2  # None retried on next pulse
+
+    # J tick (krx_day_open > 0): recorded directly, no REST call, gap>=0 exits now.
+    _run(
+        runner._handle_tick(
+            TickEvent(
+                "000660",
+                datetime(2026, 11, 26, 9, 0, 3),
+                price=100_400.0,
+                volume=100,
+                day_open=100_500.0,
+                krx_day_open=100_500.0,
+                krx_day_low=100_500.0,
+                tr_id="H0STCNT0",
+            )
+        )
+    )
+    assert exit_policy.recorded_open_price("000660") == 100_500.0
+    # J tick records directly: no new REST probe for 005930 on the tick path.
+    assert cond.krx_open_calls.count("005930") == 2
+    trades = broker.get_completed_trades()
+    assert len(trades) == 1
+    assert trades[0].symbol == "000660" and trades[0].exit_reason == "KRX_OPEN_GAP_EXIT"
 
 
 def test_feed_1530_daily_close_auction_fallback_respects_collar_cap(tmp_path: Path) -> None:
@@ -763,7 +977,8 @@ def test_feed_1530_daily_close_auction_fallback_respects_collar_cap(tmp_path: Pa
 
 
 def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
-    """Verifies Anchor Breakout v4 filters (r60>=0.98, to>=50B), +1% collar, 80% 1-slot cap, simple notional, and +7% NXT TP."""
+    """Verifies the body55 alpha1 Top-2 pool (rank<=20, TO>=50B, body>=5.5%), +1% collar,
+    fixed 5M-per-symbol sizing, and premarket no-intervention gap-hold exit."""
     d1, d2 = date(2026, 11, 25), date(2026, 11, 26)
     dt1 = datetime(2026, 11, 25, 15, 20, 0)
     args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
@@ -821,27 +1036,24 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
         is_nxt_eligible=True,
     )
     selected = strat.scanner.select_from_screener([c_low_r60, c_low_to, c_valid])
-    assert [c.symbol for c in selected] == ["035420"]
+    # ratio_60d is no longer a gate (0.95 candidate passes); 000660 (TO 40B) drops out.
+    assert [c.symbol for c in selected] == ["035420", "005930"]
 
-    # +1.0% collar on 50,000 -> 50,500; 1-candidate 80% slot notional = 8,000,000 KRW (even with 20M cash)
-    sig_single = strat.entry.evaluate_screener_entry(c_valid, dt1, slot_notional=8_000_000.0)
+    # +1.0% collar on 50,000 -> 50,500; fixed 5,000,000 KRW per symbol regardless of cash.
+    sig_single = strat.entry.evaluate_screener_entry(c_valid, dt1)
     assert sig_single is not None and sig_single.collar_cap_price == 50_500.0
-    assert sig_single.target_notional == 8_000_000.0
+    assert sig_single.target_notional == 5_000_000.0
     qty_single = strat.compute_order_quantity(
         sig_single.collar_cap_price,
         available_cash=20_000_000.0,
-        target_notional=sig_single.metadata.get("slot_notional_override"),
+        target_notional=sig_single.target_notional,
     )
-    assert qty_single == int(8_000_000.0 // (50_500.0 * 1.002))
+    assert qty_single == int(5_000_000.0 // (50_500.0 * 1.002))
     assert strat.compute_order_quantity(
         50_500.0, available_cash=20_000_000.0, target_notional=15_000_000.0
     ) == int(10_000_000.0 // (50_500.0 * 1.002))
 
-    # 2-candidate 50/50 split uses 5,000,000 KRW per slot
-    qty_dual = strat.compute_order_quantity(50_500.0, available_cash=10_000_000.0)
-    assert qty_dual == int(5_000_000.0 // (50_500.0 * 1.002))
-
-    # NXT 08:00 TP threshold is +7.0% (53,500): +4% (52,000) does NOT fire; +7% (53,500) fires
+    # Premarket no-intervention: even a +7.6% premarket bar produces no exit, and no TP price exists.
     strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
     pos = Position(
         "035420",
@@ -852,57 +1064,43 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
         metadata={"is_nxt_eligible": True},
     )
     strat.exit_policy.on_position_opened(pos)
+    assert pos.take_profit_price == 0.0
     assert (
         strat.exit_policy.evaluate_exit(
             pos,
             bar=MinuteBar(
                 "035420",
-                datetime(2026, 11, 26, 8, 5, 0),
-                51_500.0,
-                52_000.0,
-                51_000.0,
-                51_800.0,
+                datetime(2026, 11, 26, 8, 10, 0),
+                53_500.0,
+                53_800.0,
+                53_200.0,
+                53_600.0,
                 50,
                 is_premarket=True,
             ),
         )
         is None
     )
-    tp_sig = strat.exit_policy.evaluate_exit(
-        pos,
-        bar=MinuteBar(
-            "035420",
-            datetime(2026, 11, 26, 8, 10, 0),
-            53_500.0,
-            53_800.0,
-            53_200.0,
-            53_600.0,
-            50,
-            is_premarket=True,
-        ),
-    )
-    assert tp_sig is not None and tp_sig.target_price == 53_500.0 and tp_sig.exchange == "NXT"
-    # Verify polymorphic planned_live_exit_actions schedules NXT TP at 08:00 and KRX MARKET open auction at 08:49:30
-    nxt_actions = strat.exit_policy.planned_live_exit_actions(
-        {"035420": pos}, datetime(2026, 11, 26, 8, 0, 0)
-    )
-    assert len(nxt_actions) == 1 and nxt_actions[0][0].exchange == "NXT" and not nxt_actions[0][1]
+    assert pos.take_profit_price == 0.0
+    # Planned live exits never fire premarket: 08:00 and 08:49:30 both stay empty.
     assert (
         strat.exit_policy.planned_live_exit_actions(
-            {"035420": pos}, datetime(2026, 11, 26, 8, 1, 0)
+            {"035420": pos}, datetime(2026, 11, 26, 8, 0, 0)
         )
         == []
     )
-    krx_actions = strat.exit_policy.planned_live_exit_actions(
-        {"035420": pos}, datetime(2026, 11, 26, 8, 49, 30)
-    )
     assert (
-        len(krx_actions) == 1 and krx_actions[0][0].exchange == "KRX" and krx_actions[0][1] is True
+        strat.exit_policy.planned_live_exit_actions(
+            {"035420": pos}, datetime(2026, 11, 26, 8, 49, 30)
+        )
+        == []
     )
 
 
-def test_anchor_regime_adaptive_bull_mild_bleed_panic() -> None:
-    """Verifies BULL, MILD_UP, BLEED (skip non-BO), and PANIC regimes plus alloc_frac cap."""
+def test_anchor_body55_alpha1_top2_unconditional() -> None:
+    """Verifies the regime-free body55 alpha1 Top-2 scanner: pool gates are rank<=20,
+    turnover>=50B and body>=5.5% only; change_pct/ratio_60d/shadow never gate, and the
+    same Top-2 wins under any market-median regime."""
     d1, dt1 = date(2026, 11, 25), datetime(2026, 11, 25, 15, 20, 0)
     args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
     strat = build_v4_strategies(args, "pessimistic")[0]
@@ -911,82 +1109,70 @@ def test_anchor_regime_adaptive_bull_mild_bleed_panic() -> None:
         sym: str,
         rk: int,
         chg: float,
-        body: float = 1.5,
+        body: float = 7.0,
         to: float = 120e9,
-        r60: float = 0.94,
-        gap: float = 0.5,
+        r60: float = 1.0,
+        shadow: float = 0.04,
     ) -> ScreenerCandidate:
         pc = 50_000.0
         px = pc * (1.0 + chg / 100.0)
-        op = px / (1.0 + body / 100.0) if gap == 0.5 else pc * (1.0 + gap / 100.0)
+        op = px / (1.0 + body / 100.0)
         return ScreenerCandidate(
             sym,
             as_of=dt1,
             turnover=to,
             turnover_rank=rk,
             day_open=op,
-            day_high=px * 1.002,
+            day_high=px * 1.005,
             day_low=min(op, px) * 0.99,
             current_price=px,
             prev_close=pc,
             change_pct=chg,
             body_ret=body,
-            upper_shadow=0.05,
+            upper_shadow=shadow,
             ratio_60d=r60,
             is_nxt_eligible=True,
         )
 
-    # 1. BULL (mkt_med >= +1.0%): picks Top-5 Green Leader at 80% 1-slot / 50% 2-slot
+    # 1. Baseline pool (bullish cross-section): alpha1 Top-2, scored by alpha1 itself.
     strat.on_day_open(d1)
-    bull_cands = [_cand(f"0000{i}0", i, 2.0) for i in range(1, 6)]
-    sel_bull = strat.scanner.select_from_screener(bull_cands)
-    assert len(sel_bull) == 2 and all(
-        c.metadata["regime"] == "BULL_LEADER" and c.metadata["alloc_frac"] == 0.50 for c in sel_bull
-    )
+    baseline = [
+        _cand("000010", 1, 8.0, body=9.0, r60=0.98, shadow=0.02),
+        _cand("000020", 2, 7.0, body=7.0, r60=1.00, shadow=0.04),
+        _cand("000030", 3, 6.5, body=6.0, r60=0.96, shadow=0.06),
+    ]
+    sel_base = strat.scanner.select_from_screener(baseline)
+    assert [c.symbol for c in sel_base] == ["000010", "000020"]
+    for c in sel_base:
+        assert c.score == compute_score_alpha1(
+            c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret
+        )
+        assert c.metadata.get("regime", "") in ("", None)
+        assert "alloc_frac" not in c.metadata or c.metadata.get("alloc_frac") in (None, 0)
 
-    # 2. MILD_UP (0 <= mkt_med < +1.0%): conservative 35% leader sizing
+    # 2. Regime-independence: same body55 candidates plus negative-change filler symbols
+    # (negative market median) must yield the identical Top-2 -- no regime branch exists.
     strat.on_day_open(d1)
-    mild_cands = [_cand("000010", 1, 2.5, body=1.8)] + [
-        _cand(f"0000{i}0", i, 0.3, body=-0.2) for i in range(2, 6)
-    ]
-    sel_mild = strat.scanner.select_from_screener(mild_cands)
-    assert (
-        len(sel_mild) == 1
-        and sel_mild[0].metadata["regime"] == "MILD_LEADER"
-        and sel_mild[0].metadata["alloc_frac"] == 0.35
-    )
+    negative_med = baseline + [_cand(f"0000{i}0", i, -2.0, body=-1.0) for i in range(4, 8)]
+    sel_neg = strat.scanner.select_from_screener(negative_med)
+    assert [c.symbol for c in sel_neg] == ["000010", "000020"]
 
-    # 3. BLEED (-1.5 < mkt_med < 0.0%): skips non-breakouts, keeps A+ Breakout at 60%
+    # 3. Pool gates: body<5.5%, rank>20, and turnover<50B each drop out even with a top rank.
     strat.on_day_open(d1)
-    bleed_cands = [_cand("000010", 1, 2.5, body=1.5)] + [
-        _cand(f"0000{i}0", i, -0.8, body=-0.5) for i in range(2, 6)
+    gated = [
+        _cand("000040", 1, 9.0, body=5.4),  # body just below 5.5% -> out
+        _cand("000050", 21, 9.0, body=9.0),  # rank 21 > 20 -> out
+        _cand("000060", 2, 9.0, body=9.0, to=49e9),  # turnover below 50B -> out
+        _cand("000010", 3, 6.0, body=6.0),
+        _cand("000020", 4, 5.5, body=5.5, r60=0.90, shadow=0.30),  # boundary body passes
     ]
-    assert strat.scanner.select_from_screener(bleed_cands) == []
-    strat.on_day_open(d1)
-    bleed_bo = [_cand("000010", 1, 11.0, body=7.0, r60=1.01)] + [
-        _cand(f"0000{i}0", i, -0.8, body=-0.5) for i in range(2, 6)
-    ]
-    sel_bo = strat.scanner.select_from_screener(bleed_bo)
-    assert (
-        len(sel_bo) == 1
-        and sel_bo[0].metadata["regime"] == "BLEED_BO"
-        and sel_bo[0].metadata["alloc_frac"] == 0.60
-    )
+    sel_gated = strat.scanner.select_from_screener(gated)
+    assert [c.symbol for c in sel_gated] == ["000010", "000020"]
+    # change_pct / shadow / ratio_60d never gate: huge shadow & low r60 still selected above.
 
-    # 4. PANIC (mkt_med <= -1.5%): rejects green chasers and deep dips; picks reversal only at 35%
+    # 4. Empty pool stays empty (no fallback picks).
     strat.on_day_open(d1)
-    panic_cands = [
-        _cand("000010", 1, 4.0, body=2.0, gap=2.0),  # green chaser rejected in PANIC
-        _cand("000020", 2, 0.5, body=2.5, gap=-2.0, to=150e9),  # gap-down intraday reversal
-        _cand("000030", 3, -6.5, body=-4.0, gap=-2.5, to=200e9),  # deep liquid dip (removed)
-        _cand("000040", 4, -2.5, body=-1.5, to=60e9),
-        _cand("000050", 5, -3.0, body=-2.0, to=60e9),
-    ]
-    sel_panic = strat.scanner.select_from_screener(panic_cands)
-    assert [c.symbol for c in sel_panic] == ["000020"]
-    assert all(
-        c.metadata["regime"] == "PANIC" and c.metadata["alloc_frac"] == 0.35 for c in sel_panic
-    )
+    assert strat.scanner.select_from_screener([_cand("000010", 1, 3.0, body=2.0)]) == []
 
 
 def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolation(
@@ -1102,7 +1288,10 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
         p.symbol == "005930" and p.strategy_id == "anchor_overnight" for p in loaded.values()
     )
 
-    # Solo exit_policy rollback retry capped at 3 attempts at 08:49:30
+    # Solo exit_policy rollback retry: premarket planned actions stay empty; once the KRX
+    # open is recorded with gap>=0 the planned exit fires. After 3 rapid
+    # attempts are exhausted the exit is NOT permanently stuck: it re-enters
+    # the loop on the 5-minute backoff cadence (review P1-3).
     ep = AnchorOvernightExitV4()
     ep.on_day_open(t_next.date())
     p_nxt = Position(
@@ -1114,11 +1303,20 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
         strategy_id="anchor_overnight",
         metadata={"is_nxt_eligible": True},
     )
-    for _ in range(3):
-        acts = ep.planned_live_exit_actions({"005930": p_nxt}, t_next)
-        assert len(acts) == 1 and acts[0][1] is True
-        ep.rollback_live_exit("005930", is_krx_open=True)
+    t_open = datetime(2026, 12, 2, 9, 0, 0)
     assert ep.planned_live_exit_actions({"005930": p_nxt}, t_next) == []
+    ep.note_regular_open_price("005930", t_open, 51_000.0)  # gap = +2.0% vs avg 50,000
+    for _ in range(3):
+        acts = ep.planned_live_exit_actions({"005930": p_nxt}, t_open)
+        assert len(acts) == 1 and acts[0][1] is True
+        assert acts[0][0].reason == "KRX_OPEN_GAP_EXIT" and acts[0][0].target_price == 51_000.0
+        ep.rollback_live_exit("005930", is_krx_open=True, at=t_open)
+    # Exhausted: same-minute pulses stay silent (5-min backoff) ...
+    assert ep.planned_live_exit_actions({"005930": p_nxt}, t_open) == []
+    assert ep.planned_live_exit_actions({"005930": p_nxt}, datetime(2026, 12, 2, 9, 4, 0)) == []
+    # ... and the exit re-enters the loop at open+5m instead of being stuck.
+    acts = ep.planned_live_exit_actions({"005930": p_nxt}, datetime(2026, 12, 2, 9, 5, 0))
+    assert len(acts) == 1 and acts[0][0].reason == "KRX_OPEN_GAP_EXIT"
 
 
 def test_stale_parquet_forces_live_60d_feature_loader_isolation_and_futures_sell_fees(
@@ -1285,3 +1483,266 @@ def test_stale_parquet_forces_live_60d_feature_loader_isolation_and_futures_sell
     cond_adp = KisConditionSearchAdapter(client=_CondClient(), nxt_file=None)
     polled = _run(cond_adp.poll_candidates(datetime(2026, 12, 3, 9, 1, 0)))
     assert [c.symbol for c in polled] == ["005930"]
+
+
+def test_get_krx_open_price_requires_positive_volume_and_current_price() -> None:
+    """Live J-quote confirmation predicate (P0-1): `stck_oprc>0 AND acml_vol>0
+    AND stck_prpr>0`. An `acml_vol=0` quote is a pre-trade/residual snapshot
+    and must return None even when `stck_oprc` is positive."""
+    from core.rate_limiter import RateLimiter
+    from v4.adapters.kis.condition_search import KisConditionSearchAdapter
+
+    quotes = iter(
+        [
+            {"stck_oprc": "50000", "acml_vol": "0", "stck_prpr": "51000"},  # untraded
+            {"stck_oprc": "49001", "acml_vol": "10", "stck_prpr": "0"},  # no current price
+            {"stck_oprc": "49001", "acml_vol": "10", "stck_prpr": "49010"},  # confirmed
+        ]
+    )
+
+    class _QuoteClient:
+        def get_current_price(self, symbol, market_div="J"):
+            assert market_div == "J"
+            return next(quotes)
+
+    adp = KisConditionSearchAdapter(
+        client=_QuoteClient(), nxt_file=None, rate_limiter=RateLimiter(rate=100.0, capacity=100.0)
+    )
+    as_of = datetime(2026, 11, 26, 9, 1, 0)
+    assert _run(adp.get_krx_open_price("005930", as_of)) is None
+    assert _run(adp.get_krx_open_price("005930", as_of)) is None
+    assert _run(adp.get_krx_open_price("005930", as_of)) == 49001.0
+
+
+def test_zero_volume_and_un_source_open_bars_do_not_lock_gap() -> None:
+    """P0-2/P0-1: zero-volume placeholder bars and UN-origin (`kis_ws_un`)
+    bars never record the KRX open; the first traded regular bar decides
+    the gap sign (both directions)."""
+    ep = AnchorOvernightExitV4()
+    d2 = date(2026, 11, 26)
+    ep.on_day_open(d2, execution_mode="pessimistic")
+
+    def _pos(sym: str) -> Position:
+        return Position(
+            sym,
+            100,
+            50_000.0,
+            50_000.0,
+            entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+            strategy_id="anchor_overnight",
+        )
+
+    # Symbol A: zero-volume 09:00 bar (open=49,000 placeholder) must not lock;
+    # the traded 09:01 bar (open=51,000) drives gap>=0 immediate exit.
+    p_a = _pos("005930")
+    assert (
+        ep.evaluate_exit(
+            p_a,
+            bar=MinuteBar(
+                "005930", datetime(2026, 11, 26, 9, 0), 49_000.0, 49_500.0, 48_800.0, 49_200.0, 0
+            ),
+        )
+        is None
+    )
+    assert ep.recorded_open_price("005930") is None
+    # UN-origin traded bar must not record either (kis_ws_un source).
+    assert (
+        ep.evaluate_exit(
+            p_a,
+            bar=MinuteBar(
+                "005930",
+                datetime(2026, 11, 26, 9, 0),
+                49_000.0,
+                49_500.0,
+                48_800.0,
+                49_200.0,
+                100,
+                source="kis_ws_un",
+            ),
+        )
+        is None
+    )
+    assert ep.recorded_open_price("005930") is None
+    sig = ep.evaluate_exit(
+        p_a,
+        bar=MinuteBar(
+            "005930", datetime(2026, 11, 26, 9, 1), 51_000.0, 51_200.0, 50_900.0, 51_100.0, 100
+        ),
+    )
+    assert sig is not None and sig.reason == "KRX_OPEN_GAP_EXIT" and sig.target_price == 51_000.0
+    assert ep.recorded_open_price("005930") == 51_000.0
+
+    # Symbol B (reverse): traded open below avg stays a hold (gap<0), and a
+    # zero-volume bar before it recorded nothing.
+    ep.on_day_open(d2, execution_mode="pessimistic")
+    p_b = _pos("000660")
+    assert (
+        ep.evaluate_exit(
+            p_b,
+            bar=MinuteBar(
+                "000660", datetime(2026, 11, 26, 9, 0), 51_000.0, 51_200.0, 50_900.0, 51_100.0, 0
+            ),
+        )
+        is None
+    )
+    assert (
+        ep.evaluate_exit(
+            p_b,
+            bar=MinuteBar(
+                "000660", datetime(2026, 11, 26, 9, 1), 49_000.0, 49_500.0, 48_800.0, 49_200.0, 100
+            ),
+        )
+        is None
+    )
+    assert ep.recorded_open_price("000660") == 49_000.0  # gap<0: held, not exited
+
+
+def test_sell_partial_fill_reopens_exit_policy_but_keeps_pending_sell() -> None:
+    """P0-3: SELL PARTIALLY_FILLED re-opens the exit policy (next pulse
+    re-signals the residual) while `_pending_sell_symbols` is retained so
+    no duplicate order is submitted against the live remainder."""
+    args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
+    strat = build_v4_strategies(args, "pessimistic")[0]
+    strat.on_day_open(date(2026, 11, 26), session=SessionSchedule(date(2026, 11, 26)))
+    ep = strat.exit_policy
+    assert isinstance(ep, AnchorOvernightExitV4)
+    pos = Position(
+        "005930",
+        40,
+        48_000.0,
+        49_000.0,
+        entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+        strategy_id="anchor_overnight",
+        metadata={"is_nxt_eligible": True},
+    )
+    t_open = datetime(2026, 11, 26, 9, 0, 0)
+    ep.note_regular_open_price("005930", t_open, 49_000.0)  # gap>=0 vs avg 48,000
+    acts = ep.planned_live_exit_actions({"005930": pos}, t_open)
+    assert len(acts) == 1
+    strat._pending_sell_symbols.add("005930")
+
+    strat.handle_order_event(
+        OrderEvent(
+            "sell_1",
+            "005930",
+            OrderSide.SELL,
+            OrderStatus.PARTIALLY_FILLED,
+            filled_quantity=60,
+            unfilled_quantity=40,
+            dt=t_open,
+        ),
+        pos,
+    )
+    assert "005930" in strat._pending_sell_symbols  # live remainder protected
+    assert "005930" not in ep._submitted  # policy re-opened for residual re-signal
+    # Once the pending order clears, the next pulse re-signals the residual.
+    strat._pending_sell_symbols.discard("005930")
+    acts2 = ep.planned_live_exit_actions({"005930": pos}, datetime(2026, 11, 26, 9, 1))
+    assert len(acts2) == 1 and acts2[0][0].reason == "KRX_OPEN_GAP_EXIT"
+
+
+def test_reconcile_restores_avg_price_and_flags_missing_entry_dt(tmp_path: Path, caplog) -> None:
+    """P1-4: ledger avg_price is restored onto the broker position only when
+    quantities match; qty mismatch keeps the broker value (with warning),
+    and a ledger row without entry_dt logs an ERROR."""
+    import logging
+
+    store = JsonPositionStore(tmp_path / "ledger.json")
+    t_prev = datetime(2026, 11, 25, 15, 30, 0)
+    saved = Position(
+        "005930", 100, 50_000.0, 50_100.0, entry_dt=t_prev, strategy_id="anchor_overnight"
+    )
+    store.upsert(saved)
+
+    # qty match: ledger avg (50,000) replaces the contaminated broker avg (52,000)
+    broker_pos = Position(
+        "005930", 100, 52_000.0, 51_000.0, entry_dt=datetime(2026, 11, 26, 7, 55, 0)
+    )
+    store.reconcile_with_broker_positions({"005930": broker_pos})
+    assert broker_pos.avg_price == 50_000.0
+    assert broker_pos.entry_dt == t_prev
+
+    # qty mismatch: broker avg kept, warning logged
+    store2 = JsonPositionStore(tmp_path / "ledger2.json")
+    store2.upsert(saved)
+    mismatched = Position(
+        "005930", 80, 52_000.0, 51_000.0, entry_dt=datetime(2026, 11, 26, 7, 55, 0)
+    )
+    with caplog.at_level(logging.WARNING, logger="v4.position_store"):
+        store2.reconcile_with_broker_positions({"005930": mismatched})
+    assert mismatched.avg_price == 52_000.0
+    assert "Ledger qty mismatch" in caplog.text
+
+    # ledger row without entry_dt: ERROR logged, carried classification unsafe
+    store3 = JsonPositionStore(tmp_path / "ledger3.json")
+    no_dt = Position(
+        "000660", 10, 100_000.0, 100_000.0, entry_dt=None, strategy_id="anchor_overnight"
+    )
+    store3.upsert(no_dt)
+    broker3 = Position(
+        "000660", 10, 101_000.0, 100_500.0, entry_dt=datetime(2026, 11, 26, 7, 55, 0)
+    )
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="v4.position_store"):
+        store3.reconcile_with_broker_positions({"000660": broker3})
+    assert "has no entry_dt" in caplog.text
+
+
+def test_tick_path_gap_exit_submit_failure_retries_on_next_pulse() -> None:
+    """P0-3: a tick-path gap exit whose submission fails must roll the live
+    exit back (attempt counted, failure time stamped) so the next minute
+    pulse re-signals it instead of stranding the position."""
+    from types import SimpleNamespace
+
+    from v4.event_handlers import handle_tick
+
+    d2 = date(2026, 11, 26)
+    args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
+    strat = build_v4_strategies(args, "pessimistic")[0]
+    strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
+    exit_policy = strat.exit_policy
+    assert isinstance(exit_policy, AnchorOvernightExitV4)
+    pos = Position(
+        "005930",
+        100,
+        50_000.0,
+        50_000.0,
+        entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+        strategy_id="anchor_overnight",
+        metadata={"is_nxt_eligible": True},
+    )
+    t_tick = datetime(2026, 11, 26, 9, 0, 3)
+    exit_policy.note_regular_open_price("005930", t_tick, 51_000.0)  # gap>=0 vs avg 50,000
+
+    async def _reject_submit(*_args, **_kwargs):
+        return None  # simulates executor/broker submission failure
+
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    runner = SimpleNamespace(
+        clock=SimpleNamespace(sync_time=lambda _dt: None, now=lambda: t_tick),
+        broker=SimpleNamespace(on_tick=lambda _t: None, get_position=lambda _s: pos),
+        strategy=strat,
+        _market_open_time=time(9, 0),
+        executor=SimpleNamespace(drain_order_events=_noop, submit_exit_order=_reject_submit),
+    )
+    tick = TickEvent(
+        "005930",
+        t_tick,
+        price=51_000.0,
+        volume=100,
+        day_open=51_000.0,
+        krx_day_open=51_000.0,
+        krx_day_low=51_000.0,
+        tr_id="H0STCNT0",
+    )
+    _run(handle_tick(runner, tick))  # type: ignore[arg-type]
+
+    # Rollback fired: the symbol is no longer marked submitted, the failure
+    # timestamp is recorded for the rapid/backoff retry policy, and the
+    # next pulse re-signals the gap exit.
+    assert "005930" not in exit_policy._submitted
+    assert exit_policy._last_failed_at.get("005930") == t_tick
+    acts = exit_policy.planned_live_exit_actions({"005930": pos}, datetime(2026, 11, 26, 9, 1))
+    assert len(acts) == 1 and acts[0][0].reason == "KRX_OPEN_GAP_EXIT"

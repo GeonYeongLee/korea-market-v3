@@ -304,7 +304,15 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, dict[str, Any]]:
         )
 
         nxt_set = load_nxt_symbol_set("data/metadata/nxt_symbols.json")
-        feed = KisRealtimeFeed(cfg=cfg, nxt_symbols=nxt_set or {"005930"})
+        if not nxt_set:
+            # An empty/missing NXT master must FAIL the preflight: silently
+            # routing everything to the KRX-only TR would misroute every
+            # NXT symbol in live trading.
+            return False, {
+                "status": "FAIL",
+                "error": "NXT symbol set empty or metadata missing (data/metadata/nxt_symbols.json)",
+            }
+        feed = KisRealtimeFeed(cfg=cfg, nxt_symbols=nxt_set)
         nxt_tr = feed._resolve_tr_id("005930", True)
         krx_tr = feed._resolve_tr_id("999990", False)
         if nxt_tr != "H0UNCNT0" or krx_tr != "H0STCNT0":

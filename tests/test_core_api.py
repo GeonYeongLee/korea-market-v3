@@ -366,3 +366,29 @@ def test_v4_adapters_readiness_preflight():
     assert ok is True
     assert details["status"] == "PASS"
     assert "NXT=H0UNCNT0, KRX=H0STCNT0" in details["routing"]
+
+
+def test_cli_check_live_default_env_is_real():
+    """`check-live` without --env must check the REAL environment (a VTS
+    pass says nothing about real-account eligibility for live trading)."""
+    test_args = ["main.py", "check-live", "--skip-ws"]
+    with (
+        patch.object(sys, "argv", test_args),
+        patch("check_live_readiness.run_preflight_checks", return_value=True) as mock_check,
+        pytest.raises(SystemExit) as exc,
+    ):
+        main()
+    assert exc.value.code == 0
+    mock_check.assert_called_once_with(env_override="real", skip_ws=True)
+
+
+def test_v4_adapters_readiness_fails_on_empty_nxt_set():
+    """An empty/missing NXT master must FAIL the preflight instead of
+    silently routing every symbol to the KRX-only TR."""
+    with patch("core.krx_symbols.load_nxt_symbol_set", return_value=None) as mock_load:
+        # check_live_readiness imports the loader lazily inside the function
+        # from core.krx_symbols, so patching the source module takes effect.
+        ok, details = check_live_readiness.test_v4_adapters_readiness(Settings())
+    assert ok is False
+    assert details["status"] == "FAIL"
+    mock_load.assert_called_once()

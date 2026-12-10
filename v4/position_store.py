@@ -124,6 +124,30 @@ class JsonPositionStore(IPositionStore):
                     bpos.contract_multiplier = saved.contract_multiplier or bpos.contract_multiplier
                     if saved.entry_dt is not None:
                         bpos.entry_dt = saved.entry_dt
+                        # The ledger's avg_price is the actual auction fill;
+                        # the KIS balance average can differ (partial buys,
+                        # fee-inclusive values) and would silently flip the
+                        # overnight gap sign. Restore it only when the
+                        # quantities agree; otherwise keep the broker value
+                        # and warn loudly (P1-4).
+                        if bpos.quantity == saved.quantity and saved.avg_price > 0.0:
+                            bpos.avg_price = saved.avg_price
+                        elif saved.avg_price > 0.0 and bpos.quantity != saved.quantity:
+                            logger.warning(
+                                "Ledger qty mismatch for %s (ledger=%d broker=%d): "
+                                "keeping broker avg_price %.2f over ledger %.2f",
+                                sym,
+                                saved.quantity,
+                                bpos.quantity,
+                                bpos.avg_price,
+                                saved.avg_price,
+                            )
+                    else:
+                        logger.error(
+                            "Ledger entry for %s has no entry_dt: overnight "
+                            "carried classification will fail-safe, not gap-classify",
+                            sym,
+                        )
                     bpos.phase = saved.phase
                     if saved.stop_loss_price > 0.0:
                         bpos.stop_loss_price = saved.stop_loss_price

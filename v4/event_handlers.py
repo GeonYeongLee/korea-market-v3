@@ -168,7 +168,7 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
             ):
                 rb = getattr(runner.strategy.exit_policy, "rollback_live_exit", None)
                 if callable(rb):
-                    rb(sig.symbol, is_krx_open=cancel_sells)
+                    rb(sig.symbol, is_krx_open=cancel_sells, at=ev.dt)
         open_sync_t = shift_from_0900(time(9, 0, 15), runner._market_open_time)
         if (
             runner.strategy.allow_overnight
@@ -192,6 +192,12 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         if ev.time >= time(15, 31) and runner.broker.get_pending_orders():
             await runner.broker.cancel_pending()
             await runner.executor.drain_order_events()
+        # NXT KRX-open resolution lives here (minute pulse), never inside
+        # the tick handler: ticks without a KRX open field only record
+        # what they carry, and the authoritative "J" quote is fetched at
+        # most once per symbol per minute (single-flight) so a quiet
+        # symbol still confirms and a tick flood can never block on REST.
+        await _resolve_krx_opens_for_pulse(runner, ev)
 
     scanner = runner.strategy.scanner
     if (
@@ -242,10 +248,89 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         )
 
 
+def _note_tick_krx_open(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
+    """
+    Records only a KRX open the tick itself carries (`krx_day_open`).
+
+    Never awaits REST and never records `tick.price` (an UN tick's price is
+    the first integrated/NXT trade, not the KRX auction open). NXT symbols
+    (no `krx_day_open`) stay unrecorded here and are confirmed by the
+    minute-pulse J-quote resolution below.
+    """
+    exit_policy = runner.strategy.exit_policy
+    note_open = getattr(exit_policy, "note_regular_open_price", None)
+    if not callable(note_open):
+        return
+    if tick.time < runner._market_open_time:
+        return
+    pos = runner.broker.get_position(tick.symbol)
+    if pos is None or pos.quantity <= 0:
+        return
+    if not getattr(runner.strategy, "allow_overnight", False):
+        return
+    if pos.entry_dt is None or tick.date <= pos.entry_dt.date():
+        return
+    recorded_open = getattr(exit_policy, "recorded_open_price", None)
+    if callable(recorded_open) and recorded_open(tick.symbol) is not None:
+        return
+    if tick.krx_day_open > 0.0:
+        note_open(tick.symbol, tick.dt, tick.krx_day_open)
+    elif tick.tr_id == "H0STCNT0" and tick.day_open > 0.0:
+        note_open(tick.symbol, tick.dt, tick.day_open)
+
+
+async def _resolve_krx_opens_for_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> None:
+    """Confirms unconfirmed carried opens via `"J"` quotes, once per minute.
+
+    Runs on the minute pulse (guaranteed even for tick-less symbols).
+    Single-flight per symbol: the in-flight set + per-minute attempt stamp
+    cap fetches at one per symbol per minute regardless of pulse/tick rate.
+    Failures are swallowed (logged) so a pulse can never fail on REST.
+    """
+    if ev.time < runner._market_open_time:
+        return
+    exit_policy = runner.strategy.exit_policy
+    note_open = getattr(exit_policy, "note_regular_open_price", None)
+    recorded_open = getattr(exit_policy, "recorded_open_price", None)
+    if not callable(note_open) or not callable(recorded_open):
+        return
+    if not getattr(runner.strategy, "allow_overnight", False):
+        return
+    get_open = getattr(runner.condition_search, "get_krx_open_price", None)
+    if not callable(get_open):
+        return
+    in_flight: set[str] = getattr(runner, "_krx_open_in_flight", None) or set()
+    runner._krx_open_in_flight = in_flight  # type: ignore[attr-defined]
+    attempts: dict[str, datetime] = getattr(runner, "_krx_open_attempts", None) or {}
+    runner._krx_open_attempts = attempts  # type: ignore[attr-defined]
+    pulse_min = ev.dt.replace(second=0, microsecond=0)
+    for sym, pos in list(runner.broker.get_positions().items()):
+        if not pos or pos.quantity <= 0 or pos.entry_dt is None:
+            continue
+        if ev.date <= pos.entry_dt.date():
+            continue
+        if recorded_open(sym) is not None:
+            continue
+        if sym in in_flight or attempts.get(sym) == pulse_min:
+            continue
+        attempts[sym] = pulse_min
+        in_flight.add(sym)
+        try:
+            krx_open = await get_open(sym, ev.dt)
+        except Exception as exc:  # never propagate: pulse must survive REST errors
+            logger.warning("get_krx_open_price(%s) failed: %s", sym, exc, exc_info=True)
+            continue
+        finally:
+            in_flight.discard(sym)
+        if krx_open is not None and krx_open > 0.0:
+            note_open(sym, ev.dt, float(krx_open))
+
+
 async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
     """Processes a real-time execution tick for exit evaluation or forming-bar entry."""
     runner.clock.sync_time(tick.dt)
     runner.broker.on_tick(tick)
+    _note_tick_krx_open(runner, tick)
     is_premarket_tick = tick.time < runner._market_open_time
     if is_premarket_tick and not runner.strategy.enable_premarket:
         return
@@ -260,8 +345,13 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
             )
             return
         sig = runner.strategy.exit_policy.evaluate_exit(pos, tick=tick)
-        if sig:
-            await _submit_exit_signal(runner, sym, pos, sig, tick.price, tick.dt)
+        if sig and not await _submit_exit_signal(runner, sym, pos, sig, tick.price, tick.dt):
+            # Tick-path submission failed/blocked: re-open the exit so
+            # the next tick/pulse retries instead of stranding the
+            # position until the plan path notices (P0-3).
+            rb = getattr(runner.strategy.exit_policy, "rollback_live_exit", None)
+            if callable(rb):
+                rb(sym, at=tick.dt)
         return
 
     if is_premarket_tick or runner.screener is not None or entry_blocked(runner, sym):
@@ -353,6 +443,16 @@ async def handle_bar_close(runner: UnifiedTradingRunner, ev: BarCloseEvent) -> N
 
     sym = bar.symbol
     bar_min = bar.dt.replace(second=0, microsecond=0)
+    # Only a traded KRX/J or parquet regular bar may record the confirmed
+    # open: UN-origin bars (`kis_ws_un`), the synthetic 15:30 fallback bar,
+    # and zero-volume placeholder bars are excluded (P0-1/P0-2).
+    note_open = getattr(runner.strategy.exit_policy, "note_regular_open_price", None)
+    if (
+        callable(note_open)
+        and bar.volume > 0
+        and bar.source not in ("kis_ws_un", "daily_close_auction_fallback")
+    ):
+        note_open(sym, bar.dt, bar.open)
     fb = runner.strategy._forming_bars.get(sym)
     if fb is None or fb.dt <= bar_min:
         runner.strategy._mid_minute_promoted.discard(sym)

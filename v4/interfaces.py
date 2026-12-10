@@ -97,6 +97,25 @@ class IConditionSearchPort(ABC):
     ) -> list[MinuteBar]:
         """Fetches regular-session (>= market_open_time, vol > 0) 1m bars up to `as_of`."""
 
+    async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
+        """
+        Returns the KRX regular-session open price for `symbol` as of `as_of`, or None.
+
+        NXT (`H0UNCNT0`) ticks never carry `krx_day_open`, so the overnight
+        KRX-open gap decision needs this authoritative source instead of a
+        tick price: live adapters serve the `"J"` quote `stck_oprc`
+        (`FHKST01010100`, existing contract), backtest adapters serve the
+        first causal regular-session bar open. Default implementation
+        delegates to the wrapped inner port when present (decorators such
+        as `ThrottledConditionSearchAdapter` therefore forward it), and
+        otherwise returns None (caller keeps waiting / retries).
+        """
+        inner = getattr(self, "_inner", None)
+        fn = getattr(inner, "get_krx_open_price", None) if inner is not None else None
+        if callable(fn):
+            return await fn(symbol, as_of)
+        return None
+
 
 class IRealtimeFeedPort(ABC):
     """
@@ -338,7 +357,7 @@ class IExitComponent(ABC):
 
     @abstractmethod
     def on_position_opened(self, position: Position) -> None:
-        """Initializes SL/TP targets upon fill; Bar 0 evaluation starts at Phase 2."""
+        """Initializes Phase 1 emergency SL and dynamic TP targets upon fill."""
 
     def elevate_to_phase2(self, position: Position, ref_bar: MinuteBar | None = None) -> None:
         """Syncs completed Bar 0 ref_bar metadata and elevates Phase 1 -> Phase 2 monotonically."""
@@ -351,7 +370,7 @@ class IExitComponent(ABC):
         bar: MinuteBar | None = None,
         tick: TickEvent | None = None,
     ) -> ExitSignal | None:
-        """Evaluates bar/tick exit rules from Phase 2 onward (trailing/TP/timeout)."""
+        """Evaluates bar/tick exit rules (Phase 1 emergency SL vs Phase 2+ trailing/TP/timeout)."""
 
     def planned_live_exit_actions(
         self, positions: dict[str, Position], dt: datetime

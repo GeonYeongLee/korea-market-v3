@@ -588,3 +588,60 @@ def test_corrupt_truncated_parquet_skipped_and_0900_excluded_in_seq1(tmp_path: P
         assert cands == [] or all(not c.prev_bar_surge_ok for c in cands)
 
     asyncio.run(_check())
+
+
+def test_causal_state_zero_volume_open_never_confirms_krx_open(tmp_path: Path) -> None:
+    """P0-2: a zero-volume 09:00 placeholder bar must not confirm the KRX
+    open in the causal backtest state; the first traded regular bar does."""
+    from v4.adapters.backtest._causal_state import CausalDayState
+
+    day_dir = tmp_path / "20261126"
+    _write_minute_parquet(
+        day_dir / "005930.parquet",
+        [
+            {
+                "symbol": "005930",
+                "dt": datetime(2026, 11, 26, 9, 0),
+                "open": 49000,
+                "high": 49500,
+                "low": 48800,
+                "close": 49200,
+                "volume": 0,
+                "turnover": 0,
+            },
+            {
+                "symbol": "005930",
+                "dt": datetime(2026, 11, 26, 9, 1),
+                "open": 51000,
+                "high": 51200,
+                "low": 50900,
+                "close": 51100,
+                "volume": 100,
+                "turnover": 5_110_000,
+            },
+        ],
+    )
+    day_idx = load_day_bar_index(str(day_dir), date(2026, 11, 26))
+
+    state = CausalDayState()
+    state.advance_minute(day_idx, datetime(2026, 11, 26, 9, 0))
+    assert state.krx_open_confirmed.get("005930") is None
+    assert state.day_open.get("005930") is None
+    # Other cumulative state still advances on the zero-volume bar.
+    assert state.latest_price.get("005930") == 49200.0
+
+    state.advance_minute(day_idx, datetime(2026, 11, 26, 9, 1))
+    assert state.krx_open_confirmed.get("005930") == 51000.0
+    assert state.day_open.get("005930") == 51000.0
+
+    # The emulator serves only the confirmed open (same traded bar). Point
+    # it at the temp fixture dir and prepare the day with the same index so
+    # it cannot fall back to the real dataset.
+    async def _check_emu() -> None:
+        emu = BacktestConditionSearchAdapter(execution_mode="pessimistic", data_dir=str(tmp_path))
+        emu.set_day_metadata(date(2026, 11, 26), prev_closes={"005930": 50000.0})
+        await emu.prepare_day(date(2026, 11, 26), day_idx)
+        assert await emu.get_krx_open_price("005930", datetime(2026, 11, 26, 9, 0)) is None
+        assert await emu.get_krx_open_price("005930", datetime(2026, 11, 26, 9, 1)) == 51000.0
+
+    asyncio.run(_check_emu())

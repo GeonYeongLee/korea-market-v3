@@ -1,7 +1,7 @@
 """
 Overnight Strategy Contract Verifier for Korea Market v4 (`anchor_overnight`).
 Audits 8 invariants: zero 15:30 lookahead, permutation invariance, KRX 7-tier tick & collar
-bounds, single-fire/rollback, Day-0 hold, NXT 08:00 TP guard, 09:00/10:00 exit, AST DIP <=300 lines.
+bounds, single-fire/rollback, Day-0 hold, premarket no-intervention, KRX-open gap exit, AST DIP <=300 lines.
 """
 
 from __future__ import annotations
@@ -195,7 +195,9 @@ class OvernightStrategyVerifier:
             else "Premature Day-0 exit or hard_timeout set.",
         )
 
-    def verify_nxt_0800_early_tp_guard(self, strategy: CompositeStrategyV4) -> ContractCheckResult:
+    def verify_no_premarket_intervention(
+        self, strategy: CompositeStrategyV4
+    ) -> ContractCheckResult:
         d2 = date(2026, 11, 26)
         strategy.on_day_open(d2)
         nxt_pos = Position(
@@ -216,96 +218,97 @@ class OvernightStrategyVerifier:
         )
         strategy.exit_policy.on_position_opened(nxt_pos)
         strategy.exit_policy.on_position_opened(non_nxt)
+        assert nxt_pos.take_profit_price == 0.0
+        assert non_nxt.take_profit_price == 0.0
 
-        tp = strategy.exit_policy.compute_nxt_tp_price(nxt_pos)
-        sig_drop = strategy.exit_policy.evaluate_exit(
-            nxt_pos,
-            bar=MinuteBar(
-                "005930",
-                datetime(2026, 11, 26, 8, 5, 0),
-                48_000.0,
-                48_500.0,
-                44_000.0,
-                45_000.0,
-                50,
-                is_premarket=True,
-            ),
-        )
-        sig_low = strategy.exit_policy.evaluate_exit(
-            nxt_pos,
-            bar=MinuteBar(
-                "005930",
-                datetime(2026, 11, 26, 8, 8, 0),
-                tp - 1_000.0,
-                tp - 500.0,
-                tp - 1_200.0,
-                tp - 600.0,
-                50,
-                is_premarket=True,
-            ),
-        )
-        sig_nxt = strategy.exit_policy.evaluate_exit(
-            nxt_pos,
-            bar=MinuteBar(
-                "005930",
-                datetime(2026, 11, 26, 8, 10, 0),
-                tp,
-                tp + 500.0,
-                tp - 500.0,
-                tp + 300.0,
-                50,
-                is_premarket=True,
-            ),
-        )
-        sig_non = strategy.exit_policy.evaluate_exit(
-            non_nxt,
-            bar=MinuteBar(
-                "000020",
-                datetime(2026, 11, 26, 8, 10, 0),
-                tp,
-                tp + 500.0,
-                tp - 500.0,
-                tp + 300.0,
-                50,
-                is_premarket=True,
-            ),
-        )
+        def _pre_bar(sym: str, dt: datetime, spike: bool) -> MinuteBar:
+            # A +7.6% premarket spike (53,800) must not fire anything; a -10% print neither.
+            base = 53_800.0 if spike else 45_000.0
+            return MinuteBar(
+                sym, dt, base - 300.0, base, base - 600.0, base - 200.0, 50, is_premarket=True
+            )
 
-        tp_pct = float(getattr(strategy.exit_policy, "nxt_tp_pct", 0.07)) * 100.0
+        sigs = [
+            strategy.exit_policy.evaluate_exit(
+                nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 5, 0), spike=False)
+            ),
+            strategy.exit_policy.evaluate_exit(
+                nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 10, 0), spike=True)
+            ),
+            strategy.exit_policy.evaluate_exit(
+                nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 50, 0), spike=True)
+            ),
+            strategy.exit_policy.evaluate_exit(
+                non_nxt, bar=_pre_bar("000020", datetime(2026, 11, 26, 8, 10, 0), spike=True)
+            ),
+        ]
+        planned_pre = strategy.exit_policy.planned_live_exit_actions(
+            {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 0, 0)
+        )
         ok = (
-            sig_drop is None
-            and sig_low is None
-            and sig_non is None
-            and sig_nxt is not None
-            and sig_nxt.order_type == OrderType.LIMIT
-            and sig_nxt.exchange == "NXT"
-            and sig_nxt.target_price >= tp
+            all(s is None for s in sigs)
+            and planned_pre == []
+            and nxt_pos.take_profit_price == 0.0
+            and non_nxt.take_profit_price == 0.0
         )
         msg = (
-            f"NXT 08:00 LIMIT TP fires strictly on NXT-eligible +{tp_pct:.1f}% hit; no premarket SL."
+            "Premarket (08:00-08:50) never intervenes for NXT or non-NXT; no TP price exists."
             if ok
-            else "NXT 08:00 TP guard failed."
+            else "Premarket intervention detected (08:00 TP guard contract failed)."
         )
-        return ContractCheckResult("Exit", "NXT 08:00 Premarket TP Guard", ok, msg)
+        return ContractCheckResult("Exit", "Premarket No-Intervention", ok, msg)
 
     def verify_next_day_0900_mandatory_exit(
         self, strategy: CompositeStrategyV4
     ) -> ContractCheckResult:
+        """Gap-based open exit: gap>=0 exits immediately at the open; gap<0 holds to open+30m.
+
+        (a) gap>=0: the 09:00 bar exits MARKET at bar.open = recorded open.
+        (b) gap<0: 09:00 bar is None (held), 09:30 bar exits MARKET at bar.close.
+        (c) 10:00 regular open shifts the hold to 10:30 (shift_from_0900).
+        """
+        # (a) gap>=0 immediate exit at the recorded open.
         strategy.on_day_open(
             date(2026, 11, 26),
             session=SessionSchedule(date(2026, 11, 26), market_open_time=time(9, 0)),
         )
-        sig_0900 = strategy.exit_policy.evaluate_exit(
-            Position(
-                "005930",
-                100,
-                50_000.0,
-                50_000.0,
-                entry_dt=datetime(2026, 11, 25, 15, 30, 0),
-                metadata={"is_nxt_eligible": True},
-            ),
+        pos_up = Position(
+            "005930",
+            100,
+            50_000.0,
+            50_000.0,
+            entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+            metadata={"is_nxt_eligible": True},
+        )
+        sig_up = strategy.exit_policy.evaluate_exit(
+            pos_up,
             bar=MinuteBar(
                 "005930",
+                datetime(2026, 11, 26, 9, 0, 0),
+                50_500.0,
+                50_600.0,
+                50_200.0,
+                50_400.0,
+                5000,
+            ),
+        )
+
+        # (b) gap<0: held at 09:00, exits at 09:30 bargain close.
+        # Distinct symbol: note_regular_open_price keeps only the first recorded
+        # open per symbol/day, so reusing "005930" would retain case (a)'s 50500
+        # and misclassify this 49200 open as gap>=0.
+        pos_dn = Position(
+            "000660",
+            100,
+            50_000.0,
+            50_000.0,
+            entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+            metadata={"is_nxt_eligible": True},
+        )
+        sig_dn_0900 = strategy.exit_policy.evaluate_exit(
+            pos_dn,
+            bar=MinuteBar(
+                "000660",
                 datetime(2026, 11, 26, 9, 0, 0),
                 49_200.0,
                 49_500.0,
@@ -314,46 +317,82 @@ class OvernightStrategyVerifier:
                 5000,
             ),
         )
+        sig_dn_0930 = strategy.exit_policy.evaluate_exit(
+            pos_dn,
+            bar=MinuteBar(
+                "000660",
+                datetime(2026, 11, 26, 9, 30, 0),
+                49_800.0,
+                50_100.0,
+                49_700.0,
+                50_000.0,
+                5000,
+            ),
+        )
+
+        # (c) 10:00 open shifts hold expiry to 10:30.
         strategy.on_day_open(
             date(2026, 1, 2),
             session=SessionSchedule(date(2026, 1, 2), market_open_time=time(10, 0)),
         )
-        sig_1000 = strategy.exit_policy.evaluate_exit(
-            Position(
-                "005930",
-                100,
-                50_000.0,
-                50_000.0,
-                entry_dt=datetime(2025, 12, 30, 15, 30, 0),
-                metadata={"is_nxt_eligible": False},
-            ),
+        pos_1000 = Position(
+            "005930",
+            100,
+            50_000.0,
+            50_000.0,
+            entry_dt=datetime(2025, 12, 30, 15, 30, 0),
+            metadata={"is_nxt_eligible": False},
+        )
+        sig_1000_open = strategy.exit_policy.evaluate_exit(
+            pos_1000,
             bar=MinuteBar(
                 "005930",
                 datetime(2026, 1, 2, 10, 0, 0),
-                50_500.0,
-                50_600.0,
-                50_200.0,
-                50_400.0,
+                49_200.0,
+                49_500.0,
+                49_000.0,
+                49_300.0,
+                5000,
+            ),
+        )
+        sig_1000_hold = strategy.exit_policy.evaluate_exit(
+            pos_1000,
+            bar=MinuteBar(
+                "005930",
+                datetime(2026, 1, 2, 10, 30, 0),
+                49_800.0,
+                50_100.0,
+                49_700.0,
+                50_000.0,
                 5000,
             ),
         )
         ok = bool(
-            sig_0900
-            and sig_0900.order_type == OrderType.MARKET
-            and sig_0900.exchange == "KRX"
-            and sig_0900.target_price == 49_200.0
-            and sig_1000
-            and sig_1000.order_type == OrderType.MARKET
-            and sig_1000.exchange == "KRX"
-            and sig_1000.target_price == 50_500.0
+            sig_up
+            and sig_up.order_type == OrderType.MARKET
+            and sig_up.exchange == "KRX"
+            and sig_up.reason == "KRX_OPEN_GAP_EXIT"
+            and sig_up.target_price == 50_500.0
+            and sig_dn_0900 is None
+            and sig_dn_0930
+            and sig_dn_0930.order_type == OrderType.MARKET
+            and sig_dn_0930.exchange == "KRX"
+            and sig_dn_0930.reason == "KRX_OPEN_GAP_NEG_HOLD_EXIT"
+            and sig_dn_0930.target_price == 50_000.0
+            and sig_1000_open is None
+            and sig_1000_hold
+            and sig_1000_hold.order_type == OrderType.MARKET
+            and sig_1000_hold.exchange == "KRX"
+            and sig_1000_hold.reason == "KRX_OPEN_GAP_NEG_HOLD_EXIT"
+            and sig_1000_hold.target_price == 50_000.0
         )
         return ContractCheckResult(
             "Exit",
-            "Next-Day 09:00/10:00 Open Mandatory Exit",
+            "Next-Day KRX Open Gap Exit (09:00/10:00)",
             ok,
-            "KRX MARKET opening-auction exit at bar.open verified for 09:00 & 10:00 days."
+            "gap>=0 immediate MARKET@open; gap<0 held to open+30m MARKET@close verified."
             if ok
-            else "Open exit contract failed.",
+            else "Open gap exit contract failed.",
         )
 
     def verify_ast_dip_and_size(self) -> ContractCheckResult:
@@ -410,7 +449,7 @@ class OvernightStrategyVerifier:
             self.verify_krx_tick_and_collar_bounds(strategy),
             self.verify_single_fire_and_rollback(strategy),
             self.verify_day0_overnight_hold(strategy),
-            self.verify_nxt_0800_early_tp_guard(strategy),
+            self.verify_no_premarket_intervention(strategy),
             self.verify_next_day_0900_mandatory_exit(strategy),
             self.verify_ast_dip_and_size(),
         ]

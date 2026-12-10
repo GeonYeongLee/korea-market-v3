@@ -195,7 +195,7 @@ async def run_v4_live_async(
     feed = adapters.feed
 
     open_events = await broker.sync_open_orders()
-    raw_positions = getattr(broker, "_positions", None)
+    raw_positions = broker.get_positions()
     if raw_positions is not None:
         position_store.reconcile_with_broker_positions(raw_positions)
         venue = getattr(market_data, "venue", None)

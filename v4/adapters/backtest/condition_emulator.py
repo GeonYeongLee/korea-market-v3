@@ -261,6 +261,24 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
             premarket_turnover=pm_to,
         )
 
+    async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
+        """
+        Returns the causal KRX regular-session open for `symbol` as of `as_of`.
+
+        Backtest parity for the live `"J"` quote: serves the first causal
+        regular-session (`>= market_open_time`, volume > 0) bar open ingested
+        up to `as_of` (the same bar the engine records via `bar.open`), or
+        None when no such bar exists yet. Premarket (`is_premarket`) rows are
+        excluded by the causal state accumulator.
+        """
+        await self._sync_causal_to(as_of)
+        st = self._state
+        m_open = st.day_idx.market_open_time if st.day_idx else time(9, 0)
+        if as_of.time() < m_open:
+            return None
+        open_px = st.krx_open_confirmed.get(symbol, 0.0)
+        return open_px if open_px > 0.0 else None
+
     async def get_recent_minute_bars(
         self, symbol: str, as_of: datetime, limit: int = 30
     ) -> list[MinuteBar]:

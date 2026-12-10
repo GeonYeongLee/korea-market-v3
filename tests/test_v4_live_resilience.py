@@ -32,7 +32,7 @@ from tests.fakes_v4 import (
 from v4.adapters.kis.bar_accumulator import BarAccumulator
 from v4.adapters.kis.condition_search import KisConditionSearchAdapter
 from v4.adapters.kis.venue import KisVenueResolver
-from v4.candidate_gate import process_condition_candidates
+from v4.candidate_gate import process_condition_candidates, run_screener_window
 from v4.event_handlers import handle_bar_close, handle_minute_pulse
 from v4.forming_bar import _merge_seeded_bar, update_forming_bar
 from v4.interfaces import IAuditSink
@@ -272,7 +272,7 @@ def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival
 
     broker = FakeBroker()
     broker.positions["005930"] = Position(
-        "005930", 10, 10000.0, 10000.0, entry_dt=datetime(2026, 11, 30, 9, 0, 0)
+        "005930", 10, 10000.0, 10000.0, entry_dt=datetime(2026, 11, 30, 9, 1, 0)
     )
     orig_on_tick = broker.on_tick
 
@@ -284,7 +284,6 @@ def test_runner_sequential_poll_loop_nonblocking_stoploss_and_exception_survival
     broker.on_tick = _on_tick_with_boom  # type: ignore[method-assign]
     strat = make_v4_strategy(mode="pessimistic", max_pos=2)
     strat.exit_policy.on_position_opened(broker.positions["005930"])
-    broker.positions["005930"].phase = 2
 
     sell_before_poll1_end = False
 
@@ -600,6 +599,19 @@ def test_monotonic_forming_bar_and_bar_accumulator_ignore_past_minutes() -> None
     )
 
 
+def test_bar_accumulator_separates_un_and_j_sources() -> None:
+    """P0-1: bars built from `H0UNCNT0` (UN) ticks are tagged `kis_ws_un`
+    and bars from `H0STCNT0` (J) ticks `kis_ws_j`, so UN-origin opens can
+    never be recorded as the KRX auction open."""
+    t0 = datetime(2026, 11, 30, 9, 0, 5)
+    acc = BarAccumulator()
+    assert acc.on_tick(TickEvent("005930", t0, 10200.0, volume=10, tr_id="H0UNCNT0")) is None
+    assert acc.on_tick(TickEvent("000660", t0, 5500.0, volume=10, tr_id="H0STCNT0")) is None
+    flushed = acc.flush_expired(datetime(2026, 11, 30, 9, 1, 1))
+    sources = {ev.symbol: ev.bar.source for ev in flushed}
+    assert sources == {"005930": "kis_ws_un", "000660": "kis_ws_j"}
+
+
 def test_bar0_elevate_to_phase2_preserves_forming_bar_true_open() -> None:
     """P1: Bar 0 close merges REST-seeded forming_bar true open into elevate_to_phase2 center_sl."""
     m0 = datetime(2026, 11, 30, 9, 1, 0)
@@ -694,3 +706,88 @@ def test_minute_pulse_preserves_candidates_while_buy_pending() -> None:
         assert "222222" not in feed.unsubscribed
 
     asyncio.run(_run())
+
+
+def test_screener_window_retries_until_close_on_transient_failures() -> None:
+    """P1-2: screener retries are bounded by the window close (15:29 pulse),
+    not a 3-attempt cap. `_screener_ran_today` is fixed only at window close
+    or after planned entries are submitted; every failed/empty attempt
+    emits a SCREENER_EMPTY audit event."""
+    import argparse
+
+    from v4.models import ScreenerCandidate
+    from v4.strategy.factory import build_v4_strategies
+
+    d = date(2026, 11, 30)
+    strat = build_v4_strategies(
+        argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2),
+        "pessimistic",
+    )[0]
+    strat.on_day_open(
+        d, session=SessionSchedule(d, market_open_time=datetime(2026, 11, 30, 9, 0).time())
+    )
+
+    class _FlakyScreener:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def scan_universe(self, as_of=None, max_candidates=30):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient REST outage")
+            if self.calls == 2:
+                return []
+            if self.calls == 3:
+                return [
+                    ScreenerCandidate(
+                        "005930",
+                        as_of=as_of,
+                        turnover=100e9,
+                        turnover_rank=1,
+                        day_open=9_500.0,
+                        day_high=10_100.0,
+                        day_low=9_400.0,
+                        current_price=10_000.0,
+                        prev_close=9_000.0,
+                        body_ret=5.26,
+                        is_nxt_eligible=True,
+                    )
+                ]
+            return []
+
+    broker = FakeBroker()
+    audit = _RecordingAuditSink()
+    screener = _FlakyScreener()
+    runner = UnifiedTradingRunner(
+        strat,
+        FakeClock(datetime(2026, 11, 30, 15, 20)),
+        FakeMarketData(),
+        FakeConditionSearch(),
+        FakeFeed([]),
+        broker,
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+        screener=screener,  # type: ignore[arg-type]
+        audit_sink=audit,
+    )
+
+    async def _run() -> None:
+        await runner._ensure_day_open(d)
+        # 15:20 exception -> not latched, audit emitted
+        await run_screener_window(runner, MinutePulseEvent(datetime(2026, 11, 30, 15, 20)))
+        assert runner._screener_ran_today is False
+        # 15:21 empty -> not latched
+        await run_screener_window(runner, MinutePulseEvent(datetime(2026, 11, 30, 15, 21)))
+        assert runner._screener_ran_today is False
+        # 15:22 all-rejected (body 5.26 < 5.5 gate) -> not latched
+        await run_screener_window(runner, MinutePulseEvent(datetime(2026, 11, 30, 15, 22)))
+        assert runner._screener_ran_today is False
+        # 15:29 window close empty -> latched at close only
+        await run_screener_window(runner, MinutePulseEvent(datetime(2026, 11, 30, 15, 29)))
+        assert runner._screener_ran_today is True
+
+    asyncio.run(_run())
+    assert screener.calls == 4
+    empties = [e for e in audit.events if e["event"] == "SCREENER_EMPTY"]
+    assert len(empties) == 4
+    assert broker.submitted_requests == []  # nothing planned: day simply has no anchor buy
