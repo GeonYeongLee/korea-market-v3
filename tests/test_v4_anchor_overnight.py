@@ -973,17 +973,17 @@ def test_anchor_regime_adaptive_bull_mild_bleed_panic() -> None:
         and sel_bo[0].metadata["alloc_frac"] == 0.60
     )
 
-    # 4. PANIC (mkt_med <= -1.5%): rejects green chasers; picks reversal + deep dip at 35% each
+    # 4. PANIC (mkt_med <= -1.5%): rejects green chasers and deep dips; picks reversal only at 35%
     strat.on_day_open(d1)
     panic_cands = [
         _cand("000010", 1, 4.0, body=2.0, gap=2.0),  # green chaser rejected in PANIC
         _cand("000020", 2, 0.5, body=2.5, gap=-2.0, to=150e9),  # gap-down intraday reversal
-        _cand("000030", 3, -6.5, body=-4.0, gap=-2.5, to=200e9),  # deep liquid dip
+        _cand("000030", 3, -6.5, body=-4.0, gap=-2.5, to=200e9),  # deep liquid dip (removed)
         _cand("000040", 4, -2.5, body=-1.5, to=60e9),
         _cand("000050", 5, -3.0, body=-2.0, to=60e9),
     ]
     sel_panic = strat.scanner.select_from_screener(panic_cands)
-    assert [c.symbol for c in sel_panic] == ["000020", "000030"]
+    assert [c.symbol for c in sel_panic] == ["000020"]
     assert all(
         c.metadata["regime"] == "PANIC" and c.metadata["alloc_frac"] == 0.35 for c in sel_panic
     )

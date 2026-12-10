@@ -159,15 +159,10 @@ class AnchorOvernightScannerV4(IScannerComponent):
             and c.change_pct <= 18.0
         )
 
-    def _qualifies_panic_dip(self, c: ScreenerCandidate) -> bool:
-        return (
-            c.turnover_rank <= 10
-            and c.turnover >= 100_000_000_000.0
-            and -22.0 < c.change_pct <= -5.0
-        )
-
     def _rank_and_finalize(
-        self, buckets: list[tuple[list[ScreenerCandidate], int]], policy: _RegimePolicy
+        self,
+        buckets: list[tuple[list[ScreenerCandidate], int]],
+        policy: _RegimePolicy,
     ) -> list[ScreenerCandidate]:
         selected: list[ScreenerCandidate] = []
         seen = set()
@@ -221,9 +216,8 @@ class AnchorOvernightScannerV4(IScannerComponent):
         selected: list[ScreenerCandidate]
         if mkt_med <= -1.5:
             rev = [c for c in pool if self._qualifies_panic_rev(c)]
-            dip = [c for c in pool if self._qualifies_panic_dip(c)]
             selected = self._rank_and_finalize(
-                [(rev, 2), (dip, 3)], _RegimePolicy("PANIC", 0.35, 0.35, lambda c: c.turnover)
+                [(rev, 2)], _RegimePolicy("PANIC", 0.35, 0.35, lambda c: c.turnover)
             )
         else:
             bo = [c for c in pool if self._qualifies_breakout(c)]
