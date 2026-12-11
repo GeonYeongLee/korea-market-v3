@@ -45,9 +45,10 @@ async def submit_order_for_broker(broker: Any, req: Any) -> OrderEvent:
 
         odno, org_no, p2_qty, p2_px = extract_order_ack(resp, oid)
         broker.intent_store.record(odno, symbol=req.symbol, side=req.side.value, is_entry=req.is_entry, reduce_only=req.reduce_only, strategy_id=req.strategy_id, tag=req.tag, asset_class=req.asset_class.value if hasattr(req.asset_class, "value") else str(req.asset_class))
-        if odno and exchange:
+        actual_exchange = str(resp.get("_actual_exchange") or exchange or "")
+        if odno and actual_exchange:
             with broker._lock:
-                broker._order_exchanges[odno] = exchange
+                broker._order_exchanges[odno] = actual_exchange
         ev, should_emit = reconcile_submit_ack(broker, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0), str(resp.get("msg1") or ""), now_dt)
         if should_emit:
             broker._emit_event(ev)

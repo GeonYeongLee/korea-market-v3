@@ -177,7 +177,7 @@ async def run_pulse_and_watchdog_loop(feed: Any) -> None:
                 if is_end:
                     await feed._queue.put(None)
                     break
-            elif feed.poll_interval_sec > 0.0:
+            if feed.poll_interval_sec > 0.0:
                 if (now_mono := pytime.monotonic()) - last_poll_mono >= feed.poll_interval_sec:
                     last_poll_mono = now_mono
                     await feed._queue.put(MinutePulseEvent(dt=now_dt, is_minute_boundary=False, is_session_end=False))

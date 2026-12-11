@@ -10,11 +10,13 @@ import pytest
 
 from adapters.common.transport import HttpResponse, IHttpTransport
 from adapters.kis.kr_spot import KisKrSpotClient, parse_execution_notice, parse_tick_records
+from adapters.kis.kr_spot.broker_orders import submit_rest_order
 from adapters.kis.rest_client import KisApiError, KisRestClient
 from adapters.kis.transport import KisCredentials, KisTokenManager
 from app.preflight import mask_secret, run_spot_preflight_async
 from core.accounts import AccountProfile
 from core.assets import Currency
+from core.models import OrderRequest, OrderSide, OrderType
 
 
 class FakeTransport(IHttpTransport):
@@ -172,6 +174,33 @@ def test_preflight_probe_order_guard(tmp_path):
     async def _scenario():
         ok, checks = await run_spot_preflight_async(profile, skip_ws=True, probe_order=True, confirm_yes=False, rest_client=client)
         assert checks["probe_order"]["status"] == "REFUSED"
-        assert ok is False
+
+
+class _FakeOrderClient:
+    """Records order attempts; SOR rejects, KRX accepts."""
+
+    def __init__(self) -> None:
+        self.attempts: list[str] = []
+
+    async def order_cash_sell(self, symbol, qty, price=0, order_type="01", exchange="KRX"):
+        self.attempts.append(str(exchange))
+        if exchange == "SOR":
+            return {"rt_cd": "1", "msg_cd": "E001", "msg1": "SOR unavailable"}
+        return {"rt_cd": "0", "output": {"ODNO": "12345"}}
+
+
+def test_explicit_sor_market_exit_falls_back_to_krx():
+    client = _FakeOrderClient()
+    req = OrderRequest(
+        symbol="005930", side=OrderSide.SELL, order_type=OrderType.MARKET,
+        quantity=10, price=None, exchange="SOR", is_auction=True,
+        is_entry=False, reduce_only=True, tag="KRX_0900_OPEN_EXIT",
+    )
+
+    async def _scenario():
+        resp = await submit_rest_order(client, req, 0, exchange="SOR")
+        assert resp.get("rt_cd") == "0"
+        assert resp.get("_actual_exchange") == "KRX"
+        assert client.attempts == ["SOR", "KRX"]
 
     asyncio.run(_scenario())

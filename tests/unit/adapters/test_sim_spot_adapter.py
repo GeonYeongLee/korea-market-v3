@@ -44,18 +44,22 @@ def test_sim_spot_broker_auction_entry_and_immediate_auction_exit() -> None:
         pos = broker.get_position("005930")
         assert pos is not None and pos.quantity == 10 and pos.entry_dt is not None and pos.entry_dt.tzinfo == KST
 
-        # 2) Morning auction EXIT at 09:00 (`is_auction=True, is_entry=False, reduce_only=True`) MUST fill immediately!
+        # 2) Pre-open auction exit submitted at 08:50 (no limit) rests PENDING
+        #    and fills at the regular-session open price on the 09:00 bar.
         sell_req = OrderRequest(
             symbol="005930", side=OrderSide.SELL, quantity=10, order_type=OrderType.MARKET,
-            price=71000.0, exchange="KRX", is_auction=True, is_entry=False, reduce_only=True,
-            created_at=t_next_open, tag="KRX_0900_OPEN_EXIT",
+            price=None, exchange="KRX", is_auction=True, is_entry=False, reduce_only=True,
+            created_at=datetime(2026, 12, 2, 8, 50, tzinfo=KST), tag="KRX_0900_OPEN_EXIT",
         )
-        sold = await broker.submit_order(sell_req)
-        assert sold.status == OrderStatus.FILLED
-        assert sold.filled_price == 71000.0
-        assert sold.reduce_only is True and sold.is_entry is False
+        pend_sell = await broker.submit_order(sell_req)
+        assert pend_sell.status == OrderStatus.PENDING
+        assert broker.get_position("005930") is not None
+        broker.on_bar(MinuteBar(symbol="005930", dt=t_next_open, open=71500.0, high=71800.0, low=71400.0, close=71700.0, volume=5000))
+        sold_rec = broker.get_completed_trades()
+        assert len(sold_rec) == 1
+        assert sold_rec[0].exit_price == 71500.0
+        assert sold_rec[0].exit_reason == "KRX_0900_OPEN_EXIT"
         assert broker.get_position("005930") is None
-        assert len(broker.get_completed_trades()) == 1
 
         # 3) Short entry with `supports_shorting=False` must reject immediately even when `is_auction=True`
         short_req = OrderRequest(

@@ -19,7 +19,7 @@ class AnchorOvernightExit(IExitComponent):
         nxt_tp_pct: float = 0.070,
         nxt_start_time: time = time(8, 0),
         nxt_end_time: time = time(8, 50),
-        krx_auction_submit_time: time = time(8, 49, 30),
+        krx_auction_submit_time: time = time(8, 55),
         open_exit_time: time = time(9, 0),
         execution_mode: ExecutionMode = "pessimistic",
     ) -> None:
@@ -93,7 +93,7 @@ class AnchorOvernightExit(IExitComponent):
         for sym, pos in positions.items():
             if not pos or pos.quantity <= 0 or not self._is_carried_overnight(pos, dt.date()):
                 continue
-            if self._can_use_nxt_premarket(pos) and self.nxt_start_time <= t < time(8, 49, 30):
+            if self._can_use_nxt_premarket(pos) and self.nxt_start_time <= t < self._eff_krx_auction_submit_time:
                 if sym not in self._nxt_tp_submitted:
                     tp_price = self.compute_nxt_tp_price(pos)
                     if tp_price > 0.0:
@@ -113,7 +113,7 @@ class AnchorOvernightExit(IExitComponent):
                 actions.append((
                     ExitSignal(
                         symbol=sym, dt=dt, order_type=OrderType.MARKET, target_price=None,
-                        exchange="KRX", is_auction=True, reason="KRX_0900_OPEN_EXIT",
+                        exchange="SOR", is_auction=True, reason="KRX_0900_OPEN_EXIT",
                         strategy_id=pos.strategy_id,
                     ),
                     True,
@@ -158,7 +158,7 @@ class AnchorOvernightExit(IExitComponent):
             exec_p = b_open if bar is not None else (tick.price if tick is not None else position.current_price)
             return ExitSignal(
                 symbol=position.symbol, dt=eval_dt, order_type=OrderType.MARKET, target_price=exec_p,
-                exchange="KRX", is_auction=True, reason="KRX_0900_OPEN_EXIT",
+                exchange="SOR", is_auction=True, reason="KRX_0900_OPEN_EXIT",
                 strategy_id=position.strategy_id,
             )
         return None

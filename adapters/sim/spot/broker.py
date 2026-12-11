@@ -105,9 +105,7 @@ class SimSpotBrokerAdapter(IBrokerPort):
         emit_order_event(self._callbacks, event, logger)
 
     def _reject(self, order_id: str, req: OrderRequest, dt: datetime, reason: str) -> OrderEvent:
-        ev = make_reject_event(req, dt, reason, order_id=order_id)
-        self._emit_event(ev)
-        return ev
+        ev = make_reject_event(req, dt, reason, order_id=order_id); self._emit_event(ev); return ev
 
     def on_tick(self, tick: TickEvent) -> None:
         self.latest_prices[tick.symbol] = tick.price
@@ -118,8 +116,11 @@ class SimSpotBrokerAdapter(IBrokerPort):
         self.latest_prices[bar.symbol] = bar.close
         self.current_dt = ensure_kst(bar.dt)
         update_position_mtm(self.positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
-        if self._pending_reqs and bar.time >= self.auction_close_time and bar.volume > 0 and bar.close > 0.0:
-            self._try_fill_pending_auction_orders(bar)
+        if self._pending_reqs and bar.volume > 0 and bar.close > 0.0:  # keep pending auctions
+            if bar.time >= self.auction_close_time:
+                self._try_fill_pending_auction_orders(bar)
+            else:
+                from adapters.sim.spot.broker_open_auction import pending_open_auction_exits; pending_open_auction_exits(self, bar)
 
     def _execute_open_or_close(
         self, oid: str, req: OrderRequest, exec_price: float, ev_dt: datetime, submitted_at: datetime, msg: str
@@ -259,11 +260,13 @@ class SimSpotBrokerAdapter(IBrokerPort):
             self._emit_event(ev)
             return ev
 
+        if req.is_auction and not req.is_entry and req.reduce_only and (req.price is None or req.price <= 0.0):
+            from adapters.sim.spot.broker_open_auction import queue_open_auction_exit; return queue_open_auction_exit(self, oid, req, ev_dt)
         base_price = float(req.price) if (req.price is not None and req.price > 0.0) else self.latest_prices.get(req.symbol, 0.0)
         if base_price <= 0.0 or req.quantity <= 0:
             return self._reject(oid, req, ev_dt, "REJECTED_ZERO_PRICE")
 
-        zero_slip = req.is_auction or (req.exchange == "NXT" and req.order_type == OrderType.LIMIT)
+        zero_slip = req.exchange == "NXT" and req.order_type == OrderType.LIMIT
         eff_slip = self.auction_slippage_rate if zero_slip else self.slippage_rate
         raw_px = base_price * (1.0 + eff_slip) if req.side == OrderSide.BUY else base_price * (1.0 - eff_slip)
         exec_price = self.market_rules.round_price(raw_px, side=req.side.value, mode=RoundingMode.ADVERSE)

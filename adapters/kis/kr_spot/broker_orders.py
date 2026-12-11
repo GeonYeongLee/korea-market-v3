@@ -123,10 +123,15 @@ async def submit_rest_order(
     if req.order_type == OrderType.MARKET and req.exchange is None:
         eff_exchange = "KRX"
 
+    explicit_sor = (req.exchange or "").strip().upper() == "SOR"
     try:
         resp = await fn(req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange)
-        if req.exchange is None and eff_exchange == "SOR" and should_fallback_sor_to_krx(resp):
+        # An explicitly requested SOR order falls back to KRX on any rejection;
+        # a venue-implied SOR keeps the exchange-error message gate.
+        if eff_exchange == "SOR" and str(resp.get("rt_cd", "")) != "0" and (explicit_sor or should_fallback_sor_to_krx(resp)):
             resp = await fn(req.symbol, req.quantity, rounded_price, ord_dvsn, "KRX")
+            if isinstance(resp, dict) and str(resp.get("rt_cd", "")) == "0":
+                resp["_actual_exchange"] = "KRX"
         return resp
     except KisApiError as api_err:
         if api_err.rt_cd == "1" and api_err.msg1:

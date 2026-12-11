@@ -124,8 +124,8 @@ class OvernightStrategyVerifier:
         sig_0900 = strategy.exit_policy.evaluate_exit(Position("005930", 100, 50_000.0, 50_000.0, entry_dt=datetime(2026, 11, 25, 15, 30, 0, tzinfo=KST), metadata={"is_nxt_eligible": True}), bar=MinuteBar("005930", datetime(2026, 11, 26, 9, 0, 0, tzinfo=KST), 49_200.0, 49_500.0, 49_000.0, 49_300.0, 5000))
         strategy.on_day_open(date(2026, 1, 2), session=SessionSchedule(date(2026, 1, 2), market_open_time=time(10, 0)))
         sig_1000 = strategy.exit_policy.evaluate_exit(Position("005930", 100, 50_000.0, 50_000.0, entry_dt=datetime(2025, 12, 30, 15, 30, 0, tzinfo=KST), metadata={"is_nxt_eligible": False}), bar=MinuteBar("005930", datetime(2026, 1, 2, 10, 0, 0, tzinfo=KST), 50_500.0, 50_600.0, 50_200.0, 50_400.0, 5000))
-        ok = bool(sig_0900 and sig_0900.order_type == OrderType.MARKET and sig_0900.exchange == "KRX" and sig_0900.target_price == 49_200.0 and sig_1000 and sig_1000.order_type == OrderType.MARKET and sig_1000.exchange == "KRX" and sig_1000.target_price == 50_500.0)
-        return ContractCheckResult("Exit", "Next-Day 09:00/10:00 Open Mandatory Exit", ok, "KRX MARKET opening-auction exit at bar.open verified for 09:00 & 10:00 days." if ok else "Open exit contract failed.")
+        ok = bool(sig_0900 and sig_0900.order_type == OrderType.MARKET and sig_0900.exchange == "SOR" and sig_0900.target_price == 49_200.0 and sig_1000 and sig_1000.order_type == OrderType.MARKET and sig_1000.exchange == "SOR" and sig_1000.target_price == 50_500.0)
+        return ContractCheckResult("Exit", "Next-Day 09:00/10:00 Open Mandatory Exit", ok, "SOR-first MARKET opening-auction exit at bar.open verified for 09:00 & 10:00 days." if ok else "Open exit contract failed.")
 
     def verify_ast_dip_and_size(self) -> ContractCheckResult:
         forbidden = {"pandas", "pyarrow", "os", "pathlib", "engines.", "adapters.", "app.", "engine."}
