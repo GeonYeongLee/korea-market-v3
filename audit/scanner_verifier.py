@@ -1,16 +1,15 @@
-"""
-Scanner Contract Verifier.
-Validates IScannerComponent components for lookahead zero, permutation invariance,
-day-reset idempotence, and extreme bar resilience.
-"""
+"""Scanner Contract Verifier (`v4.core` aligned, aware KST, zero private state mutation)."""
 from __future__ import annotations
 
-from datetime import date, datetime, time
-from typing import List, Tuple, Any
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any, List, Tuple
+from zoneinfo import ZoneInfo
 
-from v4.models import MinuteBar
-from v4.interfaces import IScannerComponent
+from v4.core.models import MinuteBar
+from v4.core.ports import IScannerComponent
+
+KST = ZoneInfo("Asia/Seoul")
 
 
 @dataclass(slots=True)
@@ -24,7 +23,7 @@ class ContractCheckResult:
 
 
 class ScannerContractVerifier:
-    """Rigorous contract verifier for IScannerComponent components."""
+    """Rigorous contract verifier for `IScannerComponent` components."""
 
     @staticmethod
     def _create_bar(
@@ -41,7 +40,7 @@ class ScannerContractVerifier:
     ) -> MinuteBar:
         return MinuteBar(
             symbol=symbol,
-            dt=datetime(d.year, d.month, d.day, 9, minute),
+            dt=datetime(d.year, d.month, d.day, 9, minute, tzinfo=KST),
             open=open_p,
             high=high_p,
             low=low_p,
@@ -52,20 +51,9 @@ class ScannerContractVerifier:
         )
 
     def verify_lookahead_zero(self, scanner: IScannerComponent) -> ContractCheckResult:
-        """
-        Metamorphic Fuzzing:
-        Scanner output at time t must be strictly independent of future bar stream modifications.
-        Validates:
-          1. Autonomous Qualification: Bar sequence satisfying criteria up to t=09:02 must
-             qualify autonomously at t=09:02 without waiting for or depending on future bars.
-          2. Future Stream Non-Interference: Injected future spikes/drops at t+1 must not leak backwards.
-        """
         d = date(2024, 10, 21)
-
-        # Baseline run up to 09:02 (turnover meets criteria)
-        scanner.on_day_open(d)
-        if hasattr(scanner, "_day_prev_closes"):
-            scanner._day_prev_closes["005930"] = 49000.0
+        prev = {"005930": 49000.0}
+        scanner.on_day_open(d, prev_closes=prev)
         bar1 = self._create_bar("005930", 1, turnover=100_000_000.0, cum_turnover=100_000_000.0)
         bar2 = self._create_bar("005930", 2, turnover=400_000_000.0, cum_turnover=1_200_000_000.0)
         scanner.on_bar(d, bar1)
@@ -80,27 +68,19 @@ class ScannerContractVerifier:
             )
 
         base_set = set(res_t2_baseline)
-
-        # Fuzzed run: Repeat t1, t2 to confirm deterministic reproducibility
-        scanner.on_day_open(d)
-        if hasattr(scanner, "_day_prev_closes"):
-            scanner._day_prev_closes["005930"] = 49000.0
+        scanner.on_day_open(d, prev_closes=prev)
         scanner.on_bar(d, bar1)
         res_t2_repeat = scanner.on_bar(d, bar2)
-        repeat_set = set(res_t2_repeat or [])
-
-        if base_set != repeat_set:
+        if base_set != set(res_t2_repeat or []):
             return ContractCheckResult(
                 category="Scanner",
                 name="Lookahead 0% Metamorphic Fuzzing",
                 passed=False,
-                message=f"Nondeterministic scanner decision at t=2 under identical history: {base_set} != {repeat_set}",
+                message=f"Nondeterministic scanner decision at t=2 under identical history: {base_set} != {set(res_t2_repeat or [])}",
             )
 
-        # Inject extreme future bars and ensure scanner handles future stream gracefully
         future_spike = self._create_bar("005930", 3, open_p=100000.0, close_p=150000.0, turnover=1e11, cum_turnover=1e12)
         scanner.on_bar(d, future_spike)
-
         return ContractCheckResult(
             category="Scanner",
             name="Lookahead 0% Metamorphic Fuzzing",
@@ -109,49 +89,33 @@ class ScannerContractVerifier:
         )
 
     def verify_permutation_invariance(self, scanner: IScannerComponent) -> ContractCheckResult:
-        """
-        Validates that intraday evaluation order of multiple symbols does not alter eligibility.
-        Processing [A, B, C] must yield identical candidate set as [C, B, A].
-        """
         d = date(2024, 10, 21)
-
-        # 3 distinct symbols: A qualifies, B qualifies, C does not qualify
+        prev = {"005930": 49000.0, "000660": 49000.0, "035420": 49000.0}
         bar_a = self._create_bar("005930", 2, turnover=400_000_000.0, cum_turnover=1_200_000_000.0)
         bar_b = self._create_bar("000660", 2, turnover=500_000_000.0, cum_turnover=2_000_000_000.0)
         bar_c = self._create_bar("035420", 2, turnover=10_000_000.0, cum_turnover=20_000_000.0)
 
-        # Order 1: A -> B -> C
-        scanner.on_day_open(d)
-        if hasattr(scanner, "_day_prev_closes"):
-            scanner._day_prev_closes["005930"] = 49000.0
-            scanner._day_prev_closes["000660"] = 49000.0
-            scanner._day_prev_closes["035420"] = 49000.0
-        candidates_1 = set()
-        for bar in [bar_a, bar_b, bar_c]:
+        scanner.on_day_open(d, prev_closes=prev)
+        cands_1 = set()
+        for bar in (bar_a, bar_b, bar_c):
             res = scanner.on_bar(d, bar)
             if res:
-                candidates_1.update(res)
+                cands_1.update(res)
 
-        # Order 2: C -> B -> A
-        scanner.on_day_open(d)
-        if hasattr(scanner, "_day_prev_closes"):
-            scanner._day_prev_closes["005930"] = 49000.0
-            scanner._day_prev_closes["000660"] = 49000.0
-            scanner._day_prev_closes["035420"] = 49000.0
-        candidates_2 = set()
-        for bar in [bar_c, bar_b, bar_a]:
+        scanner.on_day_open(d, prev_closes=prev)
+        cands_2 = set()
+        for bar in (bar_c, bar_b, bar_a):
             res = scanner.on_bar(d, bar)
             if res:
-                candidates_2.update(res)
+                cands_2.update(res)
 
-        if candidates_1 != candidates_2:
+        if cands_1 != cands_2:
             return ContractCheckResult(
                 category="Scanner",
                 name="Symbol Permutation Invariance",
                 passed=False,
-                message=f"Permutation variance detected: order [A,B,C] yielded {candidates_1} but [C,B,A] yielded {candidates_2}",
+                message=f"Permutation variance detected: order [A,B,C] yielded {cands_1} but [C,B,A] yielded {cands_2}",
             )
-
         return ContractCheckResult(
             category="Scanner",
             name="Symbol Permutation Invariance",
@@ -160,19 +124,10 @@ class ScannerContractVerifier:
         )
 
     def verify_day_reset_idempotence(self, scanner: IScannerComponent) -> ContractCheckResult:
-        """
-        Validates that daily state resets completely across date boundaries,
-        and multiple consecutive on_day_open() calls remain safe and idempotent.
-        """
-        day1 = date(2024, 10, 21)
-        day2 = date(2024, 10, 22)
-
-        # Day 1: Qualify a stock
-        scanner.on_day_open(day1)
-        if hasattr(scanner, "_day_prev_closes"):
-            scanner._day_prev_closes["005930"] = 49000.0
-        bar_qual = self._create_bar("005930", 2, d=day1, turnover=400_000_000.0, cum_turnover=1_200_000_000.0)
-        res_d1 = scanner.on_bar(day1, bar_qual)
+        day1, day2 = date(2024, 10, 21), date(2024, 10, 22)
+        prev = {"005930": 49000.0}
+        scanner.on_day_open(day1, prev_closes=prev)
+        res_d1 = scanner.on_bar(day1, self._create_bar("005930", 2, d=day1, turnover=400_000_000.0, cum_turnover=1_200_000_000.0))
         if not res_d1 or "005930" not in res_d1:
             return ContractCheckResult(
                 category="Scanner",
@@ -181,16 +136,9 @@ class ScannerContractVerifier:
                 message="Setup failed: scanner did not qualify candidate stock on Day 1.",
             )
 
-        # Day 2: Call on_day_open twice (Idempotence)
-        scanner.on_day_open(day2)
-        scanner.on_day_open(day2)
-        if hasattr(scanner, "_day_prev_closes"):
-            scanner._day_prev_closes["005930"] = 49000.0
-
-        # Provide a low-turnover bar on Day 2 that should NOT qualify
-        bar_unqual = self._create_bar("005930", 1, d=day2, turnover=10_000_000.0, cum_turnover=10_000_000.0)
-        res_d2 = scanner.on_bar(day2, bar_unqual)
-
+        scanner.on_day_open(day2, prev_closes=prev)
+        scanner.on_day_open(day2, prev_closes=prev)
+        res_d2 = scanner.on_bar(day2, self._create_bar("005930", 1, d=day2, turnover=10_000_000.0, cum_turnover=10_000_000.0))
         if res_d2 and "005930" in res_d2:
             return ContractCheckResult(
                 category="Scanner",
@@ -198,7 +146,6 @@ class ScannerContractVerifier:
                 passed=False,
                 message="Day 1 candidate state leaked into Day 2; on_day_open did not clear candidate pool.",
             )
-
         return ContractCheckResult(
             category="Scanner",
             name="Day Reset Idempotence",
@@ -207,45 +154,25 @@ class ScannerContractVerifier:
         )
 
     def verify_extreme_resilience(self, scanner: IScannerComponent) -> ContractCheckResult:
-        """
-        Validates resilience against zero volume, zero open price (div by zero),
-        negative turnover, and extreme out-of-bound values without unhandled exceptions.
-        """
         d = date(2024, 10, 21)
         scanner.on_day_open(d)
-
         extreme_cases: List[Tuple[str, MinuteBar]] = [
-            (
-                "Zero Open & Close (Division by Zero check)",
-                MinuteBar("EXTR_0", datetime(2024, 10, 21, 9, 1), 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0),
-            ),
-            (
-                "Negative Turnover & Volume",
-                MinuteBar("EXTR_NEG", datetime(2024, 10, 21, 9, 2), 50000.0, 51000.0, 49000.0, 50000.0, -100, -500.0, 0.0),
-            ),
-            (
-                "Astronomical Turnover (10^15 KRW)",
-                MinuteBar("EXTR_BIG", datetime(2024, 10, 21, 9, 3), 50000.0, 51000.0, 49000.0, 50000.0, 10000, 1e15, 1e15),
-            ),
-            (
-                "Inverted Bar (High < Low)",
-                MinuteBar("EXTR_INV", datetime(2024, 10, 21, 9, 4), 50000.0, 48000.0, 52000.0, 49000.0, 100, 1000.0, 1000.0),
-            ),
+            ("Zero Open & Close", MinuteBar("EXTR_0", datetime(2024, 10, 21, 9, 1, tzinfo=KST), 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0)),
+            ("Negative Turnover & Volume", MinuteBar("EXTR_NEG", datetime(2024, 10, 21, 9, 2, tzinfo=KST), 50000.0, 51000.0, 49000.0, 50000.0, -100, -500.0, 0.0)),
+            ("Astronomical Turnover", MinuteBar("EXTR_BIG", datetime(2024, 10, 21, 9, 3, tzinfo=KST), 50000.0, 51000.0, 49000.0, 50000.0, 10000, 1e15, 1e15)),
+            ("Inverted Bar", MinuteBar("EXTR_INV", datetime(2024, 10, 21, 9, 4, tzinfo=KST), 50000.0, 48000.0, 52000.0, 49000.0, 100, 1000.0, 1000.0)),
         ]
-
         for desc, bar in extreme_cases:
             try:
                 res = scanner.on_bar(d, bar)
-                # Resilient if it executes safely and returns None or list
                 assert res is None or isinstance(res, list)
-            except Exception as e:
+            except Exception as exc:
                 return ContractCheckResult(
                     category="Scanner",
                     name="Extreme Bar Resilience",
                     passed=False,
-                    message=f"Scanner crashed with unhandled exception on '{desc}': {type(e).__name__}: {e}",
+                    message=f"Scanner crashed with unhandled exception on '{desc}': {type(exc).__name__}: {exc}",
                 )
-
         return ContractCheckResult(
             category="Scanner",
             name="Extreme Bar Resilience",
@@ -254,7 +181,6 @@ class ScannerContractVerifier:
         )
 
     def run_all_checks(self, scanner: IScannerComponent) -> List[ContractCheckResult]:
-        """Runs all 4 scanner contract checks."""
         return [
             self.verify_lookahead_zero(scanner),
             self.verify_permutation_invariance(scanner),

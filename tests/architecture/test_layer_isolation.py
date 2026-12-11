@@ -98,7 +98,12 @@ def test_layered_dag_isolation_across_engines_strategies_and_adapters() -> None:
     strat_root = REPO_ROOT / "v4" / "strategies"
     for py in _iter_py(strat_root):
         rel = py.relative_to(strat_root)
-        own_pkg = f"v4.strategies.{'.'.join(rel.parts[:2])}" if len(rel.parts) >= 2 else "v4.strategies"
+        if rel.name == "__init__.py" and len(rel.parts) == 2:
+            own_pkg = f"v4.strategies.{rel.parts[0]}"
+        elif len(rel.parts) >= 2:
+            own_pkg = f"v4.strategies.{'.'.join(rel.parts[:2])}"
+        else:
+            own_pkg = "v4.strategies"
         for m in _imported_modules(py):
             assert not m.startswith(("v4.engines", "v4.adapters", "v4.app", *FORBIDDEN_LEGACY_V4_MODULES)), (
                 f"Strategy violation {m} in {py}"
@@ -125,7 +130,19 @@ def test_layered_dag_isolation_across_engines_strategies_and_adapters() -> None:
                     f"Adapter {rel_dir} violation {m} in {py}"
                 )
 
-    # 4. New architecture directories enforce <= 300 lines per module (SRP)
+    # 4. Aligned audit modules (excluding nq_verifier.py until Phase 3) depend only on v4.core / v4.engines / audit
+    for py in _iter_py(REPO_ROOT / "audit"):
+        if py.name == "nq_verifier.py":
+            continue
+        for m in _imported_modules(py):
+            assert not m.startswith(("v4.adapters", "v4.strategies", "v4.app", *FORBIDDEN_LEGACY_V4_MODULES)), (
+                f"Audit violation {m} in {py}"
+            )
+        assert len(py.read_text(encoding="utf-8-sig").splitlines()) <= MAX_MODULE_LINES, (
+            f"SRP 300-line limit exceeded in audit: {py}"
+        )
+
+    # 5. New architecture directories enforce <= 300 lines per module (SRP)
     for layer in ("core", "engines", "strategies", "adapters/common", "adapters/kis/kr_spot", "adapters/kis/us_futures", "adapters/sim", "adapters/kiwoom", "adapters/meritz", "app"):
         for py in _iter_py(REPO_ROOT / "v4" / layer):
             line_count = len(py.read_text(encoding="utf-8-sig").splitlines())

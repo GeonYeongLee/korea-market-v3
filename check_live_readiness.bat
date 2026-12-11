@@ -3,7 +3,7 @@ setlocal
 title Korea Market v4 - PRE-FLIGHT READINESS CHECK (VTS)
 cd /d "%~dp0"
 
-echo [INFO] Running Pre-Flight Live Trading Diagnostic (VTS)...
+echo [INFO] Running Pre-Flight Live Trading Diagnostic...
 
 set PYTHON_CMD=py -3.12
 where py >nul 2>nul
@@ -15,5 +15,10 @@ if %errorlevel% neq 0 (
     )
 )
 
-%PYTHON_CMD% main.py check-live --env vts %*
+echo %* | findstr /I /C:"--account" >nul
+if %errorlevel% equ 0 (
+    %PYTHON_CMD% main.py check-live %*
+) else (
+    %PYTHON_CMD% main.py check-live --env vts %*
+)
 pause

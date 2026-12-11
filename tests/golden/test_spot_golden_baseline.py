@@ -9,8 +9,8 @@ from typing import Any, Dict, List
 import pytest
 
 from tests.golden._fixture import build_synthetic_spot_dataset
-from v4.adapters.backtest import BacktestMarketDataAdapter, CurrentDayStore
-from v4.cli import run_v4_backtest
+from v4.adapters.sim.spot import CurrentDayStore, SimSpotMarketDataAdapter
+from v4.app.cli_spot import run_v4_backtest
 
 GOLDEN_DIR = Path(__file__).resolve().parent
 SYNTHETIC_SNAPSHOT_PATH = GOLDEN_DIR / "spot_golden_snapshots.json"
@@ -65,7 +65,7 @@ def _make_args(strategy: str, start: str, end: str) -> Namespace:
 def test_spot_synthetic_golden_baseline(tmp_path: Path, strategy: str, mode: str) -> None:
     paths = build_synthetic_spot_dataset(tmp_path)
     store = CurrentDayStore()
-    mdata = BacktestMarketDataAdapter(
+    mdata = SimSpotMarketDataAdapter(
         data_dir=str(paths["data_dir"]),
         daily_file=str(paths["daily_file"]),
         nxt_file=str(paths["nxt_file"]),
@@ -95,7 +95,7 @@ def test_spot_synthetic_golden_baseline(tmp_path: Path, strategy: str, mode: str
 @pytest.mark.parametrize("mode", ["pessimistic", "optimistic"])
 def test_spot_real_golden_baseline(strategy: str, mode: str) -> None:
     store = CurrentDayStore()
-    mdata = BacktestMarketDataAdapter(
+    mdata = SimSpotMarketDataAdapter(
         data_dir=str(REAL_DATA_DIR),
         daily_file=str(REAL_DAILY_FILE),
         nxt_file=str(REAL_NXT_FILE),

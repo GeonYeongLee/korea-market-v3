@@ -10,18 +10,22 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from zoneinfo import ZoneInfo
 
-from core.krx_ticks import round_to_krx_tick
-from v4.adapters.backtest import (
+KST = ZoneInfo("Asia/Seoul")
+
+from v4.adapters.sim.spot import (
     BacktestBrokerAdapter, BacktestClock, BacktestConditionSearchAdapter,
     BacktestMarketDataAdapter, BacktestRealtimeFeed, CurrentDayStore,
-    load_day_bar_index, resolve_data_dir,
+    resolve_data_dir,
 )
-from v4.cli import run_v4_backtest
-from v4.models import (
+from v4.adapters.sim.spot.parquet_loader import load_day_bar_index
+from v4.app.cli_spot import run_v4_backtest
+from v4.core.models import (
     BarCloseEvent, MinuteBar, MinutePulseEvent, OrderEvent,
     OrderRequest, OrderSide, OrderStatus, OrderType,
 )
+from v4.core.rules.kr_equity import round_to_krx_tick
 
 
 def _write_minute_parquet(path: Path, rows: list[dict]) -> None:
@@ -85,7 +89,7 @@ def test_backtest_market_data_adapter_features_and_late_open(tmp_path: Path) -> 
     assert session.market_close_time == time(15, 19)
     assert prev_closes["005930"] == pytest.approx(10500.0)
     f = feats["005930"]
-    assert f.is_nxt_eligible is True
+    assert f.venue_metadata.get("is_nxt_eligible") is True
     assert f.prior_adto20 == pytest.approx(1.5e9)  # t-1 ADTO20, never 9.9e9 on day t
     assert f.prior_atr20_pct == pytest.approx(500.0 / 10500.0)
 
@@ -118,9 +122,9 @@ def test_condition_emulator_premarket_seq_causality_and_mae(tmp_path: Path) -> N
         c_pess = await emu.poll_candidates(datetime(2026, 11, 26, 9, 1), seq="0")
         assert [c.symbol for c in c_pess] == ["005930"]
         c0 = c_pess[0]
-        assert c0.day_open == 172900.0 and c0.krx_day_low == 172500.0 and c0.prior_krx_day_low == 172500.0
-        assert c0.krx_cum_turnover == pytest.approx(115e9)
-        assert c0.curr_bar_surge_ok is True and c0.prev_bar_surge_ok is False and c0.is_nxt_eligible is True
+        assert c0.day_open == 172900.0 and c0.regular_day_low == 172500.0 and c0.prior_regular_day_low == 172500.0
+        assert c0.regular_cum_turnover == pytest.approx(115e9)
+        assert c0.curr_bar_surge_ok is True and c0.prev_bar_surge_ok is False and c0.venue_metadata.get("is_nxt_eligible") is True
 
         # seq="1" at 09:02 keeps 005930 via prev_bar (09:01 >= open+1m), while seq="0" drops it
         emu.advance_minute(day_idx, datetime(2026, 11, 26, 9, 3))
@@ -134,7 +138,7 @@ def test_condition_emulator_premarket_seq_causality_and_mae(tmp_path: Path) -> N
         bars = await emu.get_recent_minute_bars("005930", datetime(2026, 11, 26, 9, 1), limit=10)
         assert snap is not None and snap.cum_turnover == pytest.approx(115e9)
         assert snap.premarket_turnover == pytest.approx(100e9) and snap.premarket_low == 168000.0
-        assert snap.day_low == 172500.0 and [b.dt for b in bars] == [datetime(2026, 11, 26, 9, 0), datetime(2026, 11, 26, 9, 1)]
+        assert snap.day_low == 172500.0 and [b.dt.replace(tzinfo=None) for b in bars] == [datetime(2026, 11, 26, 9, 0), datetime(2026, 11, 26, 9, 1)]
 
         # Optimistic mode checks prior_krx_day_low (09:00 low=99800) so 000660 qualifies at 09:01
         emu.set_execution_mode("optimistic")
@@ -166,9 +170,9 @@ def test_feed_same_minute_pulse_subscribe_bar_ordering_and_fast_forward(tmp_path
             should_continue_day_fn=lambda dt: dt.time() <= time(9, 2),
         )
         await feed.start()
-        assert await feed.subscribe("035420", True) is True
-        assert await feed.subscribe("000660", False) is True
-        assert await feed.subscribe("005930", True) is False  # all 2 slots protected
+        assert await feed.subscribe("035420", venue_hint={"is_nxt_eligible": True}) is True
+        assert await feed.subscribe("000660", venue_hint={"is_nxt_eligible": False}) is True
+        assert await feed.subscribe("005930", venue_hint={"is_nxt_eligible": True}) is False  # all 2 slots protected
 
         feed.max_subscriptions = 3
         pulses: list[datetime] = []
@@ -176,17 +180,17 @@ def test_feed_same_minute_pulse_subscribe_bar_ordering_and_fast_forward(tmp_path
         async for ev in feed.stream_events():
             if isinstance(ev, MinutePulseEvent):
                 pulses.append(ev.dt)
-                if ev.dt == datetime(2026, 11, 26, 9, 1):
-                    await feed.subscribe("005930", True)
-            elif isinstance(ev, BarCloseEvent) and ev.dt == datetime(2026, 11, 26, 9, 1):
+                if ev.dt == datetime(2026, 11, 26, 9, 1, tzinfo=KST):
+                    await feed.subscribe("005930", venue_hint={"is_nxt_eligible": True})
+            elif isinstance(ev, BarCloseEvent) and ev.dt == datetime(2026, 11, 26, 9, 1, tzinfo=KST):
                 bars_0901.append(ev.symbol)
         await feed.stop()
 
         assert bars_0901 == ["035420", "000660", "005930"]
         assert pulses == [
-            datetime(2026, 11, 26, 9, 0),
-            datetime(2026, 11, 26, 9, 1),
-            datetime(2026, 11, 26, 9, 2),
+            datetime(2026, 11, 26, 9, 0, tzinfo=KST),
+            datetime(2026, 11, 26, 9, 1, tzinfo=KST),
+            datetime(2026, 11, 26, 9, 2, tzinfo=KST),
         ]
 
     asyncio.run(_run())

@@ -1,12 +1,10 @@
-"""
-Self-contained synchronous broker/context stub for Stage-4 CompositeStrategyV4 audit.
-"""
+"""Self-contained synchronous broker/context stub for Stage-4 CompositeSpotStrategy audit."""
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
-from v4.models import (
+from v4.core.models import (
     AccountBalance,
     MinuteBar,
     OrderEvent,
@@ -17,7 +15,7 @@ from v4.models import (
 
 
 class _AuditContext:
-    """Self-contained synchronous broker/context stub for Stage-4 CompositeStrategyV4 audit."""
+    """Synchronous stub context supporting Stage-4 orchestration audit."""
 
     def __init__(self, initial_capital: float = 10_000_000.0) -> None:
         self.initial_capital = float(initial_capital)
@@ -79,6 +77,8 @@ class _AuditContext:
             requested_quantity=quantity,
             dt=self._current_dt,
             tag=tag,
+            is_entry=True,
+            reduce_only=False,
         )
         for cb in self._listeners:
             cb(ev)
@@ -103,11 +103,13 @@ class _AuditContext:
             filled_price=fill_price,
             filled_quantity=qty,
             cum_filled_quantity=qty,
-            requested_price=fill_price,
+            requested_price=price,
             requested_quantity=qty,
             net_pnl=net_pnl,
             dt=self._current_dt,
             tag=tag,
+            is_entry=False,
+            reduce_only=True,
         )
         for cb in self._listeners:
             cb(ev)

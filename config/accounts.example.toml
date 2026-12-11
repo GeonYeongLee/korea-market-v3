@@ -1,0 +1,74 @@
+# Multi-Account Runtime Profiles Configuration (Template)
+# Copy to `config/accounts.toml` and populate corresponding environment variables.
+# NEVER commit plaintext API keys, secrets, or account numbers.
+
+[accounts.sim_kr_spot]
+broker_type = "sim_spot"
+env = "sim"
+currency = "KRW"
+
+[accounts.sim_us_futures]
+broker_type = "sim_futures"
+env = "sim"
+currency = "USD"
+
+[accounts.kis_kr_vts]
+broker_type = "kis_kr_spot"
+env = "paper"
+currency = "KRW"
+account_no_env = "KIS_VTS_CANO"
+account_prdt_cd = "01"
+rate_limit_tps = 2.0
+
+[accounts.kis_kr_vts.credentials_ref]
+app_key_env = "KIS_VTS_APP_KEY"
+app_secret_env = "KIS_VTS_APP_SECRET"
+hts_id_env = "KIS_HTS_ID"
+
+[accounts.kis_kr_main]
+broker_type = "kis_kr_spot"
+env = "live"
+currency = "KRW"
+account_no_env = "KIS_REAL_CANO"
+account_prdt_cd = "01"
+rate_limit_tps = 12.0
+
+[accounts.kis_kr_main.credentials_ref]
+app_key_env = "KIS_REAL_APP_KEY"
+app_secret_env = "KIS_REAL_APP_SECRET"
+hts_id_env = "KIS_HTS_ID"
+
+[accounts.kis_us_futures_main]
+broker_type = "kis_us_futures"
+env = "live"
+currency = "USD"
+account_no_env = "KIS_FUTURES_CANO"
+account_prdt_cd = "08"
+feed_type = "ibkr_us_futures"
+feed_host = "127.0.0.1"
+feed_port = 7496
+feed_client_id = 11
+
+[accounts.kis_us_futures_main.credentials_ref]
+app_key_env = "KIS_FUTURES_APP_KEY"
+app_secret_env = "KIS_FUTURES_APP_SECRET"
+
+[accounts.ibkr_us_paper]
+broker_type = "ibkr_us_futures"
+feed_type = "ibkr_us_futures"
+env = "paper"
+currency = "USD"
+account_no_env = "IBKR_PAPER_ACCOUNT"
+host = "127.0.0.1"
+port = 7497
+client_id = 21
+
+[accounts.ibkr_us_live]
+broker_type = "ibkr_us_futures"
+feed_type = "ibkr_us_futures"
+env = "live"
+currency = "USD"
+account_no_env = "IBKR_LIVE_ACCOUNT"
+host = "127.0.0.1"
+port = 7496
+client_id = 22

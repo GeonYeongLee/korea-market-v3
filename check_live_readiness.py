@@ -245,30 +245,36 @@ def test_order_inquiry(client: KISRestClient) -> tuple[bool, Dict[str, Any]]:
 
 
 def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, Dict[str, Any]]:
-    """Verifies v4.adapters.kis imports, NXT metadata, and H0UNCNT0/H0STCNT0 WS routing."""
+    """Verifies v4 KIS KR-spot adapters import and H0UNCNT0/H0STCNT0 WS routing (legacy shim)."""
     try:
-        from core.krx_symbols import load_nxt_symbol_set
-        from v4.adapters.kis import (
+        from v4.adapters.common.krx_symbols import load_nxt_symbol_set
+        from v4.adapters.kis.kr_spot import (
             KisConditionSearchAdapter,
-            KisLiveBrokerAdapter,
+            KisKrSpotBroker,
+            KisKrSpotFeed,
+            KisKrSpotMarketDataAdapter,
             KisLiveClock,
-            KisMarketDataAdapter,
-            KisRealtimeFeed,
         )
+        from v4.core.accounts import AccountProfile
+        from v4.core.assets import Currency
 
+        env_name = "paper" if getattr(cfg, "env", "vts") in ("vts", "paper") else "live"
+        profile = AccountProfile(
+            account_id="readiness_probe",
+            broker_type="kis_kr_spot",
+            env=env_name,
+            currency=Currency.KRW,
+            account_no=getattr(cfg, "account_no", "") or "00000000",
+            account_prdt_cd=getattr(cfg, "account_prdt_cd", "01") or "01",
+        )
         nxt_set = load_nxt_symbol_set("data/metadata/nxt_symbols.json")
-        feed = KisRealtimeFeed(cfg=cfg, nxt_symbols=nxt_set or {"005930"})
-        nxt_tr = feed._resolve_tr_id("005930", True)
-        krx_tr = feed._resolve_tr_id("999990", False)
+        feed = KisKrSpotFeed(profile, nxt_symbols=nxt_set or {"005930"})
+        nxt_tr = feed._resolve_tr_id("005930", {"is_nxt_eligible": True}, None)
+        krx_tr = feed._resolve_tr_id("999990", {"is_nxt_eligible": False}, None)
         if nxt_tr != "H0UNCNT0" or krx_tr != "H0STCNT0":
             return False, {"status": "FAIL", "error": f"Unexpected WS routing: {nxt_tr}/{krx_tr}"}
 
-        _ = (
-            KisConditionSearchAdapter,
-            KisLiveBrokerAdapter,
-            KisLiveClock,
-            KisMarketDataAdapter,
-        )
+        _ = (KisConditionSearchAdapter, KisKrSpotBroker, KisLiveClock, KisKrSpotMarketDataAdapter)
         return True, {
             "status": "PASS",
             "nxt_count": len(nxt_set) if nxt_set is not None else 0,

@@ -405,7 +405,7 @@ def test_rest_client_egw00201_retry_and_psearch_http500_tolerance(caplog) -> Non
 
 
 def test_v4_live_cli_safety_gate() -> None:
-    from v4.live_cli import cmd_v4_live
+    from v4.app.live_spot import cmd_v4_live
 
     args = argparse.Namespace(yes=False, capital=10_000_000.0)
     with pytest.raises(SystemExit) as exc:

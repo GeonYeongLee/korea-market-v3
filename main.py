@@ -28,17 +28,17 @@ logger = setup_logger()
 
 def cmd_backtest(args: argparse.Namespace) -> None:
     """Runs unified v4 deterministic backtest with rich metrics & CSV export."""
-    from v4.cli import cmd_v4_backtest
+    from v4.app.cli_spot import cmd_v4_backtest
 
     cmd_v4_backtest(args, console=console)
 
 
 def cmd_audit(args: argparse.Namespace) -> None:
     """Runs Universal Strategy Contract Verification Suite on assembled v4 strategy."""
-    from v4.strategy.factory import build_v4_strategies, resolve_strategy_name
+    from v4.app.cli_spot import build_spot_strategies, resolve_spot_strategy_name
 
-    profile_name = resolve_strategy_name(args)
-    strategies = build_v4_strategies(args, execution_mode=args.ambiguity_mode)
+    profile_name = resolve_spot_strategy_name(args)
+    strategies = build_spot_strategies(args, execution_mode=args.ambiguity_mode)
     auditor = UniversalStrategyAuditor()
 
     all_passed = True
@@ -97,15 +97,15 @@ def cmd_live(args: argparse.Namespace) -> None:
         ))
         sys.exit(1)
 
-    from v4.live_cli import cmd_v4_live
+    from v4.app.live_spot import cmd_v4_live
 
     cmd_v4_live(args, console=console)
 
 
 def cmd_check_live(args: argparse.Namespace) -> None:
     """Runs pre-flight readiness checks."""
-    from check_live_readiness import run_preflight_checks
-    all_passed = run_preflight_checks(env_override=args.env, skip_ws=args.skip_ws)
+    from v4.app.preflight import run_spot_preflight
+    all_passed = run_spot_preflight(args, console=console)
     sys.exit(0 if all_passed else 1)
 
 
@@ -183,11 +183,18 @@ def main() -> None:
     live_parser.add_argument("--v4", action="store_true", help="(Deprecated no-op) Unified v4 engine is now always default")
     live_parser.add_argument("--dry-run", action="store_true", help="Run pre-market sync only without starting event loop")
     live_parser.add_argument("--poll-interval", type=float, default=0.0, help="Minimum condition poll cycle seconds (0 = auto from KIS API TPS)")
+    live_parser.add_argument("--account", default=None, help="Named account profile ID from accounts.toml")
+    live_parser.add_argument("--accounts-config", default=None, help="Path to accounts.toml")
+    live_parser.add_argument("--env", choices=["vts", "real"], default=None, help="Legacy KIS environment override")
 
     # check-live
     check_parser = subparsers.add_parser("check-live", help="Run pre-flight live readiness checks")
-    check_parser.add_argument("--env", choices=["vts", "real"], default="vts", help="Environment to check (vts/real)")
+    check_parser.add_argument("--env", choices=["vts", "real"], default=None, help="Environment to check (vts/real)")
+    check_parser.add_argument("--account", default=None, help="Named account profile ID from accounts.toml")
+    check_parser.add_argument("--accounts-config", default=None, help="Path to accounts.toml")
     check_parser.add_argument("--skip-ws", action="store_true", help="Skip WebSocket connectivity handshake")
+    check_parser.add_argument("--probe-order", action="store_true", help="Optional guarded live order probe")
+    check_parser.add_argument("--yes", action="store_true", help="Explicit confirmation for guarded probes")
 
     # pack-data
     pack_parser = subparsers.add_parser("pack-data", help="Pack daily per-symbol parquets into single-file presorted caches")
@@ -216,7 +223,9 @@ def main() -> None:
 
     # nq-check-live
     nq_chk = subparsers.add_parser("nq-check-live", help="Run NQ live pre-flight readiness checks")
-    nq_chk.add_argument("--broker", choices=["mock", "ibkr", "kis"], default="mock", help="Target execution broker adapter (default: mock)")
+    nq_chk.add_argument("--broker", choices=["mock", "ibkr", "kis"], default=None, help="Target execution broker adapter (default: mock)")
+    nq_chk.add_argument("--account", default=None, help="Named account profile ID from accounts.toml")
+    nq_chk.add_argument("--accounts-config", default=None, help="Path to accounts.toml")
     nq_chk.add_argument("--host", default=None, help="IBKR TWS host override")
     nq_chk.add_argument("--port", type=int, default=None, help="IBKR TWS port override (e.g. 7497 for Paper)")
     nq_chk.add_argument("--dry-run", action="store_true", help="Force local mock pre-flight (--broker mock alias)")
@@ -225,7 +234,9 @@ def main() -> None:
 
     # nq-live
     nq_lv = subparsers.add_parser("nq-live", help="Run NQ Dual-Core / Quad-Alpha V1 live runner (IBKR 1m Feed + Mock/IBKR/KIS Broker)")
-    nq_lv.add_argument("--broker", choices=["mock", "ibkr", "kis"], default="mock", help="Execution broker adapter (default: mock)")
+    nq_lv.add_argument("--broker", choices=["mock", "ibkr", "kis"], default=None, help="Execution broker adapter (default: mock)")
+    nq_lv.add_argument("--account", default=None, help="Named account profile ID from accounts.toml")
+    nq_lv.add_argument("--accounts-config", default=None, help="Path to accounts.toml")
     nq_lv.add_argument("--profile", choices=["dual_core", "quad_alpha"], default="dual_core", help="Engine profile (default: dual_core)")
     nq_lv.add_argument("--risk-scale", type=float, default=1.0, help="Risk scaling multiplier e.g. 0.5")
     nq_lv.add_argument("--yes", action="store_true", help="Confirm live real-money execution (required for KIS or IBKR live port)")
@@ -233,8 +244,8 @@ def main() -> None:
     nq_lv.add_argument("--mnq-only", action="store_true", help="Force MNQ-only orders")
     nq_lv.add_argument("--moc-mode", choices=["open_and_1430", "open_1500"], default="open_and_1430", help="E3 MOC filter")
     nq_lv.add_argument("--capital", type=float, default=50_000.0, help="Initial capital USD")
-    nq_lv.add_argument("--host", default="127.0.0.1", help="IBKR TWS host")
-    nq_lv.add_argument("--port", type=int, default=7496, help="IBKR TWS port (7496 live, 7497 paper)")
+    nq_lv.add_argument("--host", default=None, help="IBKR TWS host override")
+    nq_lv.add_argument("--port", type=int, default=None, help="IBKR TWS port override (7496 live, 7497 paper)")
 
     args = parser.parse_args()
 
@@ -249,7 +260,7 @@ def main() -> None:
     elif args.command == "check-live":
         cmd_check_live(args)
     elif args.command == "pack-data":
-        from v4.adapters.backtest.packer import pack_trading_days
+        from v4.adapters.sim.spot.packer import pack_trading_days
         packed, skipped = pack_trading_days(args.data_dir, args.start, args.end, overwrite=args.overwrite)
         console.print(f"[green]Packed {packed} day(s), skipped {skipped} day(s).[/green]")
     elif args.command == "nq-backtest":

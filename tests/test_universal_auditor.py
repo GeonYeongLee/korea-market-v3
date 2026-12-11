@@ -12,8 +12,8 @@ from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
 from audit.scanner_verifier import ScannerContractVerifier
 from audit.universal_auditor import UniversalStrategyAuditor
-from v4.interfaces import IEntryComponent, IExitComponent, IScannerComponent
-from v4.models import (
+from v4.app.cli_spot import build_spot_strategies
+from v4.core.models import (
     ConditionCandidate,
     EntrySignal,
     ExecutionMode,
@@ -25,8 +25,8 @@ from v4.models import (
     SymbolFeatures,
     TickEvent,
 )
-from v4.strategy.composite import CompositeStrategyV4
-from v4.strategy.factory import build_v4_strategy
+from v4.core.ports import IEntryComponent, IExitComponent, IScannerComponent
+from v4.engines.spot import CompositeSpotStrategy
 
 
 # ============================================================================
@@ -267,17 +267,15 @@ class BuggyNoTimeoutExit(IExitComponent):
 # ============================================================================
 
 def test_production_composite_strategies_audit_pass():
-    """Validates that v4 All-Weather CompositeStrategyV4 passes 100% of audit contracts in both modes."""
+    """Validates that v4 All-Weather & Anchor Overnight pass 100% of audit contracts."""
     auditor = UniversalStrategyAuditor()
     default_args = argparse.Namespace(
-        scanner="all_weather",
-        entry="all_weather",
-        exit="all_weather",
+        strategy="all_weather",
         dynamic=True,
         capital=10_000_000.0,
     )
 
-    strat_pess = build_v4_strategy(default_args, execution_mode="pessimistic")
+    strat_pess = build_spot_strategies(default_args, execution_mode="pessimistic")[0]
     assert strat_pess.scanner.min_body_pct == 0.035
     assert strat_pess.scanner.min_cum_turnover == 1_000_000_000.0
     report_pess = auditor.audit(strat_pess)
@@ -285,11 +283,15 @@ def test_production_composite_strategies_audit_pass():
     assert report_pess.total_checks == 14
     assert report_pess.passed_checks == 14
 
-    strat_opt = build_v4_strategy(default_args, execution_mode="optimistic")
+    strat_opt = build_spot_strategies(default_args, execution_mode="optimistic")[0]
     report_opt = auditor.audit(strat_opt)
     assert report_opt.passed is True, [r for r in report_opt.results if not r.passed]
     assert report_opt.total_checks == 14
     assert report_opt.passed_checks == 14
+
+    anc_strat = build_spot_strategies(argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0))[0]
+    report_anc = auditor.audit(anc_strat)
+    assert report_anc.passed is True, [r for r in report_anc.results if not r.passed]
 
 
 # ============================================================================
@@ -355,7 +357,7 @@ def test_exit_verifier_catches_missing_timeout():
 def test_universal_auditor_flags_flawed_composite_strategy():
     """Ensures that a CompositeStrategyV4 assembled with flawed components fails the overall audit."""
     auditor = UniversalStrategyAuditor()
-    flawed_strat = CompositeStrategyV4(
+    flawed_strat = CompositeSpotStrategy(
         scanner=BuggyZeroDivScanner(),
         entry=BuggyTickEntry(),
         exit_policy=BuggyNoTimeoutExit(),

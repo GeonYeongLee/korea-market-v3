@@ -1,0 +1,165 @@
+"""Anchor Close Entry Component (`v4/strategies/spot/kr_anchor_overnight/`)."""
+from __future__ import annotations
+
+from datetime import date, datetime, time
+from typing import Any, Dict, Optional, Set
+
+from v4.core.models import (
+    EntrySignal,
+    MinuteBar,
+    OrderType,
+    ScreenerCandidate,
+    SymbolFeatures,
+    TickEvent,
+)
+from v4.core.ports import IEntryComponent
+from v4.core.rules import round_to_krx_tick
+
+
+class AnchorCloseEntry(IEntryComponent):
+    """Submits +1.0% collar-capped LIMIT BUY orders into KRX closing auction (15:20~15:29)."""
+
+    name: str = "anchor_close_entry"
+
+    def __init__(
+        self,
+        collar_cap_pct: float = 0.010,
+        target_notional: float = 10_000_000.0,
+        single_slot_allocation_pct: float = 0.80,
+        start_time: time = time(15, 20),
+        end_time: time = time(15, 29),
+    ) -> None:
+        self.collar_cap_pct = float(collar_cap_pct)
+        self.target_notional = float(target_notional)
+        self.single_slot_allocation_pct = min(1.0, max(0.0, float(single_slot_allocation_pct)))
+        self.base_start_time = start_time
+        self.base_end_time = end_time
+        self.start_time = start_time
+        self.end_time = end_time
+        self._entered_symbols_today: Set[str] = set()
+        self._day_open_prices: Dict[str, float] = {}
+        self._features: Dict[str, SymbolFeatures] = {}
+        self._auction_disabled_today: bool = False
+
+    def on_day_open(
+        self,
+        current_date: date,
+        features: Optional[Dict[str, SymbolFeatures]] = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+    ) -> None:
+        self._entered_symbols_today.clear()
+        self._day_open_prices.clear()
+        self._features = dict(features) if features else {}
+        self._auction_disabled_today = market_close_time < time(15, 20)
+        if self._auction_disabled_today:
+            self.start_time = self.end_time = time(23, 59)
+        else:
+            self.start_time = self.base_start_time
+            self.end_time = min(self.base_end_time, market_close_time)
+
+    def register_day_open(self, symbol: str, price: float) -> None:
+        if price > 0.0 and symbol not in self._day_open_prices:
+            self._day_open_prices[symbol] = price
+
+    def resolve_slot_notional(
+        self, selected_count: int, effective_capital: float, default_slot_notional: float
+    ) -> float:
+        if selected_count == 1 and self.single_slot_allocation_pct > 0.0:
+            return min(effective_capital, max(default_slot_notional, effective_capital * self.single_slot_allocation_pct))
+        return default_slot_notional
+
+    def rollback_entered_symbol(self, symbol: str) -> None:
+        self._entered_symbols_today.discard(symbol)
+
+    def evaluate_screener_entry(
+        self,
+        cand: ScreenerCandidate,
+        dt: datetime,
+        *,
+        slot_notional: Optional[float] = None,
+    ) -> Optional[EntrySignal]:
+        eff_notional = float(slot_notional) if (slot_notional is not None and slot_notional > 0.0) else self.target_notional
+        if self._auction_disabled_today or eff_notional <= 0.0:
+            return None
+        if cand.symbol in self._entered_symbols_today:
+            return None
+        t = dt.time()
+        if t < self.start_time or t > self.end_time:
+            return None
+        ref_price = float(cand.current_price)
+        if ref_price <= 0.0 or cand.day_open <= 0.0:
+            return None
+
+        trigger_price = float(round_to_krx_tick(ref_price, side="BUY", round_mode="ceil"))
+        raw_collar = ref_price * (1.0 + self.collar_cap_pct)
+        collar_cap_price = float(
+            max(trigger_price, round_to_krx_tick(raw_collar, side="BUY", round_mode="floor"))
+        )
+        if trigger_price <= 0.0 or collar_cap_price <= 0.0:
+            return None
+
+        self._entered_symbols_today.add(cand.symbol)
+        feat = self._features.get(cand.symbol)
+        cand_nxt = cand.venue_metadata.get("is_nxt_eligible")
+        feat_nxt = feat.venue_metadata.get("is_nxt_eligible") if feat else None
+        is_nxt = bool(cand_nxt) if cand_nxt is not None else (bool(feat_nxt) if feat_nxt is not None else False)
+
+        meta: Dict[str, Any] = {
+            "trigger_price": trigger_price,
+            "collar_cap_price": collar_cap_price,
+            "is_nxt_eligible": is_nxt,
+            "score_alpha1": cand.score,
+            "to_rank": cand.turnover_rank,
+            "ratio_60d": cand.ratio_60d,
+            "tier": cand.tier,
+            "regime": cand.metadata.get("regime", ""),
+            "ref_bar": {
+                "open": cand.day_open,
+                "high": cand.day_high,
+                "low": cand.day_low,
+                "close": ref_price,
+                "dt": dt.isoformat(),
+            },
+        }
+        if slot_notional is not None and slot_notional > 0.0:
+            meta["slot_notional_override"] = eff_notional
+        return EntrySignal(
+            symbol=cand.symbol,
+            dt=dt,
+            trigger_price=trigger_price,
+            collar_cap_price=collar_cap_price,
+            target_notional=eff_notional,
+            reason="AUCTION_CLOSE_BETTING",
+            order_type=OrderType.LIMIT,
+            exchange="KRX",
+            is_auction=True,
+            metadata=meta,
+        )
+
+    def evaluate_entry(
+        self,
+        symbol: str,
+        bar: Optional[MinuteBar] = None,
+        tick: Optional[TickEvent] = None,
+        context_state: Optional[Dict[str, Any]] = None,
+    ) -> Optional[EntrySignal]:
+        if bar is None and tick is None:
+            return None
+        dt = tick.dt if tick is not None else bar.dt  # type: ignore[union-attr]
+        price = tick.price if tick is not None else bar.open  # type: ignore[union-attr]
+        day_open = (
+            (context_state or {}).get("day_open")
+            or self._day_open_prices.get(symbol)
+            or (bar.open if bar is not None else price)
+        )
+        cand = ScreenerCandidate(
+            symbol=symbol,
+            as_of=dt,
+            day_open=float(day_open or 0.0),
+            day_high=bar.high if bar is not None else float(price),
+            day_low=bar.low if bar is not None else float(price),
+            current_price=float(price),
+            venue_metadata={"is_nxt_eligible": bool((context_state or {}).get("is_nxt_eligible", False))},
+        )
+        return self.evaluate_screener_entry(cand, dt)
