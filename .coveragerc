@@ -1,0 +1,10 @@
+[run]
+branch = True
+source = v4/core
+
+[report]
+exclude_lines =
+    if TYPE_CHECKING:
+    @abstractmethod
+    raise NotImplementedError
+    ^\s*\.\.\.\s*$

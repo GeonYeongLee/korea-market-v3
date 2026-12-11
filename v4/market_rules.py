@@ -12,12 +12,8 @@ from enum import Enum
 from typing import Optional, Tuple
 
 from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
+from v4.core.assets import AssetClass
 from v4.order_models import OrderSide, OrderType
-
-
-class AssetClass(str, Enum):
-    KR_EQUITY = "KR_EQUITY"
-    US_FUTURE = "US_FUTURE"
 
 
 @dataclass(frozen=True, slots=True)

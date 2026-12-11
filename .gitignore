@@ -15,6 +15,7 @@ htmlcov/
 
 # Logs & Runtime telemetry
 logs/
+runtime/
 *.log
 
 # Data & Output

@@ -270,6 +270,8 @@ class OrderExecutor:
             is_auction=is_auction,
             strategy_id=self.strategy.strategy_id,
             asset_class=self.strategy.market_rules.asset_class.value,
+            is_entry=False,
+            reduce_only=True,
         )
         if not self.risk_guard.validate_order(req, bal):
             return None

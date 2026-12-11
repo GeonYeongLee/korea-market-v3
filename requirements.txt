@@ -15,3 +15,4 @@ rich>=13.0.0
 
 # Testing & Verification
 pytest>=8.0.0
+pytest-cov>=5.0.0

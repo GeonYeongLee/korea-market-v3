@@ -590,12 +590,22 @@ class KisFuturesLiveBrokerAdapter(IFuturesBrokerPort):
             else:
                 entry_comm = comm_side * exec_qty
                 self._cash -= entry_comm
-                self._positions[req.symbol] = Position(
-                    symbol=req.symbol, quantity=exec_qty, avg_price=fill_px,
-                    current_price=fill_px, high_water_mark=fill_px, low_water_mark=fill_px,
-                    entry_dt=dt, strategy_id=req.strategy_id, asset_class="US_FUTURE",
-                    venue="CME", contract_multiplier=pv, direction=req_dir,
-                )
+                if pos is not None and pos.direction == req_dir:
+                    tot_qty = pos.quantity + exec_qty
+                    pos.avg_price = ((pos.avg_price * pos.quantity) + (fill_px * exec_qty)) / tot_qty if tot_qty > 0 else fill_px
+                    pos.quantity = tot_qty
+                    pos.current_price = fill_px
+                    pos.high_water_mark = max(pos.high_water_mark, fill_px)
+                    pos.low_water_mark = min(pos.low_water_mark, fill_px) if pos.low_water_mark > 0.0 else fill_px
+                    if req.strategy_id and not pos.strategy_id:
+                        pos.strategy_id = req.strategy_id
+                else:
+                    self._positions[req.symbol] = Position(
+                        symbol=req.symbol, quantity=exec_qty, avg_price=fill_px,
+                        current_price=fill_px, high_water_mark=fill_px, low_water_mark=fill_px,
+                        entry_dt=dt, strategy_id=req.strategy_id, asset_class="US_FUTURE",
+                        venue="CME", contract_multiplier=pv, direction=req_dir,
+                    )
                 ev = OrderEvent(
                     order_id=oid, symbol=req.symbol, side=req.side, status=OrderStatus.FILLED,
                     filled_price=fill_px, filled_quantity=exec_qty, unfilled_quantity=0,

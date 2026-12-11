@@ -60,6 +60,7 @@ class ExitSignal:
     exchange: Optional[str] = None
     is_auction: bool = False
     strategy_id: str = ""
+    side: Optional[OrderSide] = None
 
 
 @dataclass(slots=True)
@@ -87,6 +88,7 @@ class OrderRequest:
     is_entry: bool = True
     reduce_only: bool = False
     stop_price: Optional[float] = None
+    oco_group: Optional[str] = None
 
 
 @dataclass(slots=True)
@@ -115,6 +117,8 @@ class OrderEvent:
     message: str = ""
     tag: str = ""
     strategy_id: str = ""
+    is_entry: bool = True
+    reduce_only: bool = False
 
 
 @dataclass(slots=True)
