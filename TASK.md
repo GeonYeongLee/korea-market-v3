@@ -29,7 +29,7 @@
    - `stream_events()`는 `market_close_time`(`15:30`)까지 `MinutePulseEvent`를 지속 발행해 틱이 없는 비-NXT 포지션도 `15:20~15:30` 동시호가에 즉시 청산.
 4. **10:00 지연 개장일 & Bar 0 수명주기 정합**:
    - `MarketIndexRegime`의 `market_open_time`/`market_close_time` (`2026-01-02` `10:00~15:19`, `2026-11-19`/`2025-11-13` `10:00~15:30`)을 전파 (`v4` 기본 `shift_to_market_open=True`, `v3` 교차검증용 `False` 지원).
-   - `IExitComponent`는 `phase == 1`에서 오직 `GRACE_EMERGENCY_SL`만 평가하며(`optimistic` 시 스킵), Bar 0 종료 직후 `ref_bar` 동기화 및 `phase = 2` 승격으로 Bar 1 중복 평가를 원천 차단.
+   - `IExitComponent`는 `phase == 1`에서 `GRACE_EMERGENCY_SL`만 허용하며(Phase 1 내 TP/center-SL 절대 금지), Bar 0 종료 직후 `ref_bar` 동기화 및 `phase = 2` 승격으로 Bar 1 중복 평가를 원천 차단. **단, bar-level Phase 1 손절은 2026 ablation 결과 기본 OFF** (`enable_bar0_bar_sl=False`, `--strict-v3-parity`만 활성화) — 완성봉 intra-bar low는 실전 tick 시점에 존재하지 않는 과비관이며 제거 시 2026 비관 순익 +14.65M→+20.32M. 실전 tick GRACE 경로는 플래그와 무관하게 유지.
 
 ---
 

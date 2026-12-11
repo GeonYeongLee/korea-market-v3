@@ -40,6 +40,7 @@ from v4.order_executor import OrderExecutor
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
 from v4.strategy import AllWeatherEntryV4, AllWeatherExitV4, AllWeatherScannerV4
+from v4.strategy.factory import build_all_weather_strategy
 
 
 def _run_coro(coro):
@@ -915,3 +916,25 @@ def test_all_weather_exit_t1_slc20_su10_defaults_and_dynamic_caps() -> None:
     assert pos_lo.metadata["tp_target_pct"] == pytest.approx(0.020)
     assert pos_lo.metadata["step_up_pct"] == pytest.approx(0.030)
     assert pos_lo.metadata["emergency_sl_pct"] == pytest.approx(-0.015)
+
+
+def test_factory_bar0_bar_sl_default_off_only_v3_parity_reenables() -> None:
+    """Pin the 2026 ablation default: bar-level Bar0 GRACE off by default.
+
+    A completed Bar0 candle's intra-bar low is unknowable in live tick time,
+    so the factory default disables the bar-level stop-out (all_weather
+    2026-01-02~11-02 pessimistic: +14.65M -> +20.32M, PF 1.91 -> 2.49).
+    Only strict v3-parity runs re-enable it. The live tick GRACE path is
+    unaffected (covered in test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl).
+    """
+    import argparse
+
+    default_strat = build_all_weather_strategy(
+        argparse.Namespace(strategy="all_weather"), "pessimistic"
+    )
+    assert default_strat.exit_policy.enable_bar0_bar_sl is False
+
+    parity_strat = build_all_weather_strategy(
+        argparse.Namespace(strategy="all_weather", strict_v3_parity=True), "pessimistic"
+    )
+    assert parity_strat.exit_policy.enable_bar0_bar_sl is True

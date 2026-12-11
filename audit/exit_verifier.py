@@ -131,11 +131,27 @@ class ExitContractVerifier:
         pos = self._create_position()
         exit_policy.on_position_opened(pos)
 
-        # Case 1: In Phase 1, create an extreme ambiguous bar
-        # Price 50,000 -> SL is -2.0% (49,000). Ambiguous bar has High=53,000 (+6%), Low=48,000 (-4%)
+        # Promote to Phase 2 first (subsequent bar at 09:03). The defense being
+        # verified is the Phase 2+ SL-before-TP ordering. Bar 0 (Phase 1) is a
+        # separate policy: production now disables the bar-level GRACE stop-out
+        # by default (live tick path still active), so injecting the ambiguous
+        # bar in Phase 1 would test the wrong contract.
+        promote_bar = MinuteBar(
+            symbol="005930",
+            dt=datetime(2024, 10, 21, 9, 3),
+            open=50000.0,
+            high=50500.0,
+            low=49800.0,
+            close=50200.0,
+            volume=5000,
+        )
+        exit_policy.evaluate_exit(pos, promote_bar)
+
+        # Case 1: Extreme ambiguous bar in Phase 2.
+        # Price 50,000 -> SL is -2.0% (49,000). Ambiguous bar has High=53,500 (+7%), Low=48,000 (-4%)
         ambiguous_bar = MinuteBar(
             symbol="005930",
-            dt=datetime(2024, 10, 21, 9, 2),  # Bar 0 in-flight
+            dt=datetime(2024, 10, 21, 9, 4),
             open=50000.0,
             high=53500.0,  # +7.0% (Would trigger any TP)
             low=48000.0,  # -4.0% (Touches Emergency SL 49,000)

@@ -67,7 +67,17 @@ def build_all_weather_strategy(
     exit_kwargs: dict[str, Any] = {
         "execution_mode": execution_mode,
         "use_dynamic_targets": dynamic,
-        "enable_bar0_bar_sl": not strict_parity,
+        # Default OFF (2026 ablation): a completed Bar 0 candle's intra-bar low
+        # is unknowable in live tick time, so the bar-level GRACE stop-out is a
+        # structural over-pessimism with no live counterpart. Only v3-parity
+        # runs (which mirror the retired v3 bar engine) re-enable it.
+        # The live tick path (`tick is not None` in evaluate_exit) is unaffected.
+        # `aw_bar0_sl` (None = default) exists for pure-toggle OOS sweeps.
+        "enable_bar0_bar_sl": (
+            strict_parity
+            if (bar0_override := getattr(args, "aw_bar0_sl", None)) is None
+            else bool(bar0_override)
+        ),
     }
     if hard_timeout_override is not None:
         exit_kwargs["hard_timeout"] = hard_timeout_override
