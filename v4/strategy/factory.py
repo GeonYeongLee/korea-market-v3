@@ -90,6 +90,11 @@ def build_all_weather_strategy(
         max_daily_positions=base_slots,
         base_slots=base_slots,
         dynamic_slots=(slots is None),
+        # Built-in slot reuse: slots count concurrent holdings, not cumulative
+        # trades. A freed slot refills until the daily cap (4 trades).
+        # Sweep (876 trades): +0.27M..+3.16M per period vs cumulative slots.
+        slot_reuse=True,
+        max_trades_per_day=4,
         execution_mode=execution_mode,
         name="Composite_all_weather_v4",
         strategy_id="all_weather",

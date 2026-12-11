@@ -944,6 +944,10 @@ def test_factory_bar0_bar_sl_default_off_only_v3_parity_reenables() -> None:
     assert default_strat.exit_policy.failed_cut_close_pos == pytest.approx(0.65)
     assert default_strat.exit_policy.failed_cut_upper_wick_pct == pytest.approx(0.01945)
 
+    # Slot reuse is built in: concurrent slots + daily cap of 4 trades.
+    assert default_strat.slot_reuse is True
+    assert default_strat.max_trades_per_day == 4
+
 
 def test_bar0_failed_cut_fires_on_failed_shape_and_respects_toggle() -> None:
     """Failed Bar0 shape cut: long upper wick / low close_pos exits on first Phase 2 bar.
@@ -1035,3 +1039,34 @@ def test_scanner_adto_cap_rejects_large_caps_and_defaults_50b() -> None:
     assert sc.evaluate_candidate(cand("005930")) is False
     assert sc.get_reject_reason("005930") == "ADTO_CAP"
     assert sc.evaluate_candidate(cand("000660")) is True
+
+
+def test_slot_reuse_frees_slot_on_exit_until_daily_cap() -> None:
+    """Slot reuse: completed exits free concurrent slots; daily cap still binds.
+
+    Sweep basis (876 trades): reuse_4 gained +0.27M..+3.16M per period vs
+    cumulative slots. The daily trade cap (4) prevents unbounded churn.
+    """
+    strat = _make_strategy(max_pos=2, slot_reuse=True, max_trades_per_day=4)
+    strat.on_day_open(date(2026, 11, 26), cash=10_000_000.0)
+    assert strat.is_daily_trading_completed is False
+
+    # Two concurrent entries fill the slots.
+    strat._daily_trade_count = 2
+    strat._active_positions = {"005930", "000660"}
+    assert strat.is_daily_trading_completed is True
+
+    # One exit frees a slot while under the daily cap.
+    strat._active_positions.discard("000660")
+    assert strat.is_daily_trading_completed is False
+
+    # Daily cap reached -> blocked even with free concurrent slots.
+    strat._daily_trade_count = 4
+    assert strat.is_daily_trading_completed is True
+
+    # Legacy mode (no reuse): cumulative count alone completes the day.
+    legacy = _make_strategy(max_pos=2)
+    legacy.on_day_open(date(2026, 11, 26), cash=10_000_000.0)
+    legacy._daily_trade_count = 2
+    assert legacy.slot_reuse is False
+    assert legacy.is_daily_trading_completed is True
