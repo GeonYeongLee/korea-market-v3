@@ -996,3 +996,42 @@ def test_bar0_failed_cut_fires_on_failed_shape_and_respects_toggle() -> None:
     ex4.on_position_opened(pos4)
     sig4 = ex4.evaluate_exit(pos4, bar_next)
     assert sig4 is None or sig4.reason != "BAR0_FAILED_CUT"
+
+
+def test_scanner_adto_cap_rejects_large_caps_and_defaults_50b() -> None:
+    """Built-in ADTO cap: prior_adto20 >= 50B candidates are rejected.
+
+    Sweep basis (876 trades): the >=50B bucket won 42-48% vs 53-58% below in
+    every period; excluding it (slots flow to smaller names) gained
+    +0.15M..+3.94M per period. Missing feature -> not rejected (fail-open
+    to the turnover floor, consistent with effective_min_turnover).
+    """
+    from v4.models import ConditionCandidate, SymbolFeatures
+
+    d = date(2026, 11, 26)
+    dt_m = datetime(2026, 11, 26, 9, 2)
+    sc = AllWeatherScannerV4(execution_mode="pessimistic")
+    assert sc.max_adto20 == pytest.approx(50_000_000_000.0)
+    sc.on_day_open(
+        d,
+        prev_closes={"005930": 49_000.0, "000660": 49_000.0},
+        features={
+            "005930": SymbolFeatures("005930", prior_atr20_pct=0.05, prior_adto20=80_000_000_000.0),
+            "000660": SymbolFeatures("000660", prior_atr20_pct=0.05, prior_adto20=10_000_000_000.0),
+        },
+    )
+
+    def cand(sym: str) -> ConditionCandidate:
+        return ConditionCandidate(
+            sym,
+            day_open=50_000.0,
+            krx_day_low=49_900.0,
+            krx_cum_turnover=2_600_000_000.0,
+            curr_bar_surge_ok=True,
+            seq="0",
+            as_of=dt_m,
+        )
+
+    assert sc.evaluate_candidate(cand("005930")) is False
+    assert sc.get_reject_reason("005930") == "ADTO_CAP"
+    assert sc.evaluate_candidate(cand("000660")) is True

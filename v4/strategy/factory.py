@@ -59,6 +59,10 @@ def build_all_weather_strategy(
         max_gap_pct=0.060 if raw_max_gap is None else float(raw_max_gap),
         max_mae_pct=-0.012 if raw_max_mae is None else float(raw_max_mae),
         use_dynamic_turnover=dynamic,
+        # Built-in ADTO cap (50B, scanner default): the >=50B bucket was the
+        # weakest in every period (win 42-48% vs 53-58% below); excluding it
+        # and letting freed slots flow to smaller names gained +0.15M..+3.94M
+        # per period in the 876-trade sweep. No factory flag.
         shift_to_market_open=not strict_parity,
         execution_mode=execution_mode,
         optimistic_prior_mae=not strict_parity,

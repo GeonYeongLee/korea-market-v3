@@ -32,6 +32,7 @@ class AllWeatherScannerV4(IScannerComponent):
         start_time: time = time(9, 1),
         end_time: time = time(9, 15),
         use_dynamic_turnover: bool = True,
+        max_adto20: float = 50_000_000_000.0,
         shift_to_market_open: bool = True,
         execution_mode: ExecutionMode = "pessimistic",
         optimistic_prior_mae: bool = True,
@@ -43,6 +44,7 @@ class AllWeatherScannerV4(IScannerComponent):
         self.base_start_time, self.base_end_time = start_time, end_time
         self.start_time, self.end_time = start_time, end_time
         self.use_dynamic_turnover = use_dynamic_turnover
+        self.max_adto20 = max_adto20
         self.shift_to_market_open = shift_to_market_open
         self.execution_mode: ExecutionMode = execution_mode
         self.optimistic_prior_mae = optimistic_prior_mae
@@ -197,6 +199,12 @@ class AllWeatherScannerV4(IScannerComponent):
             return self._reject(symbol, "SAME_BAR_MISS")
         if not math.isfinite(cum_turnover) or cum_turnover < self.effective_min_turnover(symbol):
             return self._reject(symbol, "TURNOVER_LOW")
+        if self.max_adto20 is not None:
+            adto = 0.0
+            if symbol in self._day_features:
+                adto = self._day_features[symbol].prior_adto20
+            if adto > self.max_adto20:
+                return self._reject(symbol, "ADTO_CAP")
         return True
 
     def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
