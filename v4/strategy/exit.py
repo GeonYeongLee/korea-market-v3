@@ -54,6 +54,10 @@ class AllWeatherExitV4(IExitComponent):
         ambiguity_mode: ExecutionMode | None = None,
         use_dynamic_targets: bool = True,
         enable_bar0_bar_sl: bool = True,
+        *,
+        failed_cut_enabled: bool = True,
+        failed_cut_close_pos: float = 0.65,
+        failed_cut_upper_wick_pct: float = 0.01945,
     ) -> None:
         self.emergency_sl_pct = emergency_sl_pct
         self.tp_target_pct = tp_target_pct
@@ -70,6 +74,9 @@ class AllWeatherExitV4(IExitComponent):
         )
         self.use_dynamic_targets = use_dynamic_targets
         self.enable_bar0_bar_sl = enable_bar0_bar_sl
+        self.failed_cut_enabled = failed_cut_enabled
+        self.failed_cut_close_pos = failed_cut_close_pos
+        self.failed_cut_upper_wick_pct = failed_cut_upper_wick_pct
 
     @staticmethod
     def _make_signal(position: Position, dt: datetime, price: float, reason: str) -> ExitSignal:
@@ -121,6 +128,31 @@ class AllWeatherExitV4(IExitComponent):
         position.metadata["tp_triggered"] = False
         position.metadata["step_up_promoted_dt"] = None
         position.metadata["last_bar_dt"] = None
+
+    def _ref_bar_failed(self, position: Position) -> bool:
+        """True when the completed Bar 0 candle shape predicts immediate failure.
+
+        Uses only ref_bar OHLC (completed candle): close settled in the lower
+        part of the range, or a long upper wick after an intraday spike.
+        `close_pos` corr with immediate-failure = -0.53 across 876 trades/OOS.
+        """
+        rb = position.metadata.get("ref_bar") or {}
+        try:
+            o = float(rb["open"])
+            h = float(rb["high"])
+            lo = float(rb["low"])
+            c = float(rb["close"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if o <= 0.0 or h < lo:
+            return False
+        rng = h - lo
+        close_pos = (c - lo) / rng if rng > 0 else 1.0
+        upper_wick_pct = (h - max(o, c)) / o
+        return (
+            close_pos <= self.failed_cut_close_pos
+            or upper_wick_pct >= self.failed_cut_upper_wick_pct
+        )
 
     def apply_fill_targets(self, position: Position) -> None:
         """Initializes or ratchets SL/TP targets after initial or partial fill avg_price update."""
@@ -289,6 +321,21 @@ class AllWeatherExitV4(IExitComponent):
             return self._evaluate_stop_loss(position, current_low, current_dt)
 
         position.high_water_mark = max(position.high_water_mark, current_high)
+
+        # 3.5 Failed Bar 0 shape cut: completed entry candle failed (long upper
+        # wick / close pinned low) -> market-sell at this bar's OPEN.
+        # The decision uses only the completed Bar 0 ref_bar, so it is fully
+        # determined before this bar opens; filling at the open (broker-side
+        # slippage applied on top) is causal. Filling at the close instead was
+        # an artifact of evaluate_exit running on this bar's close event.
+        # The STOP token routes composite execution to min(bar.open, target).
+        if (
+            self.failed_cut_enabled
+            and bar is not None
+            and position.metadata.get("bars_held") == 1
+            and self._ref_bar_failed(position)
+        ):
+            return self._make_signal(position, current_dt, bar.open, "BAR0_FAILED_STOP_CUT")
 
         # 4. Optional Phase 3 Volume Cliff (Bar 1 only)
         if (

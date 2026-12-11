@@ -363,12 +363,15 @@ class FakeBroker(IBrokerPort):
 
 
 def make_v4_strategy(
-    mode: str = "pessimistic", max_pos: int = 2, shift: bool = True
+    mode: str = "pessimistic", max_pos: int = 2, shift: bool = True, failed_cut: bool | None = None
 ) -> CompositeStrategyV4:
+    exit_kwargs: dict = {"execution_mode": mode}
+    if failed_cut is not None:
+        exit_kwargs["failed_cut_enabled"] = failed_cut
     return CompositeStrategyV4(
         scanner=AllWeatherScannerV4(shift_to_market_open=shift, execution_mode=mode),
         entry=AllWeatherEntryV4(shift_to_market_open=shift),
-        exit_policy=AllWeatherExitV4(execution_mode=mode),
+        exit_policy=AllWeatherExitV4(**exit_kwargs),
         max_daily_positions=max_pos,
         base_slots=max_pos,
         execution_mode=mode,

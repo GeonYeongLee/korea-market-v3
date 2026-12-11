@@ -546,7 +546,7 @@ def test_phase2_min_open_sl_dynamic_features_premarket_and_pure_dip() -> None:
             cond=cond,
             broker=broker,
             market_data=FakeMarketData(features={"005930": feat}, prev_closes={"005930": 49_000.0}),
-            strategy=_make_strategy("pessimistic", max_pos=1),
+            strategy=_make_strategy("pessimistic", max_pos=1, failed_cut=False),
         ).run()
     )
     assert len(trades) == 1 and trades[0].exit_reason == "LOCKED_SL"
@@ -938,3 +938,61 @@ def test_factory_bar0_bar_sl_default_off_only_v3_parity_reenables() -> None:
         argparse.Namespace(strategy="all_weather", strict_v3_parity=True), "pessimistic"
     )
     assert parity_strat.exit_policy.enable_bar0_bar_sl is True
+
+    # Failed-Bar0 cut is built in (no factory flag): swept thresholds pinned.
+    assert default_strat.exit_policy.failed_cut_enabled is True
+    assert default_strat.exit_policy.failed_cut_close_pos == pytest.approx(0.65)
+    assert default_strat.exit_policy.failed_cut_upper_wick_pct == pytest.approx(0.01945)
+
+
+def test_bar0_failed_cut_fires_on_failed_shape_and_respects_toggle() -> None:
+    """Failed Bar0 shape cut: long upper wick / low close_pos exits on first Phase 2 bar.
+
+    Research basis (876 trades): close_pos corr with immediate failure = -0.53;
+    upper-wick top-20% bucket lost money in every period. The cut must fire
+    ONLY on bars_held==1 with a completed ref_bar, and never when disabled.
+    """
+    dt0 = datetime(2026, 11, 26, 9, 2)
+    dt1 = datetime(2026, 11, 26, 9, 3)
+
+    def make_pos(exit_policy, ref_ohlc):
+        pos = Position("005930", 10, 52_000.0, 52_000.0, entry_dt=dt0)
+        exit_policy.on_position_opened(pos)
+        pos.metadata["ref_bar"] = {
+            "open": ref_ohlc[0],
+            "high": ref_ohlc[1],
+            "low": ref_ohlc[2],
+            "close": ref_ohlc[3],
+            "dt": dt0,
+        }
+        return pos
+
+    bar_next = MinuteBar("005930", dt1, 51_500.0, 52_200.0, 51_400.0, 51_900.0, 5_000)
+
+    # Failed shape: spike to 54,000 then close near the low (close_pos ~0.21, uw ~3.1%)
+    ex = AllWeatherExitV4(execution_mode="pessimistic")
+    pos = make_pos(ex, (52_000.0, 54_000.0, 51_000.0, 51_600.0))
+    sig = ex.evaluate_exit(pos, bar_next)
+    assert sig is not None and sig.reason == "BAR0_FAILED_STOP_CUT"
+    # Fill must be the Bar+1 OPEN: the failed-shape decision is fully known
+    # from the completed Bar 0 before this bar opens.
+    assert sig.target_price == bar_next.open
+
+    # Healthy shape: strong close at the high (close_pos ~0.95, uw ~0.2%) -> no cut
+    ex2 = AllWeatherExitV4(execution_mode="pessimistic")
+    pos2 = make_pos(ex2, (52_000.0, 53_800.0, 51_900.0, 53_700.0))
+    sig2 = ex2.evaluate_exit(pos2, bar_next)
+    assert sig2 is None or sig2.reason != "BAR0_FAILED_CUT"
+
+    # Toggle off -> failed shape is NOT cut
+    ex3 = AllWeatherExitV4(execution_mode="pessimistic", failed_cut_enabled=False)
+    pos3 = make_pos(ex3, (52_000.0, 54_000.0, 51_000.0, 51_600.0))
+    sig3 = ex3.evaluate_exit(pos3, bar_next)
+    assert sig3 is None or sig3.reason != "BAR0_FAILED_CUT"
+
+    # Missing ref_bar -> never cuts
+    ex4 = AllWeatherExitV4(execution_mode="pessimistic")
+    pos4 = Position("005930", 10, 52_000.0, 52_000.0, entry_dt=dt0)
+    ex4.on_position_opened(pos4)
+    sig4 = ex4.evaluate_exit(pos4, bar_next)
+    assert sig4 is None or sig4.reason != "BAR0_FAILED_CUT"

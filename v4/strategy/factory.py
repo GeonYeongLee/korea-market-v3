@@ -72,12 +72,8 @@ def build_all_weather_strategy(
         # structural over-pessimism with no live counterpart. Only v3-parity
         # runs (which mirror the retired v3 bar engine) re-enable it.
         # The live tick path (`tick is not None` in evaluate_exit) is unaffected.
-        # `aw_bar0_sl` (None = default) exists for pure-toggle OOS sweeps.
-        "enable_bar0_bar_sl": (
-            strict_parity
-            if (bar0_override := getattr(args, "aw_bar0_sl", None)) is None
-            else bool(bar0_override)
-        ),
+        # Failed-Bar0 shape cut is built into AllWeatherExitV4 (no flag).
+        "enable_bar0_bar_sl": strict_parity,
     }
     if hard_timeout_override is not None:
         exit_kwargs["hard_timeout"] = hard_timeout_override
