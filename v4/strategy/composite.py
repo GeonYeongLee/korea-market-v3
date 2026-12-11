@@ -41,7 +41,6 @@ class CompositeStrategyV4:
         max_daily_positions: int = 2,
         base_slots: int = 2,
         dynamic_slots: bool = True,
-        slot_reuse: bool = False,
         max_trades_per_day: int | None = None,
         execution_mode: ExecutionMode = "pessimistic",
         name: str = "Composite_all_weather_v4",
@@ -57,7 +56,6 @@ class CompositeStrategyV4:
         self.base_max_daily_positions = self.max_daily_positions = int(max_daily_positions)
         self.base_slots = int(base_slots)
         self.dynamic_slots = dynamic_slots
-        self.slot_reuse = bool(slot_reuse)
         self.max_trades_per_day = None if max_trades_per_day is None else int(max_trades_per_day)
         self.execution_mode: ExecutionMode = execution_mode
         self.name = name
@@ -85,7 +83,9 @@ class CompositeStrategyV4:
 
     @property
     def _slots_in_use(self) -> int:
-        return len(self._active_positions) + len(self._pending_buy_symbols)
+        # A symbol sits in both sets between submit and fill (optimistic lock);
+        # count distinct symbols so one entry never consumes two slots.
+        return len(self._active_positions | self._pending_buy_symbols)
 
     @property
     def is_daily_trading_completed(self) -> bool:
@@ -94,9 +94,7 @@ class CompositeStrategyV4:
             and self._daily_trade_count >= self.max_trades_per_day
         ):
             return True
-        if self.slot_reuse:
-            return self._slots_in_use >= self.max_daily_positions
-        return self._daily_trade_count >= self.max_daily_positions
+        return self._slots_in_use >= self.max_daily_positions
 
     def should_continue_day(self, t: time) -> bool:
         """Returns True while this strategy may still scan/enter/hold to session cutoff."""
