@@ -281,13 +281,38 @@ class UnifiedTradingRunner:
         protected = {s for s, p in root_broker.get_positions().items() if p and p.quantity > 0}
         protected.update(o.symbol for o in root_broker.get_pending_orders() if o.symbol)
         if not self.strategy.allow_overnight:
-            for sym, pos in list(self.broker.get_positions().items()):
-                if pos and pos.quantity > 0:
+            for _attempt in range(3):
+                pending = [
+                    sym for sym, p in self.broker.get_positions().items() if p and p.quantity > 0
+                ]
+                if not pending:
+                    break
+                for sym in pending:
+                    pos = self.broker.get_position(sym)
+                    if not pos or pos.quantity <= 0:
+                        continue
                     exec_p = pos.current_price if pos.current_price > 0.0 else pos.avg_price
-                    await self.executor.submit_exit_order(
+                    ret = await self.executor.submit_exit_order(
                         sym, pos.quantity, exec_p, "EOD_FAILSAFE_LIQUIDATION", self.clock.now()
                     )
+                    if ret is None or ret.status.name == "REJECTED":
+                        logger.error(
+                            "[EOD FAILSAFE] %s liquidation not accepted (ret=%s); will retry",
+                            sym,
+                            ret,
+                        )
+                        continue
                     protected.discard(sym)
+                await self.executor.drain_order_events()
+            leftover = [
+                sym for sym, p in self.broker.get_positions().items() if p and p.quantity > 0
+            ]
+            if leftover:
+                logger.error(
+                    "[EOD FAILSAFE] unliquidated intraday positions after retries: %s",
+                    leftover,
+                )
+                protected.update(leftover)
         for sym in list(self.feed.active_symbols()):
             if sym not in protected:
                 await self.feed.unsubscribe(sym)

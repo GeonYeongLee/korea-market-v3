@@ -290,20 +290,31 @@ class AllWeatherExitV4(IExitComponent):
             return self._make_signal(position, current_dt, current_price, "HARD_TIMEOUT_1521")
 
         # 2. Subsequent bar counter & standalone Phase 1 -> Phase 2 elevation (for audit/ callers)
+        # Tick path counts minutes the same way (tick minute > entry minute),
+        # so tick-driven Phase 2 logic (incl. the failed-Bar0 cut) fires on the
+        # first tick of Bar+1 instead of waiting for its close.
+        eval_minute = (
+            (tick.dt if tick is not None else bar.dt).replace(second=0, microsecond=0)
+            if (tick is not None or bar is not None)
+            else None
+        )
         is_subsequent = (
-            bar is not None
+            eval_minute is not None
             and position.entry_dt is not None
-            and bar.dt.replace(second=0, microsecond=0)
-            > position.entry_dt.replace(second=0, microsecond=0)
+            and eval_minute > position.entry_dt.replace(second=0, microsecond=0)
         )
         if is_subsequent:
-            if bar.dt != position.metadata.get("last_bar_dt"):
+            last_dt = position.metadata.get("last_bar_dt")
+            last_min = (
+                last_dt.replace(second=0, microsecond=0) if isinstance(last_dt, datetime) else None
+            )
+            if eval_minute != last_min:
                 position.metadata["bars_held"] = position.metadata.get("bars_held", 0) + 1
-                if position.metadata.get("is_super_leader", False):
+                if position.metadata.get("is_super_leader", False) and bar is not None:
                     position.metadata["step_up_bars_held"] = (
                         position.metadata.get("step_up_bars_held", 0) + 1
                     )
-                position.metadata["last_bar_dt"] = bar.dt
+                position.metadata["last_bar_dt"] = eval_minute
             if position.phase == 1:
                 self.elevate_to_phase2(position)
 
@@ -322,20 +333,21 @@ class AllWeatherExitV4(IExitComponent):
 
         position.high_water_mark = max(position.high_water_mark, current_high)
 
-        # 3.5 Failed Bar 0 shape cut: completed entry candle failed (long upper
-        # wick / close pinned low) -> market-sell at this bar's OPEN.
-        # The decision uses only the completed Bar 0 ref_bar, so it is fully
-        # determined before this bar opens; filling at the open (broker-side
-        # slippage applied on top) is causal. Filling at the close instead was
-        # an artifact of evaluate_exit running on this bar's close event.
-        # The STOP token routes composite execution to min(bar.open, target).
+        # 3.5 Failed Bar 0 shape cut — evaluated BEFORE the Phase 2+ SL/TP
+        # resolution on purpose (empirically validated): the decision uses
+        # only the completed Bar 0 ref_bar and is therefore fully determined
+        # before Bar+1 opens, unlike the same-bar TP/SL ambiguity the
+        # pessimistic contract governs. Bar path fills at this bar's open;
+        # tick path fires on the first Bar+1 tick at the current tick price.
+        # Moving it after SL cost -4.94M on the full-period sweep (240 cuts
+        # degraded to locked-SL fills below the open), so it stays first.
         if (
             self.failed_cut_enabled
-            and bar is not None
             and position.metadata.get("bars_held") == 1
             and self._ref_bar_failed(position)
         ):
-            return self._make_signal(position, current_dt, bar.open, "BAR0_FAILED_STOP_CUT")
+            cut_price = bar.open if bar is not None else current_price
+            return self._make_signal(position, current_dt, cut_price, "BAR0_FAILED_STOP_CUT")
 
         # 4. Optional Phase 3 Volume Cliff (Bar 1 only)
         if (

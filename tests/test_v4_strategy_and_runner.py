@@ -970,7 +970,9 @@ def test_bar0_failed_cut_fires_on_failed_shape_and_respects_toggle() -> None:
         }
         return pos
 
-    bar_next = MinuteBar("005930", dt1, 51_500.0, 52_200.0, 51_400.0, 51_900.0, 5_000)
+    # Bar+1 low stays above the locked SL (center 51,800) so the cut, not
+    # the SL, must be the firing signal (SL now has priority over the cut).
+    bar_next = MinuteBar("005930", dt1, 52_100.0, 52_400.0, 52_000.0, 52_200.0, 5_000)
 
     # Failed shape: spike to 54,000 then close near the low (close_pos ~0.21, uw ~3.1%)
     ex = AllWeatherExitV4(execution_mode="pessimistic")

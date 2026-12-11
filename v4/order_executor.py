@@ -219,6 +219,17 @@ class OrderExecutor:
         if qty <= 0:
             self.strategy.entry.rollback_entered_symbol(symbol)
             return None
+        # Hard slot/cap gate (defense in depth): callers check first, but the
+        # executor is the last line before a real order is submitted.
+        if self.strategy.is_daily_trading_completed or symbol in self.strategy._pending_buy_symbols:
+            logger.warning(
+                "[SLOT GUARD] entry blocked for %s (slots_in_use=%s, daily_count=%s)",
+                symbol,
+                self.strategy._slots_in_use,
+                self.strategy._daily_trade_count,
+            )
+            self.strategy.entry.rollback_entered_symbol(symbol)
+            return None
 
         req = OrderRequest(
             symbol=symbol,
