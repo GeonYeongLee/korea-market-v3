@@ -6,12 +6,12 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from v4.app.trade_reporting import (
+from app.trade_reporting import (
     export_trades_to_csv,
     load_symbol_map,
     render_trades_table,
 )
-from v4.core.models import TradeRecord
+from core.models import TradeRecord
 
 
 def test_load_symbol_map(tmp_path: Path) -> None:

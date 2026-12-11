@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 
-from v4.core.assets import Currency
-from v4.core.models import (
+from core.assets import Currency
+from core.models import (
     AccountBalance,
     BarCloseEvent,
     ConditionCandidate,

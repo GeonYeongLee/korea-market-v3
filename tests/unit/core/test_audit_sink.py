@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from v4.core.ports.audit import NullAuditSink
+from core.ports.audit import NullAuditSink
 
 
 def test_null_audit_sink_noop() -> None:

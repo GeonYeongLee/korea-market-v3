@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from v4.core.assets import (
+from core.assets import (
     AssetClass,
     Currency,
     FuturesContractSpec,

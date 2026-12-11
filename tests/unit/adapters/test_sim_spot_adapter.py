@@ -1,12 +1,12 @@
-"""Unit tests for v4.adapters.sim.spot (aware KST, auction routing, capabilities, feed/broker)."""
+"""Unit tests for adapters.sim.spot (aware KST, auction routing, capabilities, feed/broker)."""
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from v4.adapters.sim.spot import SimClock, SimSpotBrokerAdapter, SimSpotRealtimeFeed
-from v4.core.models import (
+from adapters.sim.spot import SimClock, SimSpotBrokerAdapter, SimSpotRealtimeFeed
+from core.models import (
     MinuteBar,
     OrderRequest,
     OrderSide,

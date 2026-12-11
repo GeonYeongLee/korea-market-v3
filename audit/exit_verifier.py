@@ -5,8 +5,8 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from audit.scanner_verifier import ContractCheckResult
-from v4.core.models import MinuteBar, OrderType, Position
-from v4.core.ports import IExitComponent
+from core.models import MinuteBar, OrderType, Position
+from core.ports import IExitComponent
 
 KST = ZoneInfo("Asia/Seoul")
 

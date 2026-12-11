@@ -7,7 +7,7 @@ from datetime import date, datetime, time
 
 import pytest
 
-from v4.core.models import (
+from core.models import (
     AccountBalance,
     ConditionCandidate,
     HoldAction,
@@ -24,7 +24,7 @@ from v4.core.models import (
     TickEvent,
     TradeRecord,
 )
-from v4.core.ports import (
+from core.ports import (
     BrokerCapabilities,
     DiscoveryMode,
     EngineDescriptor,
@@ -43,7 +43,7 @@ from v4.core.ports import (
     NullAuditSink,
     SpotStrategyBlueprint,
 )
-from v4.core.rules import KrxEquityMarketRules
+from core.rules import KrxEquityMarketRules
 
 
 class _FakeClock(IClock):

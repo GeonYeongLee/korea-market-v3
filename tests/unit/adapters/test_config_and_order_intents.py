@@ -12,13 +12,13 @@ from config.loader import (
     load_accounts_config,
     synthesize_legacy_kis_profile,
 )
-from v4.adapters.common._broker_common import (
+from adapters.common._broker_common import (
     apply_position_fill,
     build_close_trade_record,
     compute_close_net_pnl,
     update_position_mtm,
 )
-from v4.adapters.common.order_intents import JsonOrderIntentStore
+from adapters.common.order_intents import JsonOrderIntentStore
 
 KST = ZoneInfo("Asia/Seoul")
 

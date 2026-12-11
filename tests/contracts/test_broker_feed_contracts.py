@@ -9,10 +9,10 @@ import asyncio
 
 import pytest
 
-from v4.adapters.sim.spot import SimSpotBrokerAdapter, SimSpotRealtimeFeed
-from v4.app.bootstrap import discover_plugins
-from v4.core.ports import IBrokerPort, IRealtimeFeedPort
-from v4.core.registry import BrokerRegistry, FeedRegistry
+from adapters.sim.spot import SimSpotBrokerAdapter, SimSpotRealtimeFeed
+from app.bootstrap import discover_plugins
+from core.ports import IBrokerPort, IRealtimeFeedPort
+from core.registry import BrokerRegistry, FeedRegistry
 
 
 def _spot_brokers() -> dict:

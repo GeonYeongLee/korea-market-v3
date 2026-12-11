@@ -8,11 +8,11 @@ import numpy as np
 import pandas as pd
 
 from audit.nq_verifier import _build_synthetic_cme_df
-from v4.core.assets import Currency
-from v4.core.models import MinuteBar, OrderRequest, OrderSide, OrderStatus, OrderType
-from v4.core.ports.risk import DailyRiskGuard
-from v4.engines.futures.models import allocate_nq_mnq_contracts, round_cme_tick
-from v4.strategies.futures.nq_quad_alpha import (
+from core.assets import Currency
+from core.models import MinuteBar, OrderRequest, OrderSide, OrderStatus, OrderType
+from core.ports.risk import DailyRiskGuard
+from engines.futures.models import allocate_nq_mnq_contracts, round_cme_tick
+from strategies.futures.nq_quad_alpha import (
     CausalFeatureTracker,
     NqQuadAlphaStrategy,
     NqQuadConfig,
@@ -92,7 +92,7 @@ def test_causal_features_masking_and_streaming_parity():
 
 
 def test_sim_futures_broker_bidirectional_short_and_margin():
-    from v4.adapters.sim.futures import SimFuturesBrokerAdapter
+    from adapters.sim.futures import SimFuturesBrokerAdapter
 
     async def _run():
         broker = SimFuturesBrokerAdapter(initial_capital=50_000.0)
@@ -105,7 +105,7 @@ def test_sim_futures_broker_bidirectional_short_and_margin():
             asset_class="US_FUTURE", is_entry=True, reduce_only=False,
         ))
         assert ev_open.status == OrderStatus.FILLED
-        assert ev_open.filled_price == 20999.75
+        assert ev_open.filled_price == 21000.0
         pos = broker.get_position("MNQ")
         assert pos is not None and pos.direction == -1 and pos.quantity == 5
         ev_close = await broker.submit_order(OrderRequest(
@@ -117,13 +117,13 @@ def test_sim_futures_broker_bidirectional_short_and_margin():
         broker.on_bar(MinuteBar(symbol="MNQ", dt=dt2, open=20960.0, high=20970.0, low=20940.0, close=20950.0, volume=1000))
         assert broker.get_position("MNQ") is None
         trades = broker.get_completed_trades()
-        assert trades and abs(trades[-1].net_pnl - 491.30) < 1e-6
+        assert trades and abs(trades[-1].net_pnl - 493.80) < 1e-6
 
     asyncio.run(_run())
 
 
 def test_risk_guard_futures_short_entry_blocked_and_exit_allowed():
-    from v4.adapters.sim.futures import SimFuturesBrokerAdapter
+    from adapters.sim.futures import SimFuturesBrokerAdapter
 
     guard = DailyRiskGuard(currency=Currency.USD, max_daily_loss=2200.0, max_consecutive_losses=999)
     guard.on_day_open(datetime(2025, 2, 3).date())

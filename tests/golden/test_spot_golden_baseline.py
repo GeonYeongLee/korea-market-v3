@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 
 from tests.golden._fixture import build_synthetic_spot_dataset
-from v4.adapters.sim.spot import CurrentDayStore, SimSpotMarketDataAdapter
-from v4.app.cli_spot import run_v4_backtest
+from adapters.sim.spot import CurrentDayStore, SimSpotMarketDataAdapter
+from app.cli_spot import run_v4_backtest
 
 GOLDEN_DIR = Path(__file__).resolve().parent
 SYNTHETIC_SNAPSHOT_PATH = GOLDEN_DIR / "spot_golden_snapshots.json"

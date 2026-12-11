@@ -9,7 +9,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from core.dynamic_features import DynamicFeatureProvider, SymbolDynamicFeatures
+from adapters.common.dynamic_features import DynamicFeatureProvider, SymbolDynamicFeatures
 
 
 def test_synthetic_lookahead_zero_audit(tmp_path):

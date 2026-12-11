@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from v4.core.accounts import (
+from core.accounts import (
     AccountProfile,
     validate_account_profile,
     validate_profiles_disjoint,
 )
-from v4.core.assets import Currency
+from core.assets import Currency
 
 DEFAULT_ACCOUNTS_FILES = (
     Path("config/accounts.toml"),

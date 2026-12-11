@@ -1,5 +1,5 @@
 """Unit tests for statutory KRX tick size rules."""
-from core.krx_ticks import get_krx_tick_size, round_to_krx_tick
+from core.rules.kr_equity import get_krx_tick_size, round_to_krx_tick
 
 
 def test_krx_tick_sizes():

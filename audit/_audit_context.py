@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
-from v4.core.models import (
+from core.models import (
     AccountBalance,
     MinuteBar,
     OrderEvent,

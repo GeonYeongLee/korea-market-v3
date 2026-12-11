@@ -6,8 +6,8 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from v4.core.models import MinuteBar
-from v4.core.ports import IScannerComponent
+from core.models import MinuteBar
+from core.ports import IScannerComponent
 
 KST = ZoneInfo("Asia/Seoul")
 

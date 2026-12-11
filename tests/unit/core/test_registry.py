@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from v4.core.registry import BrokerRegistry, FeedRegistry, Registry, StrategyRegistry
+from core.registry import BrokerRegistry, FeedRegistry, Registry, StrategyRegistry
 
 
 def test_registry_lifecycle_and_snapshot() -> None:

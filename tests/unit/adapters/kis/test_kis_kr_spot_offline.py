@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from v4.adapters.common.transport import HttpResponse, IHttpTransport
-from v4.adapters.kis.kr_spot import KisKrSpotClient, parse_execution_notice, parse_tick_records
-from v4.adapters.kis.rest_client import KisApiError, KisRestClient
-from v4.adapters.kis.transport import KisCredentials, KisTokenManager
-from v4.app.preflight import mask_secret, run_spot_preflight_async
-from v4.core.accounts import AccountProfile
-from v4.core.assets import Currency
+from adapters.common.transport import HttpResponse, IHttpTransport
+from adapters.kis.kr_spot import KisKrSpotClient, parse_execution_notice, parse_tick_records
+from adapters.kis.rest_client import KisApiError, KisRestClient
+from adapters.kis.transport import KisCredentials, KisTokenManager
+from app.preflight import mask_secret, run_spot_preflight_async
+from core.accounts import AccountProfile
+from core.assets import Currency
 
 
 class FakeTransport(IHttpTransport):

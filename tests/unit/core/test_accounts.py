@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from v4.core.accounts import (
+from core.accounts import (
     AccountProfile,
     account_lock_key,
     endpoint_lock_keys,
@@ -13,7 +13,7 @@ from v4.core.accounts import (
     validate_account_profile,
     validate_profiles_disjoint,
 )
-from v4.core.assets import Currency
+from core.assets import Currency
 
 
 def _spot_live(**overrides) -> AccountProfile:

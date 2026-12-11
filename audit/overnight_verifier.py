@@ -1,4 +1,4 @@
-"""Overnight Strategy Contract Verifier (`v4.core` & `v4.strategies.spot` aligned)."""
+"""Overnight Strategy Contract Verifier (`v4.core` & `strategies.spot` aligned)."""
 from __future__ import annotations
 
 import ast
@@ -7,10 +7,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from audit.scanner_verifier import ContractCheckResult
-from v4.core.models import MinuteBar, OrderType, Position, ScreenerCandidate, SessionSchedule
-from v4.core.ports import SpotStrategyBlueprint
-from v4.core.rules import get_krx_tick_size
-from v4.engines.spot import CompositeSpotStrategy
+from core.models import MinuteBar, OrderType, Position, ScreenerCandidate, SessionSchedule
+from core.ports import SpotStrategyBlueprint
+from core.rules import get_krx_tick_size
+from engines.spot import CompositeSpotStrategy
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -128,8 +128,8 @@ class OvernightStrategyVerifier:
         return ContractCheckResult("Exit", "Next-Day 09:00/10:00 Open Mandatory Exit", ok, "KRX MARKET opening-auction exit at bar.open verified for 09:00 & 10:00 days." if ok else "Open exit contract failed.")
 
     def verify_ast_dip_and_size(self) -> ContractCheckResult:
-        forbidden = {"pandas", "pyarrow", "os", "pathlib", "v4.engines", "v4.adapters", "v4.app", "core", "engine"}
-        root = Path(__file__).resolve().parent.parent / "v4" / "strategies" / "spot" / "kr_anchor_overnight"
+        forbidden = {"pandas", "pyarrow", "os", "pathlib", "engines.", "adapters.", "app.", "engine."}
+        root = Path(__file__).resolve().parent.parent / "strategies" / "spot" / "kr_anchor_overnight"
         for name in ("scanner.py", "entry.py", "exit.py"):
             txt = (root / name).read_text(encoding="utf-8")
             if len(txt.splitlines()) > 300:

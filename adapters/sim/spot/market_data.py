@@ -1,0 +1,196 @@
+"""Parquet Dynamic Features & Session Schedule Adapter (`v4/adapters/sim/spot/market_data.py`)."""
+from __future__ import annotations
+
+import os
+from datetime import date, time, timedelta
+
+from adapters.common.dynamic_features import DynamicFeatureProvider
+from adapters.common.krx_symbols import load_nxt_symbol_set
+from adapters.sim.spot._dates import list_trading_dates, parse_date_arg, resolve_data_dir
+from adapters.sim.spot.feature_loader import (
+    choose_cutoff,
+    overlay_krx_regular_prev_closes,
+    populate_features_and_prev_closes,
+    populate_prev_closes,
+    read_filtered_daily,
+)
+from adapters.sim.spot.parquet_loader import (
+    CurrentDayStore,
+    detect_session_times,
+)
+from core.models import SessionSchedule, SymbolFeatures
+from core.ports import IMarketDataPort
+
+
+class SimSpotMarketDataAdapter(IMarketDataPort):
+    """Point-in-time historical t-1 features, prev_close, and session open/close port."""
+
+    def __init__(
+        self,
+        data_dir: str | None = None,
+        daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
+        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        start_date: date | str | None = None,
+        end_date: date | str | None = None,
+        feature_provider: DynamicFeatureProvider | None = None,
+        day_store: CurrentDayStore | None = None,
+        use_krx_regular_close: bool = True,
+    ) -> None:
+        self.data_dir = resolve_data_dir(data_dir)
+        self.daily_file = daily_file
+        self.start_date = parse_date_arg(start_date)
+        self.end_date = parse_date_arg(end_date)
+        self.day_store = day_store
+        self.use_krx_regular_close = bool(use_krx_regular_close)
+
+        self._external_feature_provider = feature_provider is not None
+        self.feature_provider = feature_provider or DynamicFeatureProvider(daily_file=daily_file)
+        self.nxt_symbols: set[str] | None = load_nxt_symbol_set(nxt_file)
+
+        self._prev_closes_by_date: dict[str, dict[str, float]] = {}
+        self._prev_60d_high_by_date: dict[str, dict[str, float]] = {}
+        self._daily_closes_by_date: dict[str, dict[str, float]] = {}
+        self._last_feat_date: date | None = None
+        self._last_feat_dict: dict[str, SymbolFeatures] | None = None
+        self._session_bounds: dict[date, tuple[time, time]] = {}
+        self._loaded_cutoff: date | None = None
+        self._features_loaded: bool = False
+        self._all_trading_dates: list[date] | None = None
+        self._krx_overlaid_dates: set[date] = set()
+
+    def _apply_krx_regular_overlay(self, target_date: date | None = None, full_range: bool = False) -> None:
+        if not self.use_krx_regular_close:
+            return
+        if self._all_trading_dates is None:
+            self._all_trading_dates = list_trading_dates(self.data_dir)
+        if full_range:
+            self._krx_overlaid_dates.clear()
+            dates = [
+                d for d in self._all_trading_dates
+                if (self.start_date is None or d >= self.start_date)
+                and (self.end_date is None or d <= self.end_date)
+            ]
+            if target_date is not None and target_date not in dates:
+                dates.append(target_date)
+            processed = overlay_krx_regular_prev_closes(
+                self.data_dir, self._prev_closes_by_date,
+                target_dates=dates, all_trading_dates=self._all_trading_dates,
+            )
+            self._krx_overlaid_dates.update(processed)
+            return
+        if target_date is not None and target_date not in self._krx_overlaid_dates:
+            processed = overlay_krx_regular_prev_closes(
+                self.data_dir, self._prev_closes_by_date,
+                target_dates=[target_date], all_trading_dates=self._all_trading_dates,
+            )
+            self._krx_overlaid_dates.update(processed)
+
+    def _ensure_loaded(self, target_date: date | None = None) -> None:
+        need_reload = not self._features_loaded
+        if (
+            not need_reload
+            and not self._external_feature_provider
+            and target_date is not None
+            and self._loaded_cutoff is not None
+            and target_date < self._loaded_cutoff + timedelta(days=100)
+        ):
+            need_reload = True
+        if not need_reload:
+            self._apply_krx_regular_overlay(target_date=target_date, full_range=False)
+            return
+
+        if self._external_feature_provider:
+            if not self.feature_provider._is_loaded:
+                self.feature_provider._load_stock_features(live_only=False)
+                self.feature_provider._is_loaded = True
+            cutoff = (self.start_date - timedelta(days=5)) if self.start_date else None
+            df_pc = read_filtered_daily(self.daily_file, ["date", "symbol", "prev_close"], cutoff, self.end_date)
+            populate_prev_closes(df_pc, self._prev_closes_by_date)
+            self._apply_krx_regular_overlay(target_date=target_date, full_range=True)
+            self._loaded_cutoff = cutoff
+            self._features_loaded = True
+            return
+
+        cutoff = choose_cutoff(self.daily_file, self.start_date, target_date)
+        cols = ["date", "symbol", "high", "low", "close", "prev_close", "turnover", "adto20"]
+        df = read_filtered_daily(self.daily_file, cols, cutoff, self.end_date)
+        populate_features_and_prev_closes(
+            df, self.feature_provider, self._prev_closes_by_date,
+            self._prev_60d_high_by_date, self._daily_closes_by_date,
+        )
+        self._last_feat_date = self._last_feat_dict = None
+        self._apply_krx_regular_overlay(target_date=target_date, full_range=True)
+        self._loaded_cutoff = cutoff
+        self._features_loaded = True
+
+    def _get_session_bounds(self, d: date) -> tuple[time, time]:
+        cached = self._session_bounds.get(d)
+        if cached is not None:
+            return cached
+        if self.day_store is not None:
+            day_idx = self.day_store.get(d)
+            if day_idx is not None:
+                bounds = (day_idx.market_open_time, day_idx.market_close_time)
+                self._session_bounds[d] = bounds
+                return bounds
+        day_dir = os.path.join(self.data_dir, d.strftime("%Y%m%d"))
+        if os.path.isdir(day_dir):
+            if self.day_store is not None:
+                day_idx = self.day_store.get_or_load(day_dir, d)
+                bounds = (day_idx.market_open_time, day_idx.market_close_time)
+            else:
+                bounds = detect_session_times(day_dir, d)
+        else:
+            bounds = (time(9, 0), time(15, 30))
+        self._session_bounds[d] = bounds
+        return bounds
+
+    async def get_session_schedule(self, d: date) -> SessionSchedule:
+        m_open, m_close = self._get_session_bounds(d)
+        return SessionSchedule(
+            trade_date=d, market_open_time=m_open, market_close_time=m_close,
+            premarket_open_time=time(8, 0) if m_open == time(9, 0) else None,
+        )
+
+    def get_daily_close(self, d: date, symbol: str) -> float:
+        self._ensure_loaded(d)
+        return float(self._daily_closes_by_date.get(d.strftime("%Y-%m-%d"), {}).get(symbol, 0.0))
+
+    async def get_prev_closes(self, d: date) -> dict[str, float]:
+        self._ensure_loaded(d)
+        return dict(self._prev_closes_by_date.get(d.strftime("%Y-%m-%d"), {}))
+
+    async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
+        self._ensure_loaded(d)
+        if self._last_feat_date == d and self._last_feat_dict is not None:
+            return self._last_feat_dict
+        d_str = d.strftime("%Y-%m-%d")
+        dyn_feats = self.feature_provider.get_day_stock_features(d)
+        prev_closes = self._prev_closes_by_date.get(d_str, {})
+        prev_60d_highs = self._prev_60d_high_by_date.get(d_str, {})
+        nxt = self.nxt_symbols
+
+        out: dict[str, SymbolFeatures] = {}
+        for sym, f in dyn_feats.items():
+            nxt_flag = (sym in nxt) if nxt is not None else None
+            out[sym] = SymbolFeatures(
+                symbol=sym, prior_atr20_pct=f.prior_atr20_pct, prior_adto20=f.prior_adto20,
+                prev_close=prev_closes.get(sym, 0.0),
+                prev_60d_high=prev_60d_highs.get(sym, 0.0),
+                venue_metadata={"is_nxt_eligible": nxt_flag} if nxt_flag is not None else {},
+            )
+        for sym, pc in prev_closes.items():
+            if sym not in out:
+                nxt_flag = (sym in nxt) if nxt is not None else None
+                out[sym] = SymbolFeatures(
+                    symbol=sym, prior_atr20_pct=0.0, prior_adto20=0.0,
+                    prev_close=pc,
+                    prev_60d_high=prev_60d_highs.get(sym, 0.0),
+                    venue_metadata={"is_nxt_eligible": nxt_flag} if nxt_flag is not None else {},
+                )
+        self._last_feat_date = d
+        self._last_feat_dict = out
+        return out
+
+
+BacktestMarketDataAdapter = SimSpotMarketDataAdapter

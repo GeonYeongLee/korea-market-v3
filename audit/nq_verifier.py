@@ -11,12 +11,12 @@ import numpy as np
 import pandas as pd
 from rich.table import Table
 
-from v4.core.assets import Currency
-from v4.core.models import AccountBalance, OrderRequest, OrderSide, OrderType
-from v4.core.ports.risk import DailyRiskGuard
-from v4.engines.futures.fast_backtester import run_nq_backtest
-from v4.engines.futures.models import allocate_nq_mnq_contracts
-from v4.strategies.futures.nq_quad_alpha import (
+from core.assets import Currency
+from core.models import AccountBalance, OrderRequest, OrderSide, OrderType
+from core.ports.risk import DailyRiskGuard
+from engines.futures.fast_backtester import run_nq_backtest
+from engines.futures.models import allocate_nq_mnq_contracts
+from strategies.futures.nq_quad_alpha import (
     NqQuadAlphaStrategy,
     NqQuadConfig,
     compute_causal_features,

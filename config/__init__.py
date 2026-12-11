@@ -1,3 +1,13 @@
-from .settings import KISEndpoints, Settings, settings, switch_env
+"""Configuration package: TOML account profiles (`accounts.toml`)."""
 
-__all__ = ["KISEndpoints", "Settings", "settings", "switch_env"]
+from config.loader import (
+    load_account_profile,
+    load_accounts_config,
+    synthesize_legacy_kis_profile,
+)
+
+__all__ = [
+    "load_account_profile",
+    "load_accounts_config",
+    "synthesize_legacy_kis_profile",
+]

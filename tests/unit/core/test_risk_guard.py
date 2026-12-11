@@ -5,9 +5,9 @@ from datetime import date
 
 import pytest
 
-from v4.core.assets import AssetClass, Currency
-from v4.core.models import AccountBalance, OrderRequest, OrderSide, OrderType
-from v4.core.ports.risk import DailyRiskGuard
+from core.assets import AssetClass, Currency
+from core.models import AccountBalance, OrderRequest, OrderSide, OrderType
+from core.ports.risk import DailyRiskGuard
 
 
 def test_risk_guard_validation_and_day_reset() -> None:

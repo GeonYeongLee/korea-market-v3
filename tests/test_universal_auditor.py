@@ -12,8 +12,8 @@ from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
 from audit.scanner_verifier import ScannerContractVerifier
 from audit.universal_auditor import UniversalStrategyAuditor
-from v4.app.cli_spot import build_spot_strategies
-from v4.core.models import (
+from app.cli_spot import build_spot_strategies
+from core.models import (
     ConditionCandidate,
     EntrySignal,
     ExecutionMode,
@@ -25,8 +25,8 @@ from v4.core.models import (
     SymbolFeatures,
     TickEvent,
 )
-from v4.core.ports import IEntryComponent, IExitComponent, IScannerComponent
-from v4.engines.spot import CompositeSpotStrategy
+from core.ports import IEntryComponent, IExitComponent, IScannerComponent
+from engines.spot import CompositeSpotStrategy
 
 # ============================================================================
 # 1. Faulty Mock Components (for Verifier Defect Detection Verification)

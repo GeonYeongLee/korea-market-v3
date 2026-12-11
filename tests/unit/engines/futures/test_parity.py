@@ -6,12 +6,12 @@ import asyncio
 import numpy as np
 import pandas as pd
 
-from v4.adapters.sim.futures import ParquetReplayFeed, SimFuturesBrokerAdapter
-from v4.app.bootstrap import discover_plugins
-from v4.core.assets import FuturesContractSpec
-from v4.engines.futures.fast_backtester import run_nq_backtest
-from v4.engines.futures.runner import FuturesTradingRunner
-from v4.strategies.futures.nq_quad_alpha import (
+from adapters.sim.futures import ParquetReplayFeed, SimFuturesBrokerAdapter
+from app.bootstrap import discover_plugins
+from core.assets import FuturesContractSpec
+from engines.futures.fast_backtester import run_nq_backtest
+from engines.futures.runner import FuturesTradingRunner
+from strategies.futures.nq_quad_alpha import (
     NqQuadAlphaStrategy,
     NqQuadConfig,
 )

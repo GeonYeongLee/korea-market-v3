@@ -1,4 +1,4 @@
-"""Universal Strategy Contract Auditor (`v4.core` & `v4.engines.spot` aligned)."""
+"""Universal Strategy Contract Auditor (`v4.core` & `engines.spot` aligned)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,9 +12,9 @@ from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
 from audit.overnight_verifier import OvernightStrategyVerifier
 from audit.scanner_verifier import ContractCheckResult, ScannerContractVerifier
-from v4.core.models import MinuteBar, OrderEvent, OrderSide, OrderStatus
-from v4.core.ports import SpotStrategyBlueprint
-from v4.engines.spot import CompositeSpotStrategy
+from core.models import MinuteBar, OrderEvent, OrderSide, OrderStatus
+from core.ports import SpotStrategyBlueprint
+from engines.spot import CompositeSpotStrategy
 
 KST = ZoneInfo("Asia/Seoul")
 

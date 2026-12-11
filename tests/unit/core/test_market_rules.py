@@ -5,9 +5,9 @@ from datetime import date, time
 
 import pytest
 
-from v4.core.assets import AssetClass, Currency, RoundingMode
-from v4.core.models import OrderSide
-from v4.core.rules import (
+from core.assets import AssetClass, Currency, RoundingMode
+from core.models import OrderSide
+from core.rules import (
     CmeFuturesPolicy,
     KrxEquityMarketRules,
     KrxIndexFuturesPolicy,

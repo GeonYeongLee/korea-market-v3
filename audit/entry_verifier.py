@@ -5,9 +5,9 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from audit.scanner_verifier import ContractCheckResult
-from v4.core.models import MinuteBar
-from v4.core.ports import IEntryComponent
-from v4.core.rules import get_krx_tick_size
+from core.models import MinuteBar
+from core.ports import IEntryComponent
+from core.rules import get_krx_tick_size
 
 KST = ZoneInfo("Asia/Seoul")
 

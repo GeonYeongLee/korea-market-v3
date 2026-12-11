@@ -21,7 +21,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from audit.universal_auditor import UniversalStrategyAuditor
-from core.logging import setup_logger
+from app.logging import setup_logger
 
 console = Console()
 logger = setup_logger()
@@ -29,14 +29,14 @@ logger = setup_logger()
 
 def cmd_backtest(args: argparse.Namespace) -> None:
     """Runs unified v4 deterministic backtest with rich metrics & CSV export."""
-    from v4.app.cli_spot import cmd_v4_backtest
+    from app.cli_spot import cmd_v4_backtest
 
     cmd_v4_backtest(args, console=console)
 
 
 def cmd_audit(args: argparse.Namespace) -> None:
     """Runs Universal Strategy Contract Verification Suite on assembled v4 strategy."""
-    from v4.app.cli_spot import build_spot_strategies, resolve_spot_strategy_name
+    from app.cli_spot import build_spot_strategies, resolve_spot_strategy_name
 
     profile_name = resolve_spot_strategy_name(args)
     strategies = build_spot_strategies(args, execution_mode=args.ambiguity_mode)
@@ -98,35 +98,35 @@ def cmd_live(args: argparse.Namespace) -> None:
         ))
         sys.exit(1)
 
-    from v4.app.live_spot import cmd_v4_live
+    from app.live_spot import cmd_v4_live
 
     cmd_v4_live(args, console=console)
 
 
 def cmd_check_live(args: argparse.Namespace) -> None:
     """Runs pre-flight readiness checks."""
-    from v4.app.preflight import run_spot_preflight
+    from app.preflight import run_spot_preflight
     all_passed = run_spot_preflight(args, console=console)
     sys.exit(0 if all_passed else 1)
 
 
 def cmd_nq_backtest(args: argparse.Namespace) -> None:
-    from v4.app.cli_futures import cmd_nq_backtest as _run
+    from app.cli_futures import cmd_nq_backtest as _run
     _run(args, console=console)
 
 
 def cmd_nq_audit() -> None:
-    from v4.app.cli_futures import cmd_nq_audit as _run
+    from app.cli_futures import cmd_nq_audit as _run
     _run(console=console)
 
 
 def cmd_nq_check_live(args: argparse.Namespace) -> None:
-    from v4.app.cli_futures import cmd_nq_check_live as _run
+    from app.cli_futures import cmd_nq_check_live as _run
     _run(args)
 
 
 def cmd_nq_live(args: argparse.Namespace) -> None:
-    from v4.app.cli_futures import cmd_nq_live as _run
+    from app.cli_futures import cmd_nq_live as _run
     _run(args, console=console)
 
 
@@ -261,7 +261,7 @@ def main() -> None:
     elif args.command == "check-live":
         cmd_check_live(args)
     elif args.command == "pack-data":
-        from v4.adapters.sim.spot.packer import pack_trading_days
+        from adapters.sim.spot.packer import pack_trading_days
         packed, skipped = pack_trading_days(args.data_dir, args.start, args.end, overwrite=args.overwrite)
         console.print(f"[green]Packed {packed} day(s), skipped {skipped} day(s).[/green]")
     elif args.command == "nq-backtest":

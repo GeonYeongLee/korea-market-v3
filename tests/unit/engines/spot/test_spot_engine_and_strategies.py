@@ -1,11 +1,11 @@
-"""Unit tests for v4.strategies.spot registries and v4.engines.spot components."""
+"""Unit tests for strategies.spot registries and engines.spot components."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-import v4.strategies.spot  # noqa: F401  (registers all_weather, anchor_overnight, combined)
-from v4.core.models import (
+import strategies.spot  # noqa: F401  (registers all_weather, anchor_overnight, combined)
+from core.models import (
     AccountBalance,
     MinuteBar,
     OrderEvent,
@@ -15,17 +15,17 @@ from v4.core.models import (
     TickEvent,
     TradeRecord,
 )
-from v4.core.ports import (
+from core.ports import (
     BrokerCapabilities,
     ExecutionCallback,
     IBrokerPort,
 )
-from v4.core.registry import StrategyRegistry
-from v4.engines.spot import (
+from core.registry import StrategyRegistry
+from engines.spot import (
     CompositeSpotStrategy,
     ScopedBrokerAdapter,
 )
-from v4.engines.spot.forming_bar import update_forming_bar
+from engines.spot.forming_bar import update_forming_bar
 
 KST = ZoneInfo("Asia/Seoul")
 
