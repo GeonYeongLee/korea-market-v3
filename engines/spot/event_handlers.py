@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from datetime import datetime, time, timedelta
 from typing import TYPE_CHECKING
 
@@ -118,29 +117,28 @@ async def handle_minute_pulse(runner: SpotTradingRunner, ev: MinutePulseEvent) -
         bal = runner.broker.get_balance()
         runner.strategy.refresh_effective_capital(bal.cash if bal is not None else None)
 
-    if runner.is_live_tick_driven:
-        for sig, cancel_exits in runner.strategy.exit_policy.planned_live_exit_actions(runner.broker.get_positions(), ev.dt):
-            pos = runner.broker.get_position(sig.symbol)
-            if pos and pos.quantity > 0 and not await _submit_exit_signal(
-                runner, sig.symbol, pos, sig, sig.target_price, ev.dt, cancel_pending_exits=cancel_exits
-            ):
-                runner.strategy.exit_policy.rollback_live_exit(sig.symbol, is_krx_open=cancel_exits)
+    for sig, cancel_exits in runner.strategy.exit_policy.planned_live_exit_actions(runner.broker.get_positions(), ev.dt):
+        pos = runner.broker.get_position(sig.symbol)
+        if pos and pos.quantity > 0 and not await _submit_exit_signal(
+            runner, sig.symbol, pos, sig, sig.target_price, ev.dt, cancel_pending_exits=cancel_exits
+        ):
+            runner.strategy.exit_policy.rollback_live_exit(sig.symbol, is_krx_open=cancel_exits)
 
-        open_sync_t = add_seconds_to_time(runner._market_open_time, 15)
-        if runner.strategy.allow_overnight and ev.time >= open_sync_t and not runner._post_open_reconciled and (runner.broker.get_positions() or runner.broker.get_pending_orders()):
-            runner._post_open_reconciled = True
-            await _sync_and_drain(runner)
+    open_sync_t = add_seconds_to_time(runner._market_open_time, 15)
+    if runner.strategy.allow_overnight and ev.time >= open_sync_t and not runner._post_open_reconciled and (runner.broker.get_positions() or runner.broker.get_pending_orders()):
+        runner._post_open_reconciled = True
+        await _sync_and_drain(runner)
 
-        close_sync_t = add_seconds_to_time(runner._market_close_time, 5)
-        close_cancel_t = add_seconds_to_time(runner._market_close_time, 15)
-        if ev.time >= close_sync_t and not runner._post_auction_reconciled and (runner.strategy.allow_overnight or runner.broker.get_pending_orders()):
-            runner._post_auction_reconciled = True
-            await _sync_and_drain(runner)
-            if runner.position_store is not None:
-                runner.position_store.save(getattr(runner.broker, "inner", runner.broker).get_positions())
-        if ev.time >= close_cancel_t and runner.broker.get_pending_orders():
-            await runner.broker.cancel_pending()
-            await runner.executor.drain_order_events()
+    close_sync_t = add_seconds_to_time(runner._market_close_time, 5)
+    close_cancel_t = add_seconds_to_time(runner._market_close_time, 15)
+    if ev.time >= close_sync_t and not runner._post_auction_reconciled and (runner.strategy.allow_overnight or runner.broker.get_pending_orders()):
+        runner._post_auction_reconciled = True
+        await _sync_and_drain(runner)
+        if runner.position_store is not None:
+            runner.position_store.save(getattr(runner.broker, "inner", runner.broker).get_positions())
+    if ev.time >= close_cancel_t and runner.broker.get_pending_orders():
+        await runner.broker.cancel_pending()
+        await runner.executor.drain_order_events()
 
     scanner = runner.strategy.scanner
     if runner.strategy.discovery_mode == DiscoveryMode.SCREENER and runner.screener is not None and not runner._screener_ran_today:
@@ -242,49 +240,14 @@ async def handle_bar_close(runner: SpotTradingRunner, ev: BarCloseEvent) -> None
         if sym not in runner.strategy._pending_exit_symbols:
             sig = runner.strategy.exit_policy.evaluate_exit(pos, bar=bar)
             if sig:
-                is_sl = "SL" in sig.reason or "STOP" in sig.reason
-                use_sl_open = not runner.is_live_tick_driven and is_sl and sig.target_price and sig.target_price > 0.0
-                fallback = min(bar.open, sig.target_price) if use_sl_open else bar.close
-                eff_sig = replace(sig, target_price=fallback) if use_sl_open else sig
-                await _submit_exit_signal(runner, sym, pos, eff_sig, fallback, bar.dt)
+                await _submit_exit_signal(runner, sym, pos, sig, bar.close, bar.dt)
         return
 
     if is_premarket_bar or runner.strategy.discovery_mode == DiscoveryMode.SCREENER:
         return
-    if runner.is_live_tick_driven:
-        runner.strategy.scanner.on_bar(bar.date, bar)
-        if runner.strategy.scanner.is_disqualified(sym):
-            runner.strategy._active_candidates.discard(sym)
-            await unsubscribe_if_idle(runner, sym)
-        return
-    if bar.time > runner.strategy.cutoff_time or entry_blocked(runner, sym):
-        return
-
-    was_active, was_disq = sym in runner.strategy._active_candidates, runner.strategy.scanner.is_disqualified(sym)
-    qualified_now = was_active and (runner.strategy._candidate_bar_min.get(sym) == bar_min)
-    cands = runner.strategy.scanner.on_bar(bar.date, bar)
-    if cands and sym in cands:
-        runner.strategy._active_candidates.add(sym)
-        qualified_now = True
-
-    allow_opt = runner.execution_mode == "optimistic" and getattr(runner.strategy.scanner, "optimistic_prior_mae", True) and was_active and not was_disq
-    if not qualified_now and not allow_opt and runner.strategy.scanner.is_disqualified(sym):
-        runner.strategy._active_candidates.discard(sym)
-        await unsubscribe_if_idle(runner, sym)
-        return
-
-    if sym in runner.strategy._active_candidates:
-        entry_sig = runner.strategy.entry.evaluate_entry(sym, bar=bar, context_state=runner.strategy.build_entry_context(sym))
-        if entry_sig:
-            filled_pos = await runner.executor.submit_entry_order(sym, bar, entry_sig)
-            if filled_pos is not None and filled_pos.quantity > 0:
-                p1_sig = runner.strategy.exit_policy.evaluate_exit(filled_pos, bar=bar)
-                if p1_sig:
-                    await _submit_exit_signal(runner, sym, filled_pos, p1_sig, bar.close, bar.dt)
-                rem = runner.broker.get_position(sym)
-                if rem is not None and rem.quantity > 0:
-                    runner.strategy.exit_policy.elevate_to_phase2(rem, ref_bar=bar)
-
+    # Tick-driven path is the only path: bar close maintains scanner state only.
+    # New entries are evaluated on ticks against the forming bar, never on bar close.
+    runner.strategy.scanner.on_bar(bar.date, bar)
     if runner.strategy.scanner.is_disqualified(sym):
         runner.strategy._active_candidates.discard(sym)
         await unsubscribe_if_idle(runner, sym)

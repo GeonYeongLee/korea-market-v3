@@ -6,9 +6,9 @@
       {
         "strategy_id": "all_weather",
         "symbol": "005930",
-        "entry_dt": "2026-11-24T09:02:00",
+        "entry_dt": "2026-11-24T09:02:36.161290",
         "entry_price": 52900.0,
-        "exit_dt": "2026-11-24T09:03:00",
+        "exit_dt": "2026-11-24T09:03:10.301587",
         "exit_price": 52000.0,
         "quantity": 94,
         "exit_reason": "LOCKED_SL",
@@ -17,7 +17,7 @@
       {
         "strategy_id": "all_weather",
         "symbol": "035420",
-        "entry_dt": "2026-11-25T09:02:00",
+        "entry_dt": "2026-11-25T09:02:45.279070",
         "entry_price": 84300.0,
         "exit_dt": "2026-11-25T15:21:00",
         "exit_price": 85100.0,
@@ -29,76 +29,76 @@
   },
   "all_weather:optimistic": {
     "trade_count": 2,
-    "total_net_pnl": -162461.36,
+    "total_net_pnl": -58638.852,
     "trades": [
       {
         "strategy_id": "all_weather",
         "symbol": "005930",
-        "entry_dt": "2026-11-24T09:02:00",
+        "entry_dt": "2026-11-24T09:02:15.920635",
         "entry_price": 52900.0,
-        "exit_dt": "2026-11-24T15:20:00",
-        "exit_price": 50900.0,
+        "exit_dt": "2026-11-24T09:03:52.444444",
+        "exit_price": 52000.0,
         "quantity": 94,
-        "exit_reason": "SMART_STEP_UP_TRAILING_SL",
-        "net_pnl": -197978.288
+        "exit_reason": "LOCKED_SL",
+        "net_pnl": -94778.884
       },
       {
         "strategy_id": "all_weather",
         "symbol": "035420",
-        "entry_dt": "2026-11-25T09:02:00",
+        "entry_dt": "2026-11-25T09:02:29.031746",
         "entry_price": 84300.0,
         "exit_dt": "2026-11-25T15:21:00",
         "exit_price": 85100.0,
-        "quantity": 57,
+        "quantity": 58,
         "exit_reason": "HARD_TIMEOUT_1521",
-        "net_pnl": 35516.928
+        "net_pnl": 36140.032
       }
     ]
   },
   "anchor_overnight:pessimistic": {
     "trade_count": 1,
-    "total_net_pnl": 210396.288,
+    "total_net_pnl": 536362.684,
     "trades": [
       {
         "strategy_id": "anchor_overnight",
         "symbol": "000660",
         "entry_dt": "2026-11-24T15:30:00",
         "entry_price": 110800.0,
-        "exit_dt": "2026-11-25T09:00:00",
-        "exit_price": 114000.0,
+        "exit_dt": "2026-11-25T08:00:00",
+        "exit_price": 118600.0,
         "quantity": 71,
-        "exit_reason": "KRX_0900_OPEN_EXIT",
-        "net_pnl": 210396.288
+        "exit_reason": "NXT_0800_EARLY_TAKE_PROFIT",
+        "net_pnl": 536362.684
       }
     ]
   },
   "anchor_overnight:optimistic": {
     "trade_count": 1,
-    "total_net_pnl": 210396.288,
+    "total_net_pnl": 536362.684,
     "trades": [
       {
         "strategy_id": "anchor_overnight",
         "symbol": "000660",
         "entry_dt": "2026-11-24T15:30:00",
         "entry_price": 110800.0,
-        "exit_dt": "2026-11-25T09:00:00",
-        "exit_price": 114000.0,
+        "exit_dt": "2026-11-25T08:00:00",
+        "exit_price": 118600.0,
         "quantity": 71,
-        "exit_reason": "KRX_0900_OPEN_EXIT",
-        "net_pnl": 210396.288
+        "exit_reason": "NXT_0800_EARLY_TAKE_PROFIT",
+        "net_pnl": 536362.684
       }
     ]
   },
   "combined:pessimistic": {
     "trade_count": 3,
-    "total_net_pnl": 137640.104,
+    "total_net_pnl": 459015.424,
     "trades": [
       {
         "strategy_id": "all_weather",
         "symbol": "005930",
-        "entry_dt": "2026-11-24T09:02:00",
+        "entry_dt": "2026-11-24T09:02:36.161290",
         "entry_price": 52900.0,
-        "exit_dt": "2026-11-24T09:03:00",
+        "exit_dt": "2026-11-24T09:03:10.301587",
         "exit_price": 52000.0,
         "quantity": 94,
         "exit_reason": "LOCKED_SL",
@@ -109,16 +109,16 @@
         "symbol": "000660",
         "entry_dt": "2026-11-24T15:30:00",
         "entry_price": 110800.0,
-        "exit_dt": "2026-11-25T09:00:00",
-        "exit_price": 114000.0,
+        "exit_dt": "2026-11-25T08:00:00",
+        "exit_price": 118600.0,
         "quantity": 70,
-        "exit_reason": "KRX_0900_OPEN_EXIT",
-        "net_pnl": 207432.96
+        "exit_reason": "NXT_0800_EARLY_TAKE_PROFIT",
+        "net_pnl": 528808.28
       },
       {
         "strategy_id": "all_weather",
         "symbol": "035420",
-        "entry_dt": "2026-11-25T09:02:00",
+        "entry_dt": "2026-11-25T09:02:45.279070",
         "entry_price": 84300.0,
         "exit_dt": "2026-11-25T15:15:00",
         "exit_price": 84900.0,
@@ -130,34 +130,34 @@
   },
   "combined:optimistic": {
     "trade_count": 3,
-    "total_net_pnl": 553401.048,
+    "total_net_pnl": 459015.424,
     "trades": [
       {
         "strategy_id": "all_weather",
         "symbol": "005930",
-        "entry_dt": "2026-11-24T09:02:00",
+        "entry_dt": "2026-11-24T09:02:15.920635",
         "entry_price": 52900.0,
-        "exit_dt": "2026-11-24T15:15:00",
-        "exit_price": 56400.0,
+        "exit_dt": "2026-11-24T09:03:52.444444",
+        "exit_price": 52000.0,
         "quantity": 94,
-        "exit_reason": "HARD_TIMEOUT_1521",
-        "net_pnl": 318018.732
+        "exit_reason": "LOCKED_SL",
+        "net_pnl": -94778.884
       },
       {
         "strategy_id": "anchor_overnight",
         "symbol": "000660",
         "entry_dt": "2026-11-24T15:30:00",
         "entry_price": 110800.0,
-        "exit_dt": "2026-11-25T09:00:00",
-        "exit_price": 114000.0,
-        "quantity": 71,
-        "exit_reason": "KRX_0900_OPEN_EXIT",
-        "net_pnl": 210396.288
+        "exit_dt": "2026-11-25T08:00:00",
+        "exit_price": 118600.0,
+        "quantity": 70,
+        "exit_reason": "NXT_0800_EARLY_TAKE_PROFIT",
+        "net_pnl": 528808.28
       },
       {
         "strategy_id": "all_weather",
         "symbol": "035420",
-        "entry_dt": "2026-11-25T09:02:00",
+        "entry_dt": "2026-11-25T09:02:29.031746",
         "entry_price": 84300.0,
         "exit_dt": "2026-11-25T15:15:00",
         "exit_price": 84900.0,

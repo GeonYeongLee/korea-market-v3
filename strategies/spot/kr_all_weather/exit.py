@@ -48,7 +48,6 @@ class AllWeatherExit(IExitComponent):
         execution_mode: ExecutionMode = "pessimistic",
         ambiguity_mode: ExecutionMode | None = None,
         use_dynamic_targets: bool = True,
-        enable_bar0_bar_sl: bool = True,
     ) -> None:
         self.emergency_sl_pct = emergency_sl_pct
         self.tp_target_pct = tp_target_pct
@@ -62,7 +61,6 @@ class AllWeatherExit(IExitComponent):
         self.hard_timeout = hard_timeout
         self.execution_mode: ExecutionMode = ambiguity_mode if ambiguity_mode is not None else execution_mode
         self.use_dynamic_targets = use_dynamic_targets
-        self.enable_bar0_bar_sl = enable_bar0_bar_sl
 
     @staticmethod
     def _make_signal(position: Position, dt: datetime, price: float, reason: str) -> ExitSignal:
@@ -226,11 +224,6 @@ class AllWeatherExit(IExitComponent):
                 position.high_water_mark = current_high
             if self.execution_mode == "optimistic":
                 return None
-            if bar is not None and tick is None:
-                if not self.enable_bar0_bar_sl:
-                    return None
-                check_price = bar.low if bar.open > position.stop_loss_price else bar.close
-                return self._evaluate_stop_loss(position, check_price, current_dt)
             return self._evaluate_stop_loss(position, current_low, current_dt)
 
         position.high_water_mark = max(position.high_water_mark, current_high)

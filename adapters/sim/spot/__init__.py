@@ -13,8 +13,12 @@ from adapters.sim.spot.market_data import BacktestMarketDataAdapter, SimSpotMark
 from adapters.sim.spot.packer import pack_trading_days
 from adapters.sim.spot.parquet_loader import CurrentDayStore, DayBarIndex
 from adapters.sim.spot.screener import BacktestScreenerAdapter, SimSpotScreenerAdapter
+from adapters.sim.spot.tick_synthesizer import DEFAULT_MAX_TICKS_PER_BAR, synthesize_ticks, tick_price_path
 
 __all__ = [
+    "DEFAULT_MAX_TICKS_PER_BAR",
+    "synthesize_ticks",
+    "tick_price_path",
     "BacktestBrokerAdapter",
     "BacktestClock",
     "BacktestConditionSearchAdapter",

@@ -58,7 +58,6 @@ class SpotTradingRunner:
         risk_guard: IRiskGuard,
         execution_mode: ExecutionMode = "pessimistic",
         stale_entry_timeout_sec: float = 45.0,
-        is_live_tick_driven: bool = False,
         audit_sink: IAuditSink | None = None,
         condition_poll_interval_sec: float | None = None,
         screener: IScreenerPort | None = None,
@@ -74,7 +73,6 @@ class SpotTradingRunner:
         self.broker = broker
         self.risk_guard = risk_guard
         self.execution_mode: ExecutionMode = execution_mode
-        self.is_live_tick_driven = is_live_tick_driven
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
         self.condition_poll_interval_sec: float | None = (
             max(0.0, float(condition_poll_interval_sec)) if condition_poll_interval_sec is not None else None

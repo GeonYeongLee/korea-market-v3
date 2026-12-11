@@ -137,6 +137,8 @@ def build_v4_coordinator(
         enable_premarket=any(s.enable_premarket for s in strategies),
         preserve_protected_across_days=has_overnight,
         close_price_fallback_fn=market_data.get_daily_close if has_overnight else None,
+        tick_synthesis=True,
+        execution_mode=execution_mode,
     )
 
     runners = [

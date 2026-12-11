@@ -10,7 +10,8 @@ from typing import Any
 from adapters.sim.spot._dates import KST, list_trading_dates, parse_date_arg, resolve_data_dir
 from adapters.sim.spot.condition_emulator import SimSpotConditionSearchAdapter
 from adapters.sim.spot.parquet_loader import CurrentDayStore
-from core.models import BarCloseEvent, MarketEvent, MinuteBar, MinutePulseEvent
+from adapters.sim.spot.tick_synthesizer import DEFAULT_MAX_TICKS_PER_BAR, synthesize_ticks
+from core.models import BarCloseEvent, ExecutionMode, MarketEvent, MinuteBar, MinutePulseEvent
 from core.ports import IRealtimeFeedPort
 from core.registry import FeedRegistry
 from core.rules import shift_from_0900
@@ -35,6 +36,9 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
         enable_premarket: bool = False,
         preserve_protected_across_days: bool = False,
         close_price_fallback_fn: Callable[[date, str], float] | None = None,
+        tick_synthesis: bool = True,
+        execution_mode: ExecutionMode = "pessimistic",
+        max_ticks_per_bar: int = DEFAULT_MAX_TICKS_PER_BAR,
     ) -> None:
         self.data_dir = resolve_data_dir(data_dir)
         self.start_date = parse_date_arg(start_date)
@@ -50,6 +54,9 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
         self.enable_premarket = bool(enable_premarket)
         self.preserve_protected_across_days = bool(preserve_protected_across_days)
         self.close_price_fallback_fn = close_price_fallback_fn
+        self.tick_synthesis = bool(tick_synthesis)
+        self.execution_mode: ExecutionMode = execution_mode
+        self.max_ticks_per_bar = max(1, int(max_ticks_per_bar))
 
         self._subscriptions: OrderedDict[str, Mapping[str, Any] | None] = OrderedDict()
         self._stopped: bool = False
@@ -137,6 +144,10 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
             end_dt = datetime.combine(d, m_close, tzinfo=KST)
             emitted_any = False
             last_reg_close: dict[str, float] = {}
+            cum_to_by_sym: dict[str, float] = {}
+            cum_vol_by_sym: dict[str, int] = {}
+            day_open_by_sym: dict[str, float] = {}
+            day_low_by_sym: dict[str, float] = {}
 
             while cur_dt <= end_dt:
                 if self._stopped:
@@ -172,6 +183,26 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
                         b = day_idx.bar(idx)
                         if not is_pm_row and b.close > 0.0:
                             last_reg_close[sym] = b.close
+                        if self.tick_synthesis and not is_pm_row:
+                            if sym not in day_open_by_sym and b.open > 0.0:
+                                day_open_by_sym[sym] = float(b.open)
+                            synth = synthesize_ticks(
+                                b,
+                                execution_mode=self.execution_mode,
+                                max_ticks_per_bar=self.max_ticks_per_bar,
+                                cum_turnover_before=cum_to_by_sym.get(sym, 0.0),
+                                cum_volume_before=cum_vol_by_sym.get(sym, 0),
+                                day_open=day_open_by_sym.get(sym, 0.0),
+                                regular_day_low_before=day_low_by_sym.get(sym, 0.0),
+                                bar_vwap=float(b.vwap or 0.0),
+                            )
+                            for tk in synth:
+                                yield tk
+                            if synth:
+                                last_tk = synth[-1]
+                                cum_to_by_sym[sym] = float(last_tk.cum_turnover)
+                                cum_vol_by_sym[sym] = int(last_tk.cum_volume)
+                                day_low_by_sym[sym] = float(last_tk.regular_day_low)
                         yield BarCloseEvent(symbol=sym, dt=cur_dt, bar=b)
                     if is_end and cur_t >= time(15, 29) and self.close_price_fallback_fn is not None:
                         for sym in list(self._subscriptions):

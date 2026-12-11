@@ -130,7 +130,7 @@ async def run_v4_live_async(args: argparse.Namespace, console: Console | None = 
                 feed=feed,
                 broker=ScopedBrokerAdapter(broker, strategy_id=strat.strategy_id, position_store=pos_store, drive_mtm=(idx == 0), default_owner=(idx == 0), owns_lifecycle=(idx == 0)),
                 risk_guard=DailyRiskGuard(currency=Currency.KRW, max_daily_loss=float(strat.total_capital if strat.allow_overnight else 500_000.0), max_consecutive_losses=999 if strat.allow_overnight else 2),
-                execution_mode="pessimistic", is_live_tick_driven=True, audit_sink=audit_sink,
+                execution_mode="pessimistic", audit_sink=audit_sink,
                 condition_poll_interval_sec=None if strat.allow_overnight else max(poll_interval, condition_search.compute_min_cycle_sec(2)),
                 screener=screener if strat.allow_overnight else None, position_store=pos_store,
                 close_on_end=not strat.allow_overnight,
