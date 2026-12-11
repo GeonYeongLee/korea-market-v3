@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from v4.adapters.kis.kr_spot._parsers import safe_float, safe_int
 from v4.adapters.kis.kr_spot.client import KisKrSpotClient
@@ -33,7 +33,7 @@ _ALREADY_CANCELLED_TERMS = (
 )
 
 
-def should_fallback_sor_to_krx(resp: Dict[str, Any]) -> bool:
+def should_fallback_sor_to_krx(resp: dict[str, Any]) -> bool:
     if not isinstance(resp, dict) or str(resp.get("rt_cd", "")) == "0":
         return False
     msg_cd = str(resp.get("msg_cd", "")).strip().upper()
@@ -43,7 +43,7 @@ def should_fallback_sor_to_krx(resp: Dict[str, Any]) -> bool:
     return any(t in msg1_up for t in _SOR_FALLBACK_TERMS)
 
 
-def is_already_cancelled_response(resp: Dict[str, Any]) -> bool:
+def is_already_cancelled_response(resp: dict[str, Any]) -> bool:
     if not isinstance(resp, dict):
         return False
     msg_cd = str(resp.get("msg_cd", "")).strip().upper()
@@ -51,7 +51,7 @@ def is_already_cancelled_response(resp: Dict[str, Any]) -> bool:
     return msg_cd in _ALREADY_CANCELLED_CODES or any(t in msg1_up for t in _ALREADY_CANCELLED_TERMS)
 
 
-def extract_order_ack(resp: Dict[str, Any], fallback_oid: str) -> Tuple[str, str, int, float]:
+def extract_order_ack(resp: dict[str, Any], fallback_oid: str) -> tuple[str, str, int, float]:
     out = resp.get("output") or {}
     odno = str(out.get("ODNO") or out.get("odno") or fallback_oid).strip()
     org_no = str(out.get("KRX_FWDG_ORD_ORGNO") or out.get("krx_fwdg_ord_orgno") or "").strip()
@@ -72,7 +72,7 @@ def resolve_order_price(req: OrderRequest) -> int:
     return int(_KRX_RULES.round_price(float(req.price), side=req.side.value, mode=RoundingMode.PASSIVE))
 
 
-def _extract_ccld_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
+def _extract_ccld_fields(rec: dict[str, Any]) -> dict[str, Any]:
     odno = str(rec.get("odno") or rec.get("ODNO") or "").strip()
     symbol = str(rec.get("pdno") or rec.get("PDNO") or "").strip()
     org_no = str(
@@ -93,8 +93,8 @@ def _extract_ccld_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _find_ccld_match(
-    records: List[Dict[str, Any]], symbol: str, qty: int, side: OrderSide, known_order_ids: Optional[Set[str]] = None,
-) -> Optional[Dict[str, Any]]:
+    records: list[dict[str, Any]], symbol: str, qty: int, side: OrderSide, known_order_ids: set[str] | None = None,
+) -> dict[str, Any] | None:
     expected_code = "02" if side == OrderSide.BUY else "01"
     known = known_order_ids or set()
     for rec in records or []:
@@ -110,10 +110,10 @@ async def submit_rest_order(
     client: KisKrSpotClient,
     req: OrderRequest,
     rounded_price: int,
-    exchange: Optional[str] = None,
-    known_order_ids: Optional[Set[str]] = None,
+    exchange: str | None = None,
+    known_order_ids: set[str] | None = None,
     phase2_wait_sec: float = 1.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Submits BUY/SELL asynchronously; executes Phase-2 `inquire_daily_ccld` on timeout / 502-504."""
     ord_dvsn = to_kis_ord_dvsn(req.order_type)
     eff_exchange = exchange if exchange is not None else req.exchange
@@ -148,7 +148,7 @@ async def submit_rest_order(
 
     matched = _find_ccld_match(records, req.symbol, req.quantity, req.side, known_order_ids)
     if matched:
-        out: Dict[str, Any] = {"ODNO": matched["odno"]}
+        out: dict[str, Any] = {"ODNO": matched["odno"]}
         if matched["org_no"]:
             out["KRX_FWDG_ORD_ORGNO"] = matched["org_no"]
         return {
@@ -158,8 +158,8 @@ async def submit_rest_order(
     return {"rt_cd": "1", "msg1": f"TIMEOUT_REJECTED: {net_err}"}
 
 
-def parse_ccld_pending_events(records: List[Dict[str, Any]], now_dt: datetime) -> List[OrderEvent]:
-    events: List[OrderEvent] = []
+def parse_ccld_pending_events(records: list[dict[str, Any]], now_dt: datetime) -> list[OrderEvent]:
+    events: list[OrderEvent] = []
     for rec in records or []:
         f = _extract_ccld_fields(rec)
         rem = f["rmn_qty"] or 0
@@ -177,15 +177,15 @@ def parse_ccld_pending_events(records: List[Dict[str, Any]], now_dt: datetime) -
     return events
 
 
-def extract_ccld_org_nos(records: List[Dict[str, Any]]) -> Dict[str, str]:
+def extract_ccld_org_nos(records: list[dict[str, Any]]) -> dict[str, str]:
     return {f["odno"]: f["org_no"] for f in (_extract_ccld_fields(r) for r in records or []) if f["odno"] and f["org_no"]}
 
 
-def extract_ccld_exchanges(records: List[Dict[str, Any]]) -> Dict[str, str]:
+def extract_ccld_exchanges(records: list[dict[str, Any]]) -> dict[str, str]:
     return {f["odno"]: f["exchange"] for f in (_extract_ccld_fields(r) for r in records or []) if f["odno"] and f["exchange"]}
 
 
-def inspect_ccld_order(records: List[Dict[str, Any]], order_id: str) -> Optional[Dict[str, Any]]:
+def inspect_ccld_order(records: list[dict[str, Any]], order_id: str) -> dict[str, Any] | None:
     for rec in records or []:
         f = _extract_ccld_fields(rec)
         if f["odno"] == order_id:
@@ -194,8 +194,8 @@ def inspect_ccld_order(records: List[Dict[str, Any]], order_id: str) -> Optional
 
 
 async def cancel_rest_order(
-    client: KisKrSpotClient, order_id: str, org_no: str, symbol: str, exchange: Optional[str] = None,
-) -> Tuple[bool, Dict[str, Any], bool, Optional[Dict[str, Any]]]:
+    client: KisKrSpotClient, order_id: str, org_no: str, symbol: str, exchange: str | None = None,
+) -> tuple[bool, dict[str, Any], bool, dict[str, Any] | None]:
     try:
         resp = await client.order_cancel(order_id, org_no, 0, True, exchange=exchange, symbol=symbol)
     except KisApiError as api_err:
@@ -229,10 +229,10 @@ def init_broker_tracking(broker: Any) -> None:
 
 
 def finalize_ccld_sync(
-    broker: Any, records: List[Dict[str, Any]], events: List[OrderEvent],
-    prev_pending: Dict[str, OrderEvent], bal: Dict[str, Any], now_dt: datetime,
+    broker: Any, records: list[dict[str, Any]], events: list[OrderEvent],
+    prev_pending: dict[str, OrderEvent], bal: dict[str, Any], now_dt: datetime,
     reconcile_fn: Any,
-) -> List[OrderEvent]:
+) -> list[OrderEvent]:
     open_ids = {ev.order_id for ev in events}
     with broker._lock:
         broker._latest_balance = reconcile_fn(broker._positions, bal, broker.initial_capital, now_dt)
@@ -261,7 +261,7 @@ def finalize_ccld_sync(
     return events
 
 
-async def run_sync_open_orders(broker: Any, reconcile_balance_fn: Any, reconcile_cancel_fn: Any) -> List[OrderEvent]:
+async def run_sync_open_orders(broker: Any, reconcile_balance_fn: Any, reconcile_cancel_fn: Any) -> list[OrderEvent]:
     with broker._lock:
         prev_pending = dict(broker._pending_orders)
     try:

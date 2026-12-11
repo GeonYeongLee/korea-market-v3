@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, time
-from typing import Callable, Dict, List, Optional, Tuple
 
 from v4.core.models import (
     ConditionCandidate,
@@ -85,20 +85,20 @@ class AnchorOvernightScanner(IScannerComponent):
         self.min_turnover_krw, self.min_ratio_60d = float(min_turnover_krw), float(min_ratio_60d)
         self.execution_mode: ExecutionMode = execution_mode
 
-        self._prev_closes: Dict[str, float] = {}
-        self._features: Dict[str, SymbolFeatures] = {}
-        self._day_opens: Dict[str, float] = {}
-        self._selected_map: Dict[str, ScreenerCandidate] = {}
+        self._prev_closes: dict[str, float] = {}
+        self._features: dict[str, SymbolFeatures] = {}
+        self._day_opens: dict[str, float] = {}
+        self._selected_map: dict[str, ScreenerCandidate] = {}
         self._auction_disabled_today: bool = False
 
     def on_day_open(
         self,
         current_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         if execution_mode is not None:
             self.execution_mode = execution_mode
@@ -132,8 +132,8 @@ class AnchorOvernightScanner(IScannerComponent):
     def _qualifies_panic_dip(self, c: ScreenerCandidate) -> bool:
         return c.turnover_rank <= 10 and c.turnover >= 100_000_000_000.0 and -22.0 < c.change_pct <= -5.0
 
-    def _rank_and_finalize(self, buckets: List[Tuple[List[ScreenerCandidate], int]], policy: _RegimePolicy) -> List[ScreenerCandidate]:
-        selected: List[ScreenerCandidate] = []
+    def _rank_and_finalize(self, buckets: list[tuple[list[ScreenerCandidate], int]], policy: _RegimePolicy) -> list[ScreenerCandidate]:
+        selected: list[ScreenerCandidate] = []
         seen = set()
         for items, tier in buckets:
             ranked = []
@@ -156,7 +156,7 @@ class AnchorOvernightScanner(IScannerComponent):
             c.metadata["regime"] = policy.name
         return selected
 
-    def select_from_screener(self, candidates: List[ScreenerCandidate]) -> List[ScreenerCandidate]:
+    def select_from_screener(self, candidates: list[ScreenerCandidate]) -> list[ScreenerCandidate]:
         if self._auction_disabled_today or self.max_universe_size <= 0:
             return []
         top_chg = [c.change_pct for c in candidates if 0 < c.turnover_rank <= self.max_rank]
@@ -170,7 +170,7 @@ class AnchorOvernightScanner(IScannerComponent):
         bo_fn = lambda c: compute_score_alpha1(c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret)
         ldr_fn = lambda c: compute_score_leader(c.turnover_rank, _close_loc(c), c.ratio_60d, c.body_ret)
 
-        selected: List[ScreenerCandidate]
+        selected: list[ScreenerCandidate]
         if mkt_med <= -1.5:
             rev = [c for c in pool if self._qualifies_panic_rev(c)]
             dip = [c for c in pool if self._qualifies_panic_dip(c)]
@@ -192,13 +192,13 @@ class AnchorOvernightScanner(IScannerComponent):
                 self._day_opens[c.symbol] = c.day_open
         return selected
 
-    def get_selected(self, symbol: str) -> Optional[ScreenerCandidate]:
+    def get_selected(self, symbol: str) -> ScreenerCandidate | None:
         return self._selected_map.get(symbol)
 
-    def get_day_open(self, symbol: str) -> Optional[float]:
+    def get_day_open(self, symbol: str) -> float | None:
         return self._day_opens.get(symbol)
 
-    def get_prev_close(self, symbol: str) -> Optional[float]:
+    def get_prev_close(self, symbol: str) -> float | None:
         return self._prev_closes.get(symbol)
 
     def register_day_open(self, symbol: str, day_open: float, regular_day_low: float = 0.0, prev_close: float = 0.0) -> None:
@@ -207,10 +207,10 @@ class AnchorOvernightScanner(IScannerComponent):
         if prev_close > 0.0 and symbol not in self._prev_closes:
             self._prev_closes[symbol] = prev_close
 
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         if not self._auction_disabled_today and self.start_time <= bar.time <= self.end_time and bar.symbol in self._selected_map:
             return [bar.symbol]
         return None
 
-    def evaluate_candidate(self, cand: ConditionCandidate, snapshot: Optional[IntradaySnapshot] = None, recent_bars: Optional[List[MinuteBar]] = None) -> bool:
+    def evaluate_candidate(self, cand: ConditionCandidate, snapshot: IntradaySnapshot | None = None, recent_bars: list[MinuteBar] | None = None) -> bool:
         return cand.symbol in self._selected_map

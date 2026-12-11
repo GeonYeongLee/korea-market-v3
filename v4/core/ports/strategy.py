@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from v4.core.models.market import (
     ConditionCandidate,
@@ -48,27 +48,27 @@ class IScannerComponent(ABC):
     def on_day_open(
         self,
         current_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None: ...
 
     @abstractmethod
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]: ...
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None: ...
 
     @abstractmethod
     def evaluate_candidate(
         self,
         cand: ConditionCandidate,
-        snapshot: Optional[IntradaySnapshot] = None,
-        recent_bars: Optional[List[MinuteBar]] = None,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
     ) -> bool: ...
 
     def select_from_screener(
-        self, candidates: List[ScreenerCandidate]
-    ) -> List[ScreenerCandidate]:
+        self, candidates: list[ScreenerCandidate]
+    ) -> list[ScreenerCandidate]:
         return []
 
     def is_disqualified(self, symbol: str) -> bool:
@@ -77,10 +77,10 @@ class IScannerComponent(ABC):
     def get_reject_reason(self, symbol: str) -> str:
         return ""
 
-    def get_day_open(self, symbol: str) -> Optional[float]:
+    def get_day_open(self, symbol: str) -> float | None:
         return None
 
-    def get_prev_close(self, symbol: str) -> Optional[float]:
+    def get_prev_close(self, symbol: str) -> float | None:
         return None
 
     def register_day_open(
@@ -105,7 +105,7 @@ class IEntryComponent(ABC):
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None: ...
@@ -114,14 +114,14 @@ class IEntryComponent(ABC):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]: ...
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None: ...
 
     def evaluate_screener_entry(
-        self, cand: ScreenerCandidate, dt: datetime, *, slot_notional: Optional[float] = None
-    ) -> Optional[EntrySignal]:
+        self, cand: ScreenerCandidate, dt: datetime, *, slot_notional: float | None = None
+    ) -> EntrySignal | None:
         return None
 
     def resolve_slot_notional(
@@ -139,7 +139,7 @@ class IEntryComponent(ABC):
 class IExitComponent(ABC):
     name: str = "base_exit"
     execution_mode: ExecutionMode = "pessimistic"
-    hard_timeout: Optional[time] = time(15, 21)
+    hard_timeout: time | None = time(15, 21)
 
     @property
     def ambiguity_mode(self) -> ExecutionMode:
@@ -158,24 +158,24 @@ class IExitComponent(ABC):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None: ...
 
     @abstractmethod
     def on_position_opened(self, position: Position) -> None: ...
 
-    def elevate_to_phase2(self, position: Position, ref_bar: Optional[MinuteBar] = None) -> None:
+    def elevate_to_phase2(self, position: Position, ref_bar: MinuteBar | None = None) -> None:
         return None
 
     @abstractmethod
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]: ...
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None: ...
 
-    def compute_target_price(self, position: Position) -> Optional[float]:
+    def compute_target_price(self, position: Position) -> float | None:
         return None
 
     def apply_fill_targets(self, position: Position) -> None:
@@ -183,8 +183,8 @@ class IExitComponent(ABC):
             self.on_position_opened(position)
 
     def planned_live_exit_actions(
-        self, positions: Dict[str, Position], dt: datetime
-    ) -> List[Tuple[ExitSignal, bool]]:
+        self, positions: dict[str, Position], dt: datetime
+    ) -> list[tuple[ExitSignal, bool]]:
         return []
 
     def rollback_live_exit(self, symbol: str, *, is_krx_open: bool = False) -> None:
@@ -209,7 +209,7 @@ class SpotStrategyBlueprint:
     execution_mode: ExecutionMode = "pessimistic"
     allow_overnight: bool = False
     enable_premarket: bool = False
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class ISpotStrategy(ABC):
@@ -236,7 +236,7 @@ class ISpotStrategy(ABC):
     def reset_for_audit(self) -> None: ...
 
     @abstractmethod
-    def apply_fill_targets(self, ev: OrderEvent, pos: Optional[Position]) -> None: ...
+    def apply_fill_targets(self, ev: OrderEvent, pos: Position | None) -> None: ...
 
 
 class IFuturesFeatureTracker(ABC):
@@ -254,8 +254,8 @@ class IFuturesSizer(ABC):
 
     @abstractmethod
     def allocate(
-        self, intent: EntryIntent, equity: float, specs: Dict[str, Any]
-    ) -> Dict[str, int]: ...
+        self, intent: EntryIntent, equity: float, specs: dict[str, Any]
+    ) -> dict[str, int]: ...
 
 
 class IFuturesStrategy(ABC):
@@ -270,21 +270,24 @@ class IFuturesStrategy(ABC):
     @abstractmethod
     def on_bar_flat(
         self, bar: MinuteBar, snapshot: Any, ctx: FuturesContext
-    ) -> Optional[EntryIntent]: ...
+    ) -> EntryIntent | None: ...
 
     @abstractmethod
     def on_bar_position(
         self, bar: MinuteBar, snapshot: Any, position: Any, ctx: FuturesContext
     ) -> FuturesAction: ...
 
-    def export_state(self) -> Dict[str, Any]:
+    def export_state(self) -> dict[str, Any]:
         return {}
 
-    def load_state(self, state: Dict[str, Any]) -> None:
+    def load_state(self, state: dict[str, Any]) -> None:
         return None
 
     def reset_session(self) -> None:
         return None
+
+    def max_daily_trades_for(self, engine_name: str) -> int:
+        return 999
 
 
 class IVectorizedFuturesStrategy(ABC):

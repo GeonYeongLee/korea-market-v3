@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import List
 from zoneinfo import ZoneInfo
 
 from audit.scanner_verifier import ContractCheckResult
@@ -142,7 +141,7 @@ class OvernightStrategyVerifier:
                     return ContractCheckResult("Architecture", "Pure Sync DIP & <=300 Lines", False, f"Forbidden import {node.module} in {name}.")
         return ContractCheckResult("Architecture", "Pure Sync DIP & <=300 Lines", True, "Anchor strategy modules pass AST zero-I/O DIP and <= 300-line checks.")
 
-    def run_all_checks(self, strategy: CompositeSpotStrategy | SpotStrategyBlueprint) -> List[ContractCheckResult]:
+    def run_all_checks(self, strategy: CompositeSpotStrategy | SpotStrategyBlueprint) -> list[ContractCheckResult]:
         comp = _to_composite(strategy)
         return [
             self.verify_zero_1530_lookahead(comp),

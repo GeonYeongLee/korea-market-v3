@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Sequence, Tuple
+from typing import Any, Literal
 
 from v4.core.assets import Currency
 
-VALID_BROKER_TYPES: FrozenSet[str] = frozenset({
+VALID_BROKER_TYPES: frozenset[str] = frozenset({
     "kis_kr_spot",
     "kis_us_futures",
     "kis_kr_futures",
@@ -23,8 +24,8 @@ VALID_BROKER_TYPES: FrozenSet[str] = frozenset({
     "sim_futures",
 })
 
-IBKR_PAPER_PORTS: FrozenSet[int] = frozenset({7497, 4002})
-IBKR_LIVE_PORTS: FrozenSet[int] = frozenset({7496, 4001})
+IBKR_PAPER_PORTS: frozenset[int] = frozenset({7497, 4002})
+IBKR_LIVE_PORTS: frozenset[int] = frozenset({7496, 4001})
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,18 +38,18 @@ class AccountProfile:
     currency: Currency
     account_no: str = ""
     account_prdt_cd: str = ""
-    host: Optional[str] = None
-    port: Optional[int] = None
-    client_id: Optional[int] = None
-    feed_type: Optional[str] = None
-    feed_host: Optional[str] = None
-    feed_port: Optional[int] = None
-    feed_client_id: Optional[int] = None
-    rate_limit_tps: Optional[float] = None
-    credentials_ref: Dict[str, str] = field(default_factory=dict)
-    extra: Dict[str, Any] = field(default_factory=dict)
+    host: str | None = None
+    port: int | None = None
+    client_id: int | None = None
+    feed_type: str | None = None
+    feed_host: str | None = None
+    feed_port: int | None = None
+    feed_client_id: int | None = None
+    rate_limit_tps: float | None = None
+    credentials_ref: dict[str, str] = field(default_factory=dict)
+    extra: dict[str, Any] = field(default_factory=dict)
     runtime_root: Path = Path("runtime")
-    max_daily_loss: Optional[float] = None
+    max_daily_loss: float | None = None
     max_consecutive_losses: int = 999
 
     @property
@@ -110,7 +111,7 @@ def _validate_ibkr_feed(profile: AccountProfile) -> None:
         raise ValueError("IBKR feed requires non-negative feed_client_id")
 
 
-def validate_account_profile(profile: AccountProfile, env: Optional[Mapping[str, str]] = None) -> None:
+def validate_account_profile(profile: AccountProfile, env: Mapping[str, str] | None = None) -> None:
     """Validates AccountProfile invariants strictly without touching OS or network."""
     env_map: Mapping[str, str] = env if env is not None else {}
     if not profile.account_id.strip():
@@ -153,9 +154,9 @@ def account_lock_key(profile: AccountProfile) -> Path:
     return profile.runtime_root / "_shared" / f"acct_{_sha12(raw)}.lock"
 
 
-def endpoint_lock_keys(profile: AccountProfile) -> Tuple[Path, ...]:
-    keys: List[Path] = []
-    endpoints: List[Tuple[str, int, int]] = []
+def endpoint_lock_keys(profile: AccountProfile) -> tuple[Path, ...]:
+    keys: list[Path] = []
+    endpoints: list[tuple[str, int, int]] = []
     if profile.broker_type.startswith("ibkr_") and profile.host and profile.port is not None and profile.client_id is not None:
         endpoints.append((profile.host, profile.port, profile.client_id))
     eff_feed = profile.feed_type or profile.broker_type
@@ -174,7 +175,7 @@ def endpoint_lock_keys(profile: AccountProfile) -> Tuple[Path, ...]:
     return tuple(keys)
 
 
-def kis_token_cache_paths(profile: AccountProfile, app_key: str) -> Tuple[Path, Path]:
+def kis_token_cache_paths(profile: AccountProfile, app_key: str) -> tuple[Path, Path]:
     keyhash = _sha12(app_key)
     shared_dir = profile.runtime_root / "_shared"
     stem = f"kis_token_{profile.env}_{keyhash}"

@@ -10,14 +10,30 @@ import pytest
 
 from audit.universal_auditor import UniversalStrategyAuditor
 from tests.fakes_v4 import (
-    FakeBroker, FakeClock, FakeConditionSearch, FakeFeed, FakeMarketData,
-    make_v4_runner, make_v4_strategy as _make_strategy,
+    FakeBroker,
+    FakeClock,
+    FakeConditionSearch,
+    FakeFeed,
+    FakeMarketData,
+    make_v4_runner,
+    make_v4_strategy as _make_strategy,
 )
 from v4.candidate_gate import process_condition_candidates, update_forming_bar
 from v4.models import (
-    AccountBalance, BarCloseEvent, ConditionCandidate, IntradaySnapshot,
-    MinuteBar, MinutePulseEvent, OrderEvent, OrderRequest, OrderSide, OrderStatus,
-    Position, SessionSchedule, SymbolFeatures, TickEvent,
+    AccountBalance,
+    BarCloseEvent,
+    ConditionCandidate,
+    IntradaySnapshot,
+    MinuteBar,
+    MinutePulseEvent,
+    OrderEvent,
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    Position,
+    SessionSchedule,
+    SymbolFeatures,
+    TickEvent,
 )
 from v4.order_executor import OrderExecutor
 from v4.risk import DailyRiskGuard

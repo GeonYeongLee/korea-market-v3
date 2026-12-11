@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from v4.adapters.common._symbol_filter import is_valid_krx_common_stock
-from v4.adapters.kis.kr_spot._parsers import safe_float as _f
-from v4.adapters.kis.kr_spot._parsers import safe_int as _i
+from v4.adapters.kis.kr_spot._parsers import safe_float as _f, safe_int as _i
 from v4.adapters.kis.kr_spot.client import KisKrSpotClient
 from v4.adapters.kis.kr_spot.venue import KisVenueResolver
 from v4.adapters.kis.transport import KisRateLimiter, compute_condition_poll_min_cycle_sec
@@ -29,18 +28,18 @@ class KisKrSpotConditionSearchAdapter(IConditionSearchPort):
     def __init__(
         self,
         client: KisKrSpotClient,
-        nxt_symbols: Optional[Set[str]] = None,
-        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
+        nxt_symbols: set[str] | None = None,
+        nxt_file: str | None = "data/metadata/nxt_symbols.json",
         market_open_time: time = time(9, 0),
-        rate_limiter: Optional[KisRateLimiter] = None,
-        venue: Optional[KisVenueResolver] = None,
+        rate_limiter: KisRateLimiter | None = None,
+        venue: KisVenueResolver | None = None,
     ) -> None:
         self.client = client
         self.venue = venue or getattr(client, "venue", None) or KisVenueResolver.from_config(None, nxt_symbols, nxt_file)
         self.market_open_time = market_open_time
         self.limiter: KisRateLimiter = rate_limiter or client.rest.limiter
         self._rest_calls: int = 0
-        self._last_dropped_log_key: Dict[str, tuple] = {}
+        self._last_dropped_log_key: dict[str, tuple] = {}
 
     @property
     def rest_call_count(self) -> int:
@@ -52,7 +51,7 @@ class KisKrSpotConditionSearchAdapter(IConditionSearchPort):
     def set_market_open_time(self, market_open_time: time) -> None:
         self.market_open_time = market_open_time
 
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
         as_of_kst = _ensure_kst(as_of)
         try:
             self._rest_calls += 1
@@ -61,8 +60,8 @@ class KisKrSpotConditionSearchAdapter(IConditionSearchPort):
             logger.warning("poll_candidates(seq=%s) failed: %s", seq, exc)
             return []
 
-        candidates: List[ConditionCandidate] = []
-        dropped: List[str] = []
+        candidates: list[ConditionCandidate] = []
+        dropped: list[str] = []
         for row in raw_rows or []:
             sym = str(row.get("code") or row.get("stck_shrn_iscd") or "").strip()
             name = str(row.get("name") or row.get("hts_kor_isnm") or "").strip()
@@ -86,11 +85,11 @@ class KisKrSpotConditionSearchAdapter(IConditionSearchPort):
                 logger.info("poll_candidates(seq=%s) filtered %d symbols", seq, len(dropped))
         return candidates
 
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]:
+    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
         as_of_kst = _ensure_kst(as_of)
         is_nxt = self.venue.is_nxt_or_none(symbol)
-        un_out: Dict[str, Any] = {}
-        j_out: Dict[str, Any] = {}
+        un_out: dict[str, Any] = {}
+        j_out: dict[str, Any] = {}
 
         if is_nxt is not False:
             try:
@@ -138,9 +137,9 @@ class KisKrSpotConditionSearchAdapter(IConditionSearchPort):
             ),
         )
 
-    def _parse_regular_minute_bars(self, symbol: str, raw_bars: List[Dict[str, Any]], as_of: datetime) -> List[MinuteBar]:
+    def _parse_regular_minute_bars(self, symbol: str, raw_bars: list[dict[str, Any]], as_of: datetime) -> list[MinuteBar]:
         as_of_time = as_of.time()
-        parsed: List[MinuteBar] = []
+        parsed: list[MinuteBar] = []
         for row in raw_bars:
             hhmmss = str(row.get("stck_cntg_hour") or "").strip().zfill(6)
             if len(hhmmss) < 6 or not hhmmss.isdigit():
@@ -168,10 +167,10 @@ class KisKrSpotConditionSearchAdapter(IConditionSearchPort):
             )
         return parsed
 
-    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> List[MinuteBar]:
+    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> list[MinuteBar]:
         as_of_kst = _ensure_kst(as_of)
         to_hour = as_of_kst.strftime("%H%M%S")
-        parsed: List[MinuteBar] = []
+        parsed: list[MinuteBar] = []
         for m_div in self.venue.minute_bar_divs(symbol):
             try:
                 self._rest_calls += 1

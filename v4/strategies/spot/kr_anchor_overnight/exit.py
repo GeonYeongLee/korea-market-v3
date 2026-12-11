@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
-from typing import Dict, List, Optional, Set, Tuple
 
 from v4.core.models import ExecutionMode, ExitSignal, MinuteBar, OrderType, Position, TickEvent
 from v4.core.ports import IExitComponent
@@ -13,7 +12,7 @@ class AnchorOvernightExit(IExitComponent):
     """Overnight close-to-open exit policy: NXT 08:00~08:50 +7% LIMIT TP, else KRX 09:00 open MARKET."""
 
     name: str = "anchor_overnight_exit"
-    hard_timeout: Optional[time] = None
+    hard_timeout: time | None = None
 
     def __init__(
         self,
@@ -30,22 +29,22 @@ class AnchorOvernightExit(IExitComponent):
         self.base_krx_auction_submit_time = krx_auction_submit_time
         self.base_open_exit_time = open_exit_time
         self.execution_mode: ExecutionMode = execution_mode
-        self.hard_timeout: Optional[time] = None
+        self.hard_timeout: time | None = None
 
         self._market_open_time: time = time(9, 0)
         self._eff_krx_auction_submit_time: time = krx_auction_submit_time
         self._eff_open_exit_time: time = open_exit_time
-        self._nxt_tp_submitted: Set[str] = set()
-        self._krx_open_submitted: Set[str] = set()
-        self._nxt_attempts: Dict[str, int] = {}
-        self._krx_attempts: Dict[str, int] = {}
+        self._nxt_tp_submitted: set[str] = set()
+        self._krx_open_submitted: set[str] = set()
+        self._nxt_attempts: dict[str, int] = {}
+        self._krx_attempts: dict[str, int] = {}
 
     def on_day_open(
         self,
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         if execution_mode is not None:
             self.execution_mode = execution_mode
@@ -69,7 +68,7 @@ class AnchorOvernightExit(IExitComponent):
             return 0.0
         return float(round_to_krx_tick(position.avg_price * (1.0 + self.nxt_tp_pct), side="SELL", round_mode="ceil"))
 
-    def compute_target_price(self, position: Position) -> Optional[float]:
+    def compute_target_price(self, position: Position) -> float | None:
         tp = self.compute_nxt_tp_price(position)
         return tp if tp > 0.0 else None
 
@@ -87,9 +86,9 @@ class AnchorOvernightExit(IExitComponent):
         return self._market_open_time == time(9, 0) and bool(position.metadata.get("is_nxt_eligible", False))
 
     def planned_live_exit_actions(
-        self, positions: Dict[str, Position], dt: datetime
-    ) -> List[Tuple[ExitSignal, bool]]:
-        actions: List[Tuple[ExitSignal, bool]] = []
+        self, positions: dict[str, Position], dt: datetime
+    ) -> list[tuple[ExitSignal, bool]]:
+        actions: list[tuple[ExitSignal, bool]] = []
         t = dt.time()
         for sym, pos in positions.items():
             if not pos or pos.quantity <= 0 or not self._is_carried_overnight(pos, dt.date()):
@@ -124,9 +123,9 @@ class AnchorOvernightExit(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         if bar is not None:
             eval_dt, b_open, b_high, b_vol = bar.dt, bar.open, bar.high, bar.volume
         elif tick is not None:

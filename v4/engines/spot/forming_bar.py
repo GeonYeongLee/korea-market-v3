@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any
 
 from v4.core.models import ConditionCandidate, IntradaySnapshot, MinuteBar, TickEvent
 
@@ -11,9 +11,9 @@ if TYPE_CHECKING:
 
 
 def update_forming_bar(
-    forming_bars: Dict[str, MinuteBar],
+    forming_bars: dict[str, MinuteBar],
     tick: TickEvent,
-    mid_promoted: Optional[Set[str]] = None,
+    mid_promoted: set[str] | None = None,
 ) -> MinuteBar:
     sym = tick.symbol
     floor_dt = tick.dt.replace(second=0, microsecond=0)
@@ -43,12 +43,11 @@ def update_forming_bar(
     prev.close = tick.price
     prev.volume += max(0, int(tick.volume))
     prev.turnover += max(0.0, float(tick.turnover))
-    if tick.cum_turnover > prev.cum_turnover:
-        prev.cum_turnover = tick.cum_turnover
+    prev.cum_turnover = max(prev.cum_turnover, tick.cum_turnover)
     return prev
 
 
-def _merge_seeded_bar(existing: Optional[MinuteBar], seeded: MinuteBar) -> MinuteBar:
+def _merge_seeded_bar(existing: MinuteBar | None, seeded: MinuteBar) -> MinuteBar:
     if existing is None or existing.dt < seeded.dt:
         return seeded
     if existing.dt > seeded.dt:
@@ -68,12 +67,12 @@ def _merge_seeded_bar(existing: Optional[MinuteBar], seeded: MinuteBar) -> Minut
 
 
 def seed_forming_or_mid_promoted(
-    strategy: "CompositeSpotStrategy",
+    strategy: CompositeSpotStrategy,
     symbol: str,
     eval_min: datetime,
     cand: ConditionCandidate,
-    snapshot: Optional[IntradaySnapshot],
-    recent_bars: Optional[List[MinuteBar]],
+    snapshot: IntradaySnapshot | None,
+    recent_bars: list[MinuteBar] | None,
 ) -> None:
     snap_px = snapshot.current_price if snapshot else 0.0
     snap_to = snapshot.cum_turnover if snapshot else 0.0
@@ -105,7 +104,7 @@ def seed_forming_or_mid_promoted(
     strategy._mid_minute_promoted.add(symbol)
 
 
-def merge_bar0_ref_bar(bar: MinuteBar, fb: Optional[MinuteBar], pos: Any, bar_min: datetime) -> MinuteBar:
+def merge_bar0_ref_bar(bar: MinuteBar, fb: MinuteBar | None, pos: Any, bar_min: datetime) -> MinuteBar:
     """Preserves intra-minute forming open/high/low/volume/turnover onto Bar 0 close."""
     src_o = src_h = src_l = src_to = 0.0
     src_v = 0

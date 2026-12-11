@@ -2,21 +2,31 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from v4.adapters.common._broker_common import apply_buy_position, build_fill_event, build_sell_trade_record
+from v4.adapters.common._broker_common import (
+    apply_buy_position,
+    build_fill_event,
+    build_sell_trade_record,
+)
 from v4.adapters.kis.kr_spot._parsers import parse_optional_float, safe_float, safe_int
 from v4.core.models import (
-    AccountBalance, OrderEvent, OrderRequest, OrderSide, OrderStatus, Position, TradeRecord,
+    AccountBalance,
+    OrderEvent,
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    Position,
+    TradeRecord,
 )
 
 
 def apply_fill_state(
-    positions: Dict[str, Position], completed_trades: List[TradeRecord], trade_seq: int,
-    latest_balance: Optional[AccountBalance], initial_capital: float,
+    positions: dict[str, Position], completed_trades: list[TradeRecord], trade_seq: int,
+    latest_balance: AccountBalance | None, initial_capital: float,
     commission_rate: float, tax_rate: float, symbol: str, qty: int, price: float,
     side: OrderSide, dt: datetime, exit_reason: str = "", strategy_id: str = "",
-) -> Tuple[int, AccountBalance, float, float, float]:
+) -> tuple[int, AccountBalance, float, float, float]:
     comm = price * qty * commission_rate
     tax = (price * qty * tax_rate) if side == OrderSide.SELL else 0.0
     net_pnl = 0.0
@@ -44,7 +54,7 @@ def apply_fill_state(
 
 
 def reconcile_balance_state(
-    positions: Dict[str, Position], bal: Optional[Dict[str, Any]], initial_capital: float, now_dt: datetime,
+    positions: dict[str, Position], bal: dict[str, Any] | None, initial_capital: float, now_dt: datetime,
 ) -> AccountBalance:
     holdings = (bal or {}).get("holdings", []) or []
     summary = (bal or {}).get("summary", {}) or {}
@@ -83,7 +93,7 @@ def reconcile_balance_state(
 def reconcile_submit_ack(
     broker: Any, req: OrderRequest, odno: str, org_no: str, p2_qty: int,
     p2_px: float, req_px: float, resp_msg: str, now_dt: datetime,
-) -> Tuple[OrderEvent, bool]:
+) -> tuple[OrderEvent, bool]:
     with broker._lock:
         broker._order_req_qty[odno] = req.quantity
         broker._order_symbols[odno] = req.symbol
@@ -135,7 +145,7 @@ def reconcile_submit_ack(
         return ev, should_emit
 
 
-def promote_deferred_ws_fill(broker: Any, req: OrderRequest, rounded_price: int, now_dt: datetime) -> Optional[OrderEvent]:
+def promote_deferred_ws_fill(broker: Any, req: OrderRequest, rounded_price: int, now_dt: datetime) -> OrderEvent | None:
     with broker._lock:
         odno = next((k for k, v in broker._deferred_ws_fills.items() if v[0] == req.symbol and v[1] == req.side), None)
         if odno is None:
@@ -168,8 +178,8 @@ def promote_deferred_ws_fill(broker: Any, req: OrderRequest, rounded_price: int,
         return ev
 
 
-def drain_deferred_ws_fills(broker: Any, symbol: str, side: OrderSide) -> List[OrderEvent]:
-    to_emit: List[OrderEvent] = []
+def drain_deferred_ws_fills(broker: Any, symbol: str, side: OrderSide) -> list[OrderEvent]:
+    to_emit: list[OrderEvent] = []
     with broker._lock:
         keys = [k for k, v in broker._deferred_ws_fills.items() if v[0] == symbol and v[1] == side]
         for odno in keys:
@@ -195,13 +205,13 @@ def drain_deferred_ws_fills(broker: Any, symbol: str, side: OrderSide) -> List[O
 
 def reconcile_cancel_ccld(
     broker: Any, order_id: str, sym: str, side: OrderSide, req_qty: int,
-    info: Dict[str, Any], now_dt: datetime,
-) -> Tuple[Optional[OrderEvent], Optional[Tuple[str, int]]]:
+    info: dict[str, Any], now_dt: datetime,
+) -> tuple[OrderEvent | None, tuple[str, int] | None]:
     fq, fp, rmn = info["filled_qty"], info["filled_price"], info["rmn_qty"]
     if fq > 0 and fp > 0.0:
         is_open = rmn is not None and rmn > 0
-        ev_fill: Optional[OrderEvent] = None
-        cancel_info: Optional[Tuple[str, int]] = None
+        ev_fill: OrderEvent | None = None
+        cancel_info: tuple[str, int] | None = None
         with broker._lock:
             cur_req_qty = broker._order_req_qty.get(order_id, req_qty)
             is_ent = broker._order_is_entry.get(order_id, side == OrderSide.BUY)
@@ -237,7 +247,7 @@ def reconcile_cancel_ccld(
     return None, None
 
 
-def apply_ws_execution_notice(broker: Any, notice: Dict[str, Any], now_dt: datetime) -> Optional[OrderEvent]:
+def apply_ws_execution_notice(broker: Any, notice: dict[str, Any], now_dt: datetime) -> OrderEvent | None:
     odno = str(notice.get("order_no", "")).strip()
     sym = str(notice.get("symbol", "")).strip()
     side = OrderSide.BUY if str(notice.get("side", "BUY")).upper() == "BUY" else OrderSide.SELL

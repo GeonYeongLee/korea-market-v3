@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json as _json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ from v4.adapters.kis.transport import KisCredentials, KisTokenManager
 from v4.app.preflight import mask_secret, run_spot_preflight_async
 from v4.core.accounts import AccountProfile
 from v4.core.assets import Currency
+
 
 class FakeTransport(IHttpTransport):
     """Scripted transport: records calls, returns queued responses by URL substring."""
@@ -62,7 +63,7 @@ def _client(tmp_path: Path, routes):
     http = FakeTransport(routes)
     tok = KisTokenManager(profile, creds, http=http)
     tok._cached_token = "tok-1"
-    tok._cached_expires_at = datetime.now(timezone.utc) + timedelta(hours=2)
+    tok._cached_expires_at = datetime.now(UTC) + timedelta(hours=2)
     client = KisRestClient(profile, http=http, token_mgr=tok, credentials=creds)
     return profile, client, http
 
@@ -130,7 +131,7 @@ def test_rest_client_transient_retry(tmp_path):
 
 def test_feed_parser_tick_neutral_fields():
     fields = ["005930", "090000", "70000", "70100", "69900", "70050", "70010", "70000", "70000", "69900", "", "69950", "10", "1000", "70000000", "", "", "", "120.0", "600", "720"]
-    ticks = parse_tick_records("H0STCNT0", 1, "^".join(fields), datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc))
+    ticks = parse_tick_records("H0STCNT0", 1, "^".join(fields), datetime(2026, 12, 8, 9, 0, tzinfo=UTC))
     assert len(ticks) == 1
     t = ticks[0]
     assert t.regular_day_low == 69900.0 and t.day_low == 69900.0

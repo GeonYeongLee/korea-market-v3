@@ -7,13 +7,21 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from v4.interfaces import IEntryComponent, IExitComponent, IScannerComponent
 from v4.market_rules import IMarketRules, KrxEquityMarketRules
 from v4.models import (
-    EntrySignal, ExecutionMode, MinuteBar, OrderEvent, OrderSide, OrderStatus,
-    Position, ScreenerCandidate, SessionSchedule, SymbolFeatures,
+    EntrySignal,
+    ExecutionMode,
+    MinuteBar,
+    OrderEvent,
+    OrderSide,
+    OrderStatus,
+    Position,
+    ScreenerCandidate,
+    SessionSchedule,
+    SymbolFeatures,
 )
 from v4.strategy.exit import make_ref_bar_dict
 
@@ -37,7 +45,7 @@ class CompositeStrategyV4:
         strategy_id: str = "all_weather",
         allow_overnight: bool = False,
         enable_premarket: bool = False,
-        market_rules: Optional[IMarketRules] = None,
+        market_rules: IMarketRules | None = None,
     ) -> None:
         self.scanner = scanner
         self.entry = entry
@@ -57,16 +65,16 @@ class CompositeStrategyV4:
         self.current_slot_notional: float = (
             self.effective_capital / self.max_daily_positions if self.max_daily_positions > 0 else 0.0
         )
-        self._active_candidates: Set[str] = set()
-        self._candidate_bar_min: Dict[str, datetime] = {}
-        self._active_positions: Set[str] = set()
-        self._pending_buy_symbols: Set[str] = set()
-        self._pending_sell_symbols: Set[str] = set()
-        self._forming_bars: Dict[str, MinuteBar] = {}
-        self._mid_minute_promoted: Set[str] = set()
+        self._active_candidates: set[str] = set()
+        self._candidate_bar_min: dict[str, datetime] = {}
+        self._active_positions: set[str] = set()
+        self._pending_buy_symbols: set[str] = set()
+        self._pending_sell_symbols: set[str] = set()
+        self._forming_bars: dict[str, MinuteBar] = {}
+        self._mid_minute_promoted: set[str] = set()
         self._daily_trade_count: int = 0
-        self._pending_ref_bars: Dict[str, Dict[str, Any]] = {}
-        self._rejection_counts: Dict[str, int] = {}
+        self._pending_ref_bars: dict[str, dict[str, Any]] = {}
+        self._rejection_counts: dict[str, int] = {}
 
     @property
     def is_daily_trading_completed(self) -> bool:
@@ -76,14 +84,14 @@ class CompositeStrategyV4:
         """Returns True while this strategy may still scan/enter/hold to session cutoff."""
         return (self.allow_overnight or not self.is_daily_trading_completed) and t <= self.cutoff_time
 
-    def plan_screener_entries(self, raw_candidates: List[ScreenerCandidate], dt: datetime) -> List[Tuple[ScreenerCandidate, EntrySignal]]:
+    def plan_screener_entries(self, raw_candidates: list[ScreenerCandidate], dt: datetime) -> list[tuple[ScreenerCandidate, EntrySignal]]:
         """Selects cross-sectional screener winners and builds closing-auction EntrySignals."""
         selected = self.scanner.select_from_screener(raw_candidates)
         if not selected:
             return []
         resolver = getattr(self.entry, "resolve_slot_notional", None)
         slot_notional = resolver(len(selected), self.effective_capital, self.current_slot_notional) if callable(resolver) else self.current_slot_notional
-        planned: List[Tuple[ScreenerCandidate, EntrySignal]] = []
+        planned: list[tuple[ScreenerCandidate, EntrySignal]] = []
         for cand in selected:
             if self.is_daily_trading_completed:
                 break
@@ -104,7 +112,7 @@ class CompositeStrategyV4:
     def is_locked_out(self, symbol: str) -> bool:
         return self._rejection_counts.get(symbol, 0) >= 3
 
-    def compute_order_quantity(self, collar_cap_price: float, available_cash: Optional[float] = None, target_notional: Optional[float] = None) -> int:
+    def compute_order_quantity(self, collar_cap_price: float, available_cash: float | None = None, target_notional: float | None = None) -> int:
         notional = min(self.effective_capital, float(target_notional)) if (target_notional is not None and target_notional > 0.0) else self.current_slot_notional
         unit_px = collar_cap_price * self.market_rules.contract_multiplier
         if notional <= 0.0 or unit_px <= 0.0:
@@ -114,18 +122,18 @@ class CompositeStrategyV4:
             return min(target_qty, max(0, int((available_cash * 0.995) // unit_px)))
         return target_qty
 
-    def build_entry_context(self, symbol: str) -> Dict[str, Any]:
+    def build_entry_context(self, symbol: str) -> dict[str, Any]:
         return {"day_open": self.scanner.get_day_open(symbol), "prev_close": self.scanner.get_prev_close(symbol)}
 
     @staticmethod
-    def make_ref_bar_dict(bar: MinuteBar, signal: Optional[EntrySignal] = None) -> Dict[str, Any]:
+    def make_ref_bar_dict(bar: MinuteBar, signal: EntrySignal | None = None) -> dict[str, Any]:
         prior_atr = signal.metadata.get("prior_atr20_pct") if signal else None
         d = make_ref_bar_dict(bar, prior_atr20_pct=prior_atr)
         if signal and "is_nxt_eligible" in signal.metadata:
             d["is_nxt_eligible"] = bool(signal.metadata["is_nxt_eligible"])
         return d
 
-    def refresh_effective_capital(self, available_cash: Optional[float]) -> None:
+    def refresh_effective_capital(self, available_cash: float | None) -> None:
         """Recomputes slot notional from current cash (capped at simple-interest total_capital)."""
         if available_cash is not None and available_cash > 0.0:
             self.effective_capital = (
@@ -142,14 +150,14 @@ class CompositeStrategyV4:
     def on_day_open(
         self,
         context_or_date: Any,
-        current_date: Optional[date] = None,
+        current_date: date | None = None,
         *,
-        session: Optional[SessionSchedule] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
-        prev_closes: Optional[Dict[str, float]] = None,
-        cash: Optional[float] = None,
-        execution_mode: Optional[ExecutionMode] = None,
-        carried_positions: Optional[Dict[str, Position]] = None,
+        session: SessionSchedule | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
+        prev_closes: dict[str, float] | None = None,
+        cash: float | None = None,
+        execution_mode: ExecutionMode | None = None,
+        carried_positions: dict[str, Position] | None = None,
     ) -> None:
         if isinstance(context_or_date, date) and current_date is None:
             ctx, d = None, context_or_date
@@ -189,7 +197,7 @@ class CompositeStrategyV4:
         self.entry.on_day_open(d, features=features, market_open_time=m_open, market_close_time=m_close)
         self.exit_policy.on_day_open(d, market_open_time=m_open, market_close_time=m_close, execution_mode=self.execution_mode)
 
-    def handle_order_event(self, event: OrderEvent, current_position: Optional[Position]) -> None:
+    def handle_order_event(self, event: OrderEvent, current_position: Position | None) -> None:
         if event.side == OrderSide.BUY:
             if event.status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
                 self._pending_buy_symbols.discard(event.symbol)

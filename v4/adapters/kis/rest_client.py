@@ -5,7 +5,7 @@ import asyncio
 import logging
 import random
 import time
-from typing import Any, Dict, Optional
+from typing import Any
 
 from v4.adapters.common.transport import HttpResponse, IHttpTransport, RequestsHttpTransport
 from v4.adapters.kis.telemetry import KisTelemetry
@@ -34,7 +34,7 @@ class KisApiError(RuntimeError):
         rt_cd: str = "",
         msg_cd: str = "",
         msg1: str = "",
-        payload: Optional[Dict[str, Any]] = None,
+        payload: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -51,11 +51,11 @@ class KisRestClient:
         self,
         profile: AccountProfile,
         *,
-        http: Optional[IHttpTransport] = None,
-        token_mgr: Optional[KisTokenManager] = None,
-        limiter: Optional[KisRateLimiter] = None,
-        telemetry: Optional[KisTelemetry] = None,
-        credentials: Optional[KisCredentials] = None,
+        http: IHttpTransport | None = None,
+        token_mgr: KisTokenManager | None = None,
+        limiter: KisRateLimiter | None = None,
+        telemetry: KisTelemetry | None = None,
+        credentials: KisCredentials | None = None,
     ) -> None:
         self.profile = profile
         self.creds = credentials or KisCredentials.from_profile(profile)
@@ -73,7 +73,7 @@ class KisRestClient:
     def base_url(self) -> str:
         return self.endpoints.rest_url
 
-    async def build_headers(self, tr_id: str, *, force_refresh_token: bool = False, hashkey: str = "") -> Dict[str, str]:
+    async def build_headers(self, tr_id: str, *, force_refresh_token: bool = False, hashkey: str = "") -> dict[str, str]:
         token = await self.token_mgr.get_access_token(force_refresh=force_refresh_token)
         headers = {
             "content-type": "application/json; charset=utf-8",
@@ -87,7 +87,7 @@ class KisRestClient:
             headers["hashkey"] = hashkey
         return headers
 
-    async def compute_hashkey(self, body: Dict[str, Any], timeout: float = 5.0) -> str:
+    async def compute_hashkey(self, body: dict[str, Any], timeout: float = 5.0) -> str:
         await self.limiter.acquire_async()
         resp = await self.http.request(
             "POST",
@@ -105,7 +105,7 @@ class KisRestClient:
         return str(resp.json().get("HASH") or "")
 
     @staticmethod
-    def _parse_meta(resp: HttpResponse) -> tuple[Dict[str, Any], str, str, str]:
+    def _parse_meta(resp: HttpResponse) -> tuple[dict[str, Any], str, str, str]:
         try:
             data = resp.json()
             if isinstance(data, dict):
@@ -125,13 +125,13 @@ class KisRestClient:
         path: str,
         *,
         tr_id: str = "",
-        params: Optional[Dict[str, Any]] = None,
-        json_body: Optional[Dict[str, Any]] = None,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
         timeout: float = 10.0,
         allow_retry: bool = True,
         raise_on_error_http: bool = True,
         hashkey: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Executes a KIS REST call with TPS limiting, single 401/EGW00123 refresh, and transient retry."""
         url = path if path.startswith("http") else f"{self.base_url}{path}"
         t0 = time.perf_counter()
@@ -139,8 +139,8 @@ class KisRestClient:
         token_refreshed = False
         max_attempts = 3 if allow_retry else 1
         backoffs = (0.2, 0.5)
-        last_resp: Optional[HttpResponse] = None
-        last_data: Dict[str, Any] = {}
+        last_resp: HttpResponse | None = None
+        last_data: dict[str, Any] = {}
 
         try:
             attempt = 0

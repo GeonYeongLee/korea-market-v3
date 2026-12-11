@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from v4.models import AccountBalance, Position, TradeRecord
 
@@ -34,8 +34,8 @@ class EngineDescriptor:
     asset_class: str
     broker_name: str
     is_simulated: bool
-    symbols: Tuple[str, ...] = ()
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    symbols: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -44,11 +44,11 @@ class EngineRunSummary:
 
     plugin_id: str
     market_kind: MarketKind
-    trades: List[TradeRecord]
+    trades: list[TradeRecord]
     total_net_pnl: float
     trade_count: int
-    open_positions: Dict[str, Position]
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    open_positions: dict[str, Position]
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class ITradingEnginePlugin(ABC):
@@ -63,8 +63,8 @@ class ITradingEnginePlugin(ABC):
     async def run(
         self,
         *,
-        start_date: Optional[date] = None,
-        end_date: Optional[date] = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> EngineRunSummary:
         """Executes the underlying engine loop and returns a standardized summary."""
 
@@ -73,11 +73,11 @@ class ITradingEnginePlugin(ABC):
         """Signals the underlying runner/feed loop to exit gracefully."""
 
     @abstractmethod
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         """Returns currently open positions owned by this engine plugin."""
 
     @abstractmethod
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         """Returns completed trades recorded by this engine plugin."""
 
     @abstractmethod
@@ -96,13 +96,13 @@ class SpotEnginePlugin(ITradingEnginePlugin):
         self,
         target: Any,
         *,
-        plugin_id: Optional[str] = None,
+        plugin_id: str | None = None,
         market_region: str = "KR",
         asset_class: str = "KR_EQUITY",
-        broker_name: Optional[str] = None,
-        is_simulated: Optional[bool] = None,
-        symbols: Tuple[str, ...] = (),
-        metadata: Optional[Dict[str, Any]] = None,
+        broker_name: str | None = None,
+        is_simulated: bool | None = None,
+        symbols: tuple[str, ...] = (),
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         self._target = target
         self._broker = target.broker
@@ -146,12 +146,12 @@ class SpotEnginePlugin(ITradingEnginePlugin):
     async def run(
         self,
         *,
-        start_date: Optional[date] = None,
-        end_date: Optional[date] = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> EngineRunSummary:
         raw = await self._target.run(start_date=start_date, end_date=end_date)
         if isinstance(raw, dict):
-            trades: List[TradeRecord] = []
+            trades: list[TradeRecord] = []
             for v in raw.values():
                 trades.extend(v)
         elif raw is not None:
@@ -179,10 +179,10 @@ class SpotEnginePlugin(ITradingEnginePlugin):
         if callable(req_stop):
             req_stop()
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return dict(self._broker.get_positions())
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return list(self._broker.get_completed_trades())
 
     def get_balance(self) -> AccountBalance:
@@ -205,10 +205,10 @@ class FuturesEnginePlugin(ITradingEnginePlugin):
         self,
         runner: Any,
         *,
-        plugin_id: Optional[str] = None,
-        market_region: Optional[str] = None,
-        asset_class: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        plugin_id: str | None = None,
+        market_region: str | None = None,
+        asset_class: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         self._runner = runner
         spec = getattr(runner, "contract_spec", None)
@@ -223,7 +223,7 @@ class FuturesEnginePlugin(ITradingEnginePlugin):
         symbols = tuple(
             s for s in (getattr(runner, "nq_symbol", ""), getattr(runner, "mnq_symbol", "")) if s
         )
-        merged_meta: Dict[str, Any] = {
+        merged_meta: dict[str, Any] = {
             "profile": getattr(getattr(runner, "cfg", None), "profile", ""),
             "spec_name": getattr(spec, "name", ""),
         }
@@ -252,8 +252,8 @@ class FuturesEnginePlugin(ITradingEnginePlugin):
     async def run(
         self,
         *,
-        start_date: Optional[date] = None,
-        end_date: Optional[date] = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> EngineRunSummary:
         if start_date is not None or end_date is not None:
             set_range = getattr(self._runner.feed, "set_date_range", None)
@@ -275,10 +275,10 @@ class FuturesEnginePlugin(ITradingEnginePlugin):
     def request_stop(self) -> None:
         self._runner.request_stop()
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return dict(self._runner.broker.get_positions())
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return list(self._runner.broker.get_completed_trades())
 
     def get_balance(self) -> AccountBalance:
@@ -292,8 +292,8 @@ class FuturesEnginePlugin(ITradingEnginePlugin):
 class MultiEngineOrchestrator:
     """Runs and coordinates any heterogeneous collection of Spot and Futures engine plugins."""
 
-    def __init__(self, plugins: Optional[List[ITradingEnginePlugin]] = None) -> None:
-        self._plugins: Dict[str, ITradingEnginePlugin] = {}
+    def __init__(self, plugins: list[ITradingEnginePlugin] | None = None) -> None:
+        self._plugins: dict[str, ITradingEnginePlugin] = {}
         for p in plugins or []:
             self.register(p)
 
@@ -303,25 +303,25 @@ class MultiEngineOrchestrator:
             raise ValueError(f"Duplicate engine plugin_id: {pid!r}")
         self._plugins[pid] = plugin
 
-    def unregister(self, plugin_id: str) -> Optional[ITradingEnginePlugin]:
+    def unregister(self, plugin_id: str) -> ITradingEnginePlugin | None:
         return self._plugins.pop(plugin_id, None)
 
-    def get(self, plugin_id: str) -> Optional[ITradingEnginePlugin]:
+    def get(self, plugin_id: str) -> ITradingEnginePlugin | None:
         return self._plugins.get(plugin_id)
 
     @property
-    def plugins(self) -> Dict[str, ITradingEnginePlugin]:
+    def plugins(self) -> dict[str, ITradingEnginePlugin]:
         return dict(self._plugins)
 
-    def list_descriptors(self) -> List[EngineDescriptor]:
+    def list_descriptors(self) -> list[EngineDescriptor]:
         return [p.descriptor for p in self._plugins.values()]
 
     async def run_all(
         self,
         *,
-        start_date: Optional[date] = None,
-        end_date: Optional[date] = None,
-    ) -> Dict[str, EngineRunSummary]:
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> dict[str, EngineRunSummary]:
         if not self._plugins:
             return {}
         pids = list(self._plugins.keys())

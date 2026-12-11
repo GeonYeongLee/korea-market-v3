@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Dict, Iterable, Optional, Tuple
 
 from v4.core.models import (
     OrderEvent,
@@ -32,12 +32,12 @@ def emit_order_event(
 
 
 def update_position_mtm(
-    positions: Dict[str, Position],
+    positions: dict[str, Position],
     symbol: str,
     price: float,
     *,
-    high: Optional[float] = None,
-    low: Optional[float] = None,
+    high: float | None = None,
+    low: float | None = None,
 ) -> None:
     pos = positions.get(symbol)
     if pos is None:
@@ -45,8 +45,7 @@ def update_position_mtm(
     hi = price if high is None else high
     lo = price if low is None else low
     pos.current_price = price
-    if hi > pos.high_water_mark:
-        pos.high_water_mark = hi
+    pos.high_water_mark = max(pos.high_water_mark, hi)
     if pos.low_water_mark <= 0.0 or lo < pos.low_water_mark:
         pos.low_water_mark = lo
 
@@ -57,7 +56,7 @@ def make_reject_event(
     reason: str,
     *,
     order_id: str = "",
-    requested_price: Optional[float] = None,
+    requested_price: float | None = None,
 ) -> OrderEvent:
     px = float(req.price or 0.0) if requested_price is None else float(requested_price)
     return OrderEvent(
@@ -87,7 +86,7 @@ def compute_close_net_pnl(
     *,
     direction: int = 1,
     contract_multiplier: float = 1.0,
-) -> Tuple[float, float, float, float]:
+) -> tuple[float, float, float, float]:
     exit_amt = exec_price * qty * contract_multiplier
     entry_amt = avg_price * qty * contract_multiplier
     commission = exit_amt * commission_rate
@@ -100,12 +99,12 @@ def compute_close_net_pnl(
 
 def compute_sell_net_pnl(
     avg_price: float, exec_price: float, qty: int, commission_rate: float, tax_rate: float
-) -> Tuple[float, float, float, float]:
+) -> tuple[float, float, float, float]:
     return compute_close_net_pnl(avg_price, exec_price, qty, commission_rate, tax_rate, direction=1)
 
 
 def apply_position_fill(
-    positions: Dict[str, Position],
+    positions: dict[str, Position],
     symbol: str,
     qty: int,
     price: float,
@@ -139,7 +138,7 @@ def apply_position_fill(
 
 
 def apply_buy_position(
-    positions: Dict[str, Position], symbol: str, qty: int, price: float, dt: datetime,
+    positions: dict[str, Position], symbol: str, qty: int, price: float, dt: datetime,
     *, strategy_id: str = "", asset_class: str = "KR_EQUITY", venue: str = "KRX", contract_multiplier: float = 1.0,
 ) -> Position:
     return apply_position_fill(
@@ -157,14 +156,14 @@ def build_close_trade_record(
     commission_rate: float,
     tax_rate: float,
     *,
-    side: Optional[str] = None,
+    side: str | None = None,
     exit_reason: str = "EXIT",
     strategy_id: str = "",
     contract_multiplier: float = 1.0,
-    commission_override: Optional[float] = None,
-    tax_override: Optional[float] = None,
-    entry_commission_override: Optional[float] = None,
-) -> Tuple[TradeRecord, float, float, float]:
+    commission_override: float | None = None,
+    tax_override: float | None = None,
+    entry_commission_override: float | None = None,
+) -> tuple[TradeRecord, float, float, float]:
     gross_pnl, commission, tax, net_pnl = compute_close_net_pnl(
         pos.avg_price, exit_price, qty, commission_rate, tax_rate,
         direction=pos.direction, contract_multiplier=contract_multiplier,
@@ -205,9 +204,9 @@ def build_sell_trade_record(
     trade_id: int, pos: Position, exit_price: float, qty: int, exit_dt: datetime,
     commission_rate: float, tax_rate: float, *, side: str = "BUY", exit_reason: str = "SELL",
     strategy_id: str = "", contract_multiplier: float = 1.0,
-    commission_override: Optional[float] = None, tax_override: Optional[float] = None,
-    buy_commission_override: Optional[float] = None,
-) -> Tuple[TradeRecord, float, float, float]:
+    commission_override: float | None = None, tax_override: float | None = None,
+    buy_commission_override: float | None = None,
+) -> tuple[TradeRecord, float, float, float]:
     return build_close_trade_record(
         trade_id, pos, exit_price, qty, exit_dt, commission_rate, tax_rate,
         side=side, exit_reason=exit_reason, strategy_id=strategy_id,

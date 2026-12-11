@@ -1,20 +1,15 @@
 """Unit tests for v4.strategies.spot registries and v4.engines.spot components."""
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
-from typing import Dict, List, Optional
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-
-import pytest
 
 import v4.strategies.spot  # noqa: F401  (registers all_weather, anchor_overnight, combined)
 from v4.core.models import (
     AccountBalance,
-    ExecutionMode,
     MinuteBar,
     OrderEvent,
     OrderRequest,
-    OrderSide,
     OrderStatus,
     Position,
     TickEvent,
@@ -24,7 +19,6 @@ from v4.core.ports import (
     BrokerCapabilities,
     ExecutionCallback,
     IBrokerPort,
-    IPositionStore,
 )
 from v4.core.registry import StrategyRegistry
 from v4.engines.spot import (
@@ -42,9 +36,9 @@ class _MiniBroker(IBrokerPort):
     is_simulated = True
 
     def __init__(self) -> None:
-        self.callbacks: List[ExecutionCallback] = []
-        self.positions: Dict[str, Position] = {}
-        self.locked_reasons: List[str] = []
+        self.callbacks: list[ExecutionCallback] = []
+        self.positions: dict[str, Position] = {}
+        self.locked_reasons: list[str] = []
 
     def capabilities(self) -> BrokerCapabilities:
         return BrokerCapabilities()
@@ -58,10 +52,10 @@ class _MiniBroker(IBrokerPort):
     def get_balance(self) -> AccountBalance:
         return AccountBalance(cash=10_000_000.0, total_equity=10_000_000.0)
 
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         return self.positions.get(symbol)
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return dict(self.positions)
 
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
@@ -93,10 +87,10 @@ class _MiniBroker(IBrokerPort):
     def on_tick(self, tick: TickEvent) -> None:
         return None
 
-    def get_pending_orders(self) -> List[OrderEvent]:
+    def get_pending_orders(self) -> list[OrderEvent]:
         return []
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return []
 
     def _lock_new_entries(self, reason: str) -> None:
@@ -120,7 +114,7 @@ def test_spot_strategy_registry_builds_all_blueprints() -> None:
 
 
 def test_forming_bar_and_scoped_broker_lock_delegation() -> None:
-    forming: Dict[str, MinuteBar] = {}
+    forming: dict[str, MinuteBar] = {}
     t0 = datetime(2026, 12, 1, 9, 1, 5, tzinfo=KST)
     t1 = t0 + timedelta(seconds=20)
     b1 = update_forming_bar(forming, TickEvent(symbol="005930", dt=t0, price=70000.0, volume=10, turnover=700000.0))

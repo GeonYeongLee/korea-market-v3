@@ -15,7 +15,7 @@ class DailyRiskGuard(IRiskGuard):
     """Enforces daily max realized loss and consecutive loss circuit breakers."""
 
     @classmethod
-    def for_strategy(cls, strategy: Any) -> "DailyRiskGuard":
+    def for_strategy(cls, strategy: Any) -> DailyRiskGuard:
         """Builds risk guard matching overnight vs intraday strategy contract."""
         if getattr(strategy, "allow_overnight", False):
             return cls(max_daily_loss=float(getattr(strategy, "total_capital", 10_000_000.0)), max_consecutive_losses=999)

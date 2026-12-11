@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib
 from typing import Any, Dict, Tuple
 
-_EXPORTS: Dict[str, Tuple[str, str]] = {
+_EXPORTS: dict[str, tuple[str, str]] = {
     "get_krx_tick_size": ("core.krx_ticks", "get_krx_tick_size"),
     "round_to_krx_tick": ("core.krx_ticks", "round_to_krx_tick"),
     "add_krx_ticks": ("core.krx_ticks", "add_krx_ticks"),

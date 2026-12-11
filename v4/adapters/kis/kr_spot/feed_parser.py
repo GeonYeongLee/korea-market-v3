@@ -6,10 +6,9 @@ import json
 import logging
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from v4.adapters.kis.kr_spot._parsers import safe_float as _sf
-from v4.adapters.kis.kr_spot._parsers import safe_int as _si
+from v4.adapters.kis.kr_spot._parsers import safe_float as _sf, safe_int as _si
 from v4.core.models import TickEvent
 
 try:
@@ -40,7 +39,7 @@ def _parse_hhmmss(hhmmss: str, base_dt: datetime) -> datetime:
     return base_dt
 
 
-def parse_tick_records(tr_id: str, cnt: int, data_str: str, base_dt: datetime) -> List[TickEvent]:
+def parse_tick_records(tr_id: str, cnt: int, data_str: str, base_dt: datetime) -> list[TickEvent]:
     fields = data_str.split("^")
     n_cnt = max(1, int(cnt))
     if n_cnt > 1:
@@ -49,7 +48,7 @@ def parse_tick_records(tr_id: str, cnt: int, data_str: str, base_dt: datetime) -
     else:
         records = [fields]
 
-    events: List[TickEvent] = []
+    events: list[TickEvent] = []
     for rec in records:
         if len(rec) < 18:
             continue
@@ -100,11 +99,11 @@ def parse_tick_records(tr_id: str, cnt: int, data_str: str, base_dt: datetime) -
 def parse_execution_notice(
     enc_flag: str,
     data_str: str,
-    aes_key: Optional[str],
-    aes_iv: Optional[str],
+    aes_key: str | None,
+    aes_iv: str | None,
     *,
-    expected_account_no: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
+    expected_account_no: str | None = None,
+) -> dict[str, Any] | None:
     """Decrypts & parses `H0STCNI0`/`H0STCNI9` notices; drops `<14` fields & foreign accounts."""
     payload = data_str
     if enc_flag == "1":
@@ -161,7 +160,7 @@ def build_ws_sub_payload(symbol: str, tr_id: str, tr_type: str, approval_key: st
     })
 
 
-def parse_ws_control_frame(raw: str) -> Dict[str, Any]:
+def parse_ws_control_frame(raw: str) -> dict[str, Any]:
     try:
         data = json.loads(raw)
     except Exception:

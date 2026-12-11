@@ -50,7 +50,7 @@ def test_export_trades_to_csv(tmp_path: Path) -> None:
     with open(res_path, "rb") as f:
         assert f.read().startswith(b"\xef\xbb\xbf")
 
-    with open(res_path, "r", encoding="utf-8-sig") as f:
+    with open(res_path, encoding="utf-8-sig") as f:
         lines = [line.strip() for line in f if line.strip()]
 
     expected_headers = [

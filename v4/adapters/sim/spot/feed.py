@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import date, datetime, time, timedelta
-from typing import Any, AsyncIterator, Callable, List, Mapping, Optional, Set
+from typing import Any
 
 from v4.adapters.sim.spot._dates import KST, list_trading_dates, parse_date_arg, resolve_data_dir
 from v4.adapters.sim.spot.condition_emulator import SimSpotConditionSearchAdapter
@@ -20,20 +21,20 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
 
     def __init__(
         self,
-        data_dir: Optional[str] = None,
-        start_date: Optional[date | str] = None,
-        end_date: Optional[date | str] = None,
-        condition_emulator: Optional[SimSpotConditionSearchAdapter] = None,
-        day_store: Optional[CurrentDayStore] = None,
-        symbols: Optional[Set[str]] = None,
-        max_subscriptions: Optional[int] = None,
-        protected_symbols_fn: Optional[Callable[[], Set[str]]] = None,
-        should_continue_day_fn: Optional[Callable[[datetime], bool]] = None,
+        data_dir: str | None = None,
+        start_date: date | str | None = None,
+        end_date: date | str | None = None,
+        condition_emulator: SimSpotConditionSearchAdapter | None = None,
+        day_store: CurrentDayStore | None = None,
+        symbols: set[str] | None = None,
+        max_subscriptions: int | None = None,
+        protected_symbols_fn: Callable[[], set[str]] | None = None,
+        should_continue_day_fn: Callable[[datetime], bool] | None = None,
         scan_cutoff_time: time = time(9, 20),
         shift_scan_cutoff: bool = True,
         enable_premarket: bool = False,
         preserve_protected_across_days: bool = False,
-        close_price_fallback_fn: Optional[Callable[[date, str], float]] = None,
+        close_price_fallback_fn: Callable[[date, str], float] | None = None,
     ) -> None:
         self.data_dir = resolve_data_dir(data_dir)
         self.start_date = parse_date_arg(start_date)
@@ -50,9 +51,9 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
         self.preserve_protected_across_days = bool(preserve_protected_across_days)
         self.close_price_fallback_fn = close_price_fallback_fn
 
-        self._subscriptions: OrderedDict[str, Optional[Mapping[str, Any]]] = OrderedDict()
+        self._subscriptions: OrderedDict[str, Mapping[str, Any] | None] = OrderedDict()
         self._stopped: bool = False
-        self._last_streamed_date: Optional[date] = None
+        self._last_streamed_date: date | None = None
 
     async def start(self) -> None:
         self._stopped = False
@@ -68,9 +69,9 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
     async def subscribe(
         self,
         symbol: str,
-        venue_hint: Optional[Mapping[str, Any]] = None,
+        venue_hint: Mapping[str, Any] | None = None,
         *,
-        is_nxt: Optional[bool] = None,
+        is_nxt: bool | None = None,
     ) -> bool:
         hint = dict(venue_hint) if venue_hint is not None else ({"is_nxt": is_nxt} if is_nxt is not None else None)
         if symbol in self._subscriptions:
@@ -91,11 +92,11 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
     async def unsubscribe(self, symbol: str) -> None:
         self._subscriptions.pop(symbol, None)
 
-    def active_symbols(self) -> List[str]:
+    def active_symbols(self) -> list[str]:
         return list(self._subscriptions.keys())
 
     async def stream_events(
-        self, start_date: Optional[date] = None, end_date: Optional[date] = None
+        self, start_date: date | None = None, end_date: date | None = None
     ) -> AsyncIterator[MarketEvent]:
         eff_start = parse_date_arg(start_date) if start_date is not None else self.start_date
         eff_end = parse_date_arg(end_date) if end_date is not None else self.end_date
@@ -157,7 +158,7 @@ class SimSpotRealtimeFeed(IRealtimeFeedPort):
                     yield MinutePulseEvent(dt=cur_dt, is_minute_boundary=True, is_session_end=is_end)
 
                 if self._subscriptions:
-                    emitted_close_syms: Set[str] = set()
+                    emitted_close_syms: set[str] = set()
                     start_i, end_i = day_idx.get_minute_range(cur_dt)
                     for idx in range(start_i, end_i):
                         sym = day_idx.syms[idx]

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import datetime, time
-from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 from audit.scanner_verifier import ContractCheckResult
@@ -20,7 +19,7 @@ class ExitContractVerifier:
         symbol: str = "005930",
         avg_price: float = 50000.0,
         qty: int = 200,
-        entry_dt: Optional[datetime] = None,
+        entry_dt: datetime | None = None,
     ) -> Position:
         dt = entry_dt or datetime(2024, 10, 21, 9, 2, tzinfo=KST)
         return Position(
@@ -96,7 +95,7 @@ class ExitContractVerifier:
             return ContractCheckResult("Exit", cutoff_name, False, f"Timeout exit signal reason unexpected: '{sig_timeout.reason}'")
         return ContractCheckResult("Exit", cutoff_name, True, f"Hard timeout at {timeout.strftime('%H:%M')}:00 strictly enforced with Market order; overnight risk eliminated.")
 
-    def run_all_checks(self, exit_policy: IExitComponent) -> List[ContractCheckResult]:
+    def run_all_checks(self, exit_policy: IExitComponent) -> list[ContractCheckResult]:
         return [
             self.verify_ratchet_sl_monotonicity(exit_policy),
             self.verify_ambiguous_bar_defense(exit_policy),

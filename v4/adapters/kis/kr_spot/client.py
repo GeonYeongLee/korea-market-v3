@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from v4.adapters.kis.kr_spot.venue import KisVenueResolver
@@ -19,15 +19,15 @@ _KRX_RULES = KrxEquityMarketRules()
 class KisKrSpotClient:
     """Async KR Spot REST endpoints built over generic `KisRestClient`."""
 
-    def __init__(self, rest: KisRestClient, venue: Optional[KisVenueResolver] = None) -> None:
+    def __init__(self, rest: KisRestClient, venue: KisVenueResolver | None = None) -> None:
         self.rest = rest
         self.venue = venue or KisVenueResolver()
         self.profile = rest.profile
         self.creds = rest.creds
         self.endpoints = rest.endpoints
-        self._order_exchanges: Dict[str, str] = {}
+        self._order_exchanges: dict[str, str] = {}
 
-    async def _volume_rank_single(self, market_div: str, market: str, rank_sort: str, exclude_target: str) -> List[Dict[str, Any]]:
+    async def _volume_rank_single(self, market_div: str, market: str, rank_sort: str, exclude_target: str) -> list[dict[str, Any]]:
         data = await self.rest.request_json(
             "GET", "/uapi/domestic-stock/v1/quotations/volume-rank", tr_id="FHPST01710000",
             params={
@@ -41,12 +41,12 @@ class KisKrSpotClient:
 
     async def get_volume_rank(
         self, market: str = "0000", rank_sort: str = "3", market_div: str = "UN", exclude_target: str = "0000001000",
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         if market_div in ("J", "NX", "W"):
             return await self._volume_rank_single(market_div, market, rank_sort, exclude_target)
         krx_items = await self._volume_rank_single("J", market, rank_sort, exclude_target)
         nxt_items = await self._volume_rank_single("NX", market, rank_sort, exclude_target)
-        merged: Dict[str, Dict[str, Any]] = {}
+        merged: dict[str, dict[str, Any]] = {}
         for it in krx_items:
             code = it.get("mksc_shrn_iscd") or it.get("stck_shrn_iscd")
             if not code:
@@ -74,14 +74,14 @@ class KisKrSpotClient:
             item["data_rank"] = str(idx)
         return ranked
 
-    async def get_current_price(self, symbol: str, market_div: str = "UN") -> Dict[str, Any]:
+    async def get_current_price(self, symbol: str, market_div: str = "UN") -> dict[str, Any]:
         data = await self.rest.request_json(
             "GET", "/uapi/domestic-stock/v1/quotations/inquire-price", tr_id="FHKST01010100",
             params={"FID_COND_MRKT_DIV_CODE": market_div, "FID_INPUT_ISCD": symbol}, timeout=5.0,
         )
         return data.get("output") or {}
 
-    async def get_daily_bars(self, symbol: str, days: int = 90, market_div: str = "J") -> List[Dict[str, Any]]:
+    async def get_daily_bars(self, symbol: str, days: int = 90, market_div: str = "J") -> list[dict[str, Any]]:
         end_dt = datetime.now(KST)
         start_dt = end_dt - timedelta(days=max(30, int(days * 1.6)))
         data = await self.rest.request_json(
@@ -95,12 +95,12 @@ class KisKrSpotClient:
         return data.get("output2") or []
 
     async def get_today_minute_bars(
-        self, symbol: str, to_hour: Optional[str] = None, market_div: str = "J", allow_fallback: bool = True,
-    ) -> List[Dict[str, Any]]:
+        self, symbol: str, to_hour: str | None = None, market_div: str = "J", allow_fallback: bool = True,
+    ) -> list[dict[str, Any]]:
         raw_hour = to_hour or datetime.now(KST).strftime("%H%M%S")
         hour_str = "153000" if raw_hour > "153000" else raw_hour
 
-        async def _fetch(m_div: str) -> List[Dict[str, Any]]:
+        async def _fetch(m_div: str) -> list[dict[str, Any]]:
             data = await self.rest.request_json(
                 "GET", "/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice", tr_id="FHKST03010200",
                 params={
@@ -117,14 +117,14 @@ class KisKrSpotClient:
             bars = await _fetch("J" if market_div != "J" else "UN")
         return bars
 
-    async def get_condition_search_title(self) -> List[Dict[str, Any]]:
+    async def get_condition_search_title(self) -> list[dict[str, Any]]:
         data = await self.rest.request_json(
             "GET", "/uapi/domestic-stock/v1/quotations/psearch-title", tr_id="HHKST03900300",
             params={"user_id": self.creds.hts_id},
         )
         return (data.get("output2") or data.get("output") or []) if str(data.get("rt_cd", "")) == "0" else []
 
-    async def get_condition_search_result(self, seq: str = "0") -> List[Dict[str, Any]]:
+    async def get_condition_search_result(self, seq: str = "0") -> list[dict[str, Any]]:
         data = await self.rest.request_json(
             "GET", "/uapi/domestic-stock/v1/quotations/psearch-result", tr_id="HHKST03900400",
             params={"user_id": self.creds.hts_id, "seq": str(seq)}, raise_on_error_http=False,
@@ -133,7 +133,7 @@ class KisKrSpotClient:
             return []
         return data.get("output2") or data.get("output") or []
 
-    async def get_balance(self) -> Dict[str, Any]:
+    async def get_balance(self) -> dict[str, Any]:
         data = await self.rest.request_json(
             "GET", "/uapi/domestic-stock/v1/trading/inquire-balance", tr_id=self.endpoints.tr_balance,
             params={
@@ -148,7 +148,7 @@ class KisKrSpotClient:
             "summary": (data.get("output2") or [{}])[0] if (data.get("output2") or []) else {},
         }
 
-    def _resolve_exch(self, symbol: Optional[str] = None, exchange: Optional[str] = None, order_no: str = "") -> str:
+    def _resolve_exch(self, symbol: str | None = None, exchange: str | None = None, order_no: str = "") -> str:
         if exchange is not None:
             return exchange
         if self.profile.env == "paper":
@@ -160,8 +160,8 @@ class KisKrSpotClient:
         return "SOR"
 
     async def _submit_cash(
-        self, side: str, tr_id: str, symbol: str, qty: int, price: int = 0, order_type: str = "01", exchange: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, side: str, tr_id: str, symbol: str, qty: int, price: int = 0, order_type: str = "01", exchange: str | None = None
+    ) -> dict[str, Any]:
         if price > 0:
             price = int(_KRX_RULES.round_price(float(price), side=side, mode=RoundingMode.PASSIVE))
         eff_exch = self._resolve_exch(symbol=symbol, exchange=exchange)
@@ -179,15 +179,15 @@ class KisKrSpotClient:
                 self._order_exchanges[odno] = eff_exch
         return data
 
-    async def order_cash_buy(self, symbol: str, qty: int, price: int = 0, order_type: str = "01", exchange: Optional[str] = None) -> Dict[str, Any]:
+    async def order_cash_buy(self, symbol: str, qty: int, price: int = 0, order_type: str = "01", exchange: str | None = None) -> dict[str, Any]:
         return await self._submit_cash("BUY", self.endpoints.tr_buy, symbol, qty, price, order_type, exchange)
 
-    async def order_cash_sell(self, symbol: str, qty: int, price: int = 0, order_type: str = "01", exchange: Optional[str] = None) -> Dict[str, Any]:
+    async def order_cash_sell(self, symbol: str, qty: int, price: int = 0, order_type: str = "01", exchange: str | None = None) -> dict[str, Any]:
         return await self._submit_cash("SELL", self.endpoints.tr_sell, symbol, qty, price, order_type, exchange)
 
     async def order_cancel(
-        self, order_no: str, org_no: str = "00000", qty: int = 0, cancel_all: bool = True, exchange: Optional[str] = None, symbol: str = "",
-    ) -> Dict[str, Any]:
+        self, order_no: str, org_no: str = "00000", qty: int = 0, cancel_all: bool = True, exchange: str | None = None, symbol: str = "",
+    ) -> dict[str, Any]:
         eff_exch = self._resolve_exch(symbol=symbol or None, exchange=exchange, order_no=order_no)
         return await self.rest.request_json(
             "POST", "/uapi/domestic-stock/v1/trading/order-rvsecncl", tr_id=self.endpoints.tr_cancel,
@@ -199,7 +199,7 @@ class KisKrSpotClient:
             }, timeout=5.0, raise_on_error_http=True,
         )
 
-    async def inquire_daily_ccld(self, order_no: Optional[str] = None, symbol: str = "", ccld_dvsn: str = "00") -> List[Dict[str, Any]]:
+    async def inquire_daily_ccld(self, order_no: str | None = None, symbol: str = "", ccld_dvsn: str = "00") -> list[dict[str, Any]]:
         today_str = datetime.now(KST).strftime("%Y%m%d")
         data = await self.rest.request_json(
             "GET", "/uapi/domestic-stock/v1/trading/inquire-daily-ccld", tr_id=self.endpoints.tr_ccld,

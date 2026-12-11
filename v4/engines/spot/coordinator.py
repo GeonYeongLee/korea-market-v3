@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from v4.core.models import (
     AccountBalance,
@@ -13,7 +13,6 @@ from v4.core.models import (
     MinuteBar,
     OrderEvent,
     OrderRequest,
-    OrderSide,
     OrderStatus,
     Position,
     RemotePositionSummary,
@@ -42,7 +41,7 @@ class ScopedBrokerAdapter(IBrokerPort):
         strategy_id: str,
         *,
         drive_mtm: bool = True,
-        position_store: Optional[IPositionStore] = None,
+        position_store: IPositionStore | None = None,
         default_owner: bool = False,
         owns_lifecycle: bool = True,
     ) -> None:
@@ -52,8 +51,8 @@ class ScopedBrokerAdapter(IBrokerPort):
         self.position_store = position_store
         self.default_owner = bool(default_owner)
         self.owns_lifecycle = bool(owns_lifecycle)
-        self._callbacks: List[ExecutionCallback] = []
-        self._owned_order_ids: Set[str] = set()
+        self._callbacks: list[ExecutionCallback] = []
+        self._owned_order_ids: set[str] = set()
         self.inner.on_execution_event(self._on_inner_event)
 
     @property
@@ -110,16 +109,16 @@ class ScopedBrokerAdapter(IBrokerPort):
         if self.drive_mtm:
             self.inner.set_execution_mode(mode)
 
-    def set_sim_tp_hint(self, symbol: str, tp_price: Optional[float]) -> None:
+    def set_sim_tp_hint(self, symbol: str, tp_price: float | None) -> None:
         self.inner.set_sim_tp_hint(symbol, tp_price)
 
     def resolve_contract(
-        self, symbol_root: str, as_of: Optional[Union[date, datetime]] = None
-    ) -> Tuple[str, str]:
+        self, symbol_root: str, as_of: date | datetime | None = None
+    ) -> tuple[str, str]:
         return self.inner.resolve_contract(symbol_root, as_of=as_of)
 
     def record_external_fill(
-        self, order_id: str, req: OrderRequest, fill_px: float, dt: datetime, fill_qty: Optional[int] = None
+        self, order_id: str, req: OrderRequest, fill_px: float, dt: datetime, fill_qty: int | None = None
     ) -> OrderEvent:
         if not req.strategy_id:
             req.strategy_id = self.strategy_id
@@ -133,7 +132,7 @@ class ScopedBrokerAdapter(IBrokerPort):
         if self.owns_lifecycle:
             await self.inner.stop()
 
-    async def check_connectivity(self) -> Tuple[bool, str]:
+    async def check_connectivity(self) -> tuple[bool, str]:
         return await self.inner.check_connectivity()
 
     def get_balance(self) -> AccountBalance:
@@ -143,10 +142,10 @@ class ScopedBrokerAdapter(IBrokerPort):
             positions=self.get_positions(), initial_capital=bal.initial_capital, currency=bal.currency,
         )
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return {s: p for s, p in self.inner.get_positions().items() if self._owns_position(p)}
 
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         pos = self.inner.get_position(symbol)
         return pos if (pos is not None and self._owns_position(pos)) else None
 
@@ -164,15 +163,15 @@ class ScopedBrokerAdapter(IBrokerPort):
             self.position_store.save(self.inner.get_positions())
         return ret
 
-    async def submit_oco_orders(self, orders: Sequence[OrderRequest]) -> List[OrderEvent]:
+    async def submit_oco_orders(self, orders: Sequence[OrderRequest]) -> list[OrderEvent]:
         for r in orders:
             if not r.strategy_id:
                 r.strategy_id = self.strategy_id
         return await self.inner.submit_oco_orders(orders)
 
     async def modify_order(
-        self, order_id: str, symbol: str = "", new_price: Optional[float] = None,
-        new_stop_price: Optional[float] = None, new_qty: Optional[int] = None,
+        self, order_id: str, symbol: str = "", new_price: float | None = None,
+        new_stop_price: float | None = None, new_qty: int | None = None,
     ) -> OrderEvent:
         if not any(o.order_id == order_id for o in self.get_pending_orders()):
             raise PermissionError(f"Order {order_id!r} does not belong to strategy {self.strategy_id!r}")
@@ -180,11 +179,11 @@ class ScopedBrokerAdapter(IBrokerPort):
             order_id, symbol=symbol, new_price=new_price, new_stop_price=new_stop_price, new_qty=new_qty
         )
 
-    async def cancel_order(self, order_id: str, symbol: str = "", qty: Optional[int] = None) -> bool:
+    async def cancel_order(self, order_id: str, symbol: str = "", qty: int | None = None) -> bool:
         return await self.inner.cancel_order(order_id, symbol=symbol, qty=qty)
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
-        cancelled: List[str] = []
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
+        cancelled: list[str] = []
         for pend in self.get_pending_orders():
             if symbol is not None and pend.symbol != symbol:
                 continue
@@ -192,20 +191,20 @@ class ScopedBrokerAdapter(IBrokerPort):
                 cancelled.append(pend.order_id)
         return cancelled
 
-    async def sync_open_orders(self) -> List[OrderEvent]:
+    async def sync_open_orders(self) -> list[OrderEvent]:
         return [ev for ev in await self.inner.sync_open_orders() if self._owns_event(ev)]
 
     async def query_remote_positions(self) -> RemotePositionSummary:
         return await self.inner.query_remote_positions()
 
-    async def reconcile_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
+    async def reconcile_positions(self, position_store: IPositionStore | None = None) -> dict[str, Position]:
         await self.inner.reconcile_positions(position_store=position_store)
         return self.get_positions()
 
-    async def is_order_still_open(self, order_id: str, symbol: str = "") -> Tuple[bool, bool]:
+    async def is_order_still_open(self, order_id: str, symbol: str = "") -> tuple[bool, bool]:
         return await self.inner.is_order_still_open(order_id, symbol=symbol)
 
-    async def lookup_order_fill(self, order_id: str, symbol: str = "") -> Optional[OrderEvent]:
+    async def lookup_order_fill(self, order_id: str, symbol: str = "") -> OrderEvent | None:
         ev = await self.inner.lookup_order_fill(order_id, symbol=symbol)
         return ev if (ev is not None and self._owns_event(ev)) else None
 
@@ -220,10 +219,10 @@ class ScopedBrokerAdapter(IBrokerPort):
         if self.drive_mtm:
             self.inner.on_tick(tick)
 
-    def get_pending_orders(self) -> List[OrderEvent]:
+    def get_pending_orders(self) -> list[OrderEvent]:
         return [o for o in self.inner.get_pending_orders() if self._owns_event(o)]
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return [
             t for t in self.inner.get_completed_trades()
             if (t.strategy_id == self.strategy_id) or (not t.strategy_id and self.default_owner)
@@ -237,12 +236,12 @@ class ScopedBrokerAdapter(IBrokerPort):
 class SpotPortfolioCoordinator:
     """Runs multiple `SpotTradingRunner` instances sharing 1 feed & 1 broker with unified lifecycle."""
 
-    def __init__(self, feed: IRealtimeFeedPort, broker: IBrokerPort, runners: List[SpotTradingRunner]) -> None:
+    def __init__(self, feed: IRealtimeFeedPort, broker: IBrokerPort, runners: list[SpotTradingRunner]) -> None:
         self.feed = feed
         self.broker = broker
         self.runners = runners
 
-    def protected_symbols(self) -> Set[str]:
+    def protected_symbols(self) -> set[str]:
         protected = {s for s, p in self.broker.get_positions().items() if p and p.quantity > 0}
         protected.update(o.symbol for o in self.broker.get_pending_orders() if o.symbol)
         return protected
@@ -251,12 +250,12 @@ class SpotPortfolioCoordinator:
         t = dt.time()
         return bool(self.protected_symbols()) or any(r.strategy.should_continue_day(t) for r in self.runners)
 
-    async def run(self, start_date: Optional[date] = None, end_date: Optional[date] = None) -> List[TradeRecord]:
+    async def run(self, start_date: date | None = None, end_date: date | None = None) -> list[TradeRecord]:
         await self.broker.start()
         await self.feed.start()
         for r in self.runners:
             r._running = True
-        poll_tasks: List[asyncio.Task[None]] = [
+        poll_tasks: list[asyncio.Task[None]] = [
             asyncio.create_task(r._condition_poll_loop(), name=f"ConditionPoll_{r.strategy.strategy_id}")
             for r in self.runners
             if r.condition_poll_interval_sec is not None
@@ -292,6 +291,6 @@ class SpotPortfolioCoordinator:
             except Exception as exc:
                 logger.error("Coordinator dispatch error (%s): %s", r.strategy.strategy_id, exc, exc_info=True)
 
-    async def finish_all(self, force_close: Optional[bool] = None) -> None:
+    async def finish_all(self, force_close: bool | None = None) -> None:
         for r in self.runners:
             await r.finish_run(force_close=force_close)

@@ -6,7 +6,7 @@ import json as json_mod
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any
 
 import requests
 
@@ -14,9 +14,9 @@ import requests
 @dataclass(frozen=True, slots=True)
 class HttpResponse:
     status_code: int
-    headers: Dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)
     text: str = ""
-    _json_data: Optional[Any] = field(default=None, repr=False, compare=False)
+    _json_data: Any | None = field(default=None, repr=False, compare=False)
 
     def json(self) -> Any:
         if self._json_data is not None:
@@ -32,9 +32,9 @@ class IHttpTransport(ABC):
         self,
         method: str,
         url: str,
-        headers: Optional[Dict[str, str]] = None,
-        params: Optional[Dict[str, Any]] = None,
-        json_body: Optional[Dict[str, Any]] = None,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
         timeout: float = 10.0,
     ) -> HttpResponse: ...
 
@@ -50,7 +50,7 @@ class IWsTransport(ABC):
     def is_connected(self) -> bool: ...
 
     @abstractmethod
-    async def connect(self, url: str, headers: Optional[Dict[str, str]] = None) -> None: ...
+    async def connect(self, url: str, headers: dict[str, str] | None = None) -> None: ...
 
     @abstractmethod
     async def send(self, data: str) -> None: ...
@@ -83,9 +83,9 @@ class RequestsHttpTransport(IHttpTransport):
         self,
         method: str,
         url: str,
-        headers: Optional[Dict[str, str]],
-        params: Optional[Dict[str, Any]],
-        json_body: Optional[Dict[str, Any]],
+        headers: dict[str, str] | None,
+        params: dict[str, Any] | None,
+        json_body: dict[str, Any] | None,
         timeout: float,
     ) -> HttpResponse:
         resp = self._get_session().request(
@@ -106,9 +106,9 @@ class RequestsHttpTransport(IHttpTransport):
         self,
         method: str,
         url: str,
-        headers: Optional[Dict[str, str]] = None,
-        params: Optional[Dict[str, Any]] = None,
-        json_body: Optional[Dict[str, Any]] = None,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
         timeout: float = 10.0,
     ) -> HttpResponse:
         return await asyncio.to_thread(

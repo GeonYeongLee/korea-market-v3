@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, time
-from typing import Dict, List, Optional, Set
 
 from v4.core.models import (
     ConditionCandidate,
@@ -29,9 +28,9 @@ class AllWeatherScanner(IScannerComponent):
         self,
         min_cum_turnover: float = 1_000_000_000.0,
         min_body_pct: float = 0.035,
-        max_mae_pct: Optional[float] = -0.012,
-        min_gap_pct: Optional[float] = 0.000,
-        max_gap_pct: Optional[float] = 0.060,
+        max_mae_pct: float | None = -0.012,
+        min_gap_pct: float | None = 0.000,
+        max_gap_pct: float | None = 0.060,
         start_time: time = time(9, 1),
         end_time: time = time(9, 15),
         use_dynamic_turnover: bool = True,
@@ -51,23 +50,23 @@ class AllWeatherScanner(IScannerComponent):
         self.optimistic_prior_mae = optimistic_prior_mae
         self.market_open_time, self.market_close_time = time(9, 0), time(15, 30)
 
-        self._day_open_prices: Dict[str, float] = {}
-        self._day_low_prices: Dict[str, float] = {}
-        self._last_low_min: Dict[str, datetime] = {}
-        self._disqualified_symbols: Set[str] = set()
-        self._qualified_symbols: Set[str] = set()
-        self._reject_reasons: Dict[str, str] = {}
-        self._day_prev_closes: Dict[str, float] = {}
-        self._day_features: Dict[str, SymbolFeatures] = {}
+        self._day_open_prices: dict[str, float] = {}
+        self._day_low_prices: dict[str, float] = {}
+        self._last_low_min: dict[str, datetime] = {}
+        self._disqualified_symbols: set[str] = set()
+        self._qualified_symbols: set[str] = set()
+        self._reject_reasons: dict[str, str] = {}
+        self._day_prev_closes: dict[str, float] = {}
+        self._day_features: dict[str, SymbolFeatures] = {}
 
     def on_day_open(
         self,
         current_date: date,
-        prev_closes: Optional[Dict[str, float]] = None,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         self._day_open_prices.clear()
         self._day_low_prices.clear()
@@ -92,10 +91,10 @@ class AllWeatherScanner(IScannerComponent):
     def get_reject_reason(self, symbol: str) -> str:
         return self._reject_reasons.get(symbol, "")
 
-    def get_day_open(self, symbol: str) -> Optional[float]:
+    def get_day_open(self, symbol: str) -> float | None:
         return self._day_open_prices.get(symbol)
 
-    def get_prev_close(self, symbol: str) -> Optional[float]:
+    def get_prev_close(self, symbol: str) -> float | None:
         return self._day_prev_closes.get(symbol)
 
     def register_day_open(
@@ -133,7 +132,7 @@ class AllWeatherScanner(IScannerComponent):
 
     def _validate_and_finalize(
         self, symbol: str, eval_dt: datetime, day_open: float, prev_close: float,
-        prior_low: float, post_low: float, surge_pct: Optional[float], surge_flag: bool, cum_turnover: float,
+        prior_low: float, post_low: float, surge_pct: float | None, surge_flag: bool, cum_turnover: float,
     ) -> bool:
         use_opt_prior = self.execution_mode == "optimistic" and self.optimistic_prior_mae
         mae_low = (prior_low if prior_low > 0.0 else day_open) if use_opt_prior else post_low
@@ -151,7 +150,7 @@ class AllWeatherScanner(IScannerComponent):
 
     def _core_filter(
         self, symbol: str, eval_dt: datetime, day_open: float, prev_close: float,
-        mae_low: float, surge_pct: Optional[float], surge_flag: bool, cum_turnover: float,
+        mae_low: float, surge_pct: float | None, surge_flag: bool, cum_turnover: float,
     ) -> bool:
         if eval_dt.time() < self.start_time or eval_dt.time() > self.end_time:
             return self._reject(symbol, "NON_REGULAR")
@@ -183,7 +182,7 @@ class AllWeatherScanner(IScannerComponent):
             return self._reject(symbol, "TURNOVER_LOW")
         return True
 
-    def on_bar(self, current_date: date, bar: MinuteBar) -> Optional[List[str]]:
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         nums = (bar.open, bar.high, bar.low, bar.close, bar.turnover, bar.cum_turnover)
         if not all(math.isfinite(x) for x in nums) or min(bar.open, bar.close, bar.high, bar.low) <= 0.0:
             return None
@@ -211,8 +210,8 @@ class AllWeatherScanner(IScannerComponent):
     def evaluate_candidate(
         self,
         cand: ConditionCandidate,
-        snapshot: Optional[IntradaySnapshot] = None,
-        recent_bars: Optional[List[MinuteBar]] = None,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
     ) -> bool:
         sym = cand.symbol
         eval_dt = cand.as_of or cand.bar_dt or (recent_bars[-1].dt if recent_bars else (snapshot.as_of if snapshot else None))
@@ -260,11 +259,11 @@ class AllWeatherScanner(IScannerComponent):
     def _extract_surge_and_turnover(
         self,
         cand: ConditionCandidate,
-        snapshot: Optional[IntradaySnapshot],
-        reg_bars: List[MinuteBar],
+        snapshot: IntradaySnapshot | None,
+        reg_bars: list[MinuteBar],
         curr_min: datetime,
         has_recent_bars: bool = False,
-    ) -> tuple[Optional[float], bool, float]:
+    ) -> tuple[float | None, bool, float]:
         snap_to = snapshot.cum_turnover if snapshot else 0.0
         window_bars = [b for b in reg_bars if self.start_time <= b.time <= self.end_time]
         if window_bars:

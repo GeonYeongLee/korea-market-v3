@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import List
 from zoneinfo import ZoneInfo
 
 from audit.scanner_verifier import ContractCheckResult
@@ -101,7 +100,7 @@ class EntryContractVerifier:
             return ContractCheckResult("Entry", "Single Fire Daily Invariant", False, "Entry state failed to reset on subsequent day after on_day_open.")
         return ContractCheckResult("Entry", "Single Fire Daily Invariant", True, "Strict single-fire per symbol enforced; duplicate entries blocked and reset cleanly next day.")
 
-    def run_all_checks(self, entry: IEntryComponent) -> List[ContractCheckResult]:
+    def run_all_checks(self, entry: IEntryComponent) -> list[ContractCheckResult]:
         return [
             self.verify_ghost_bar_lookahead_zero(entry),
             self.verify_krx_tick_conformance(entry),

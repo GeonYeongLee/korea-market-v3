@@ -2,30 +2,30 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, time
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from tests.fakes_v4 import FakeBroker, FakeClock, FakeMarketData, make_v4_strategy
-from v4.adapters._futures_ledger import apply_futures_fill
+from tests.fakes_v4 import FakeBroker, FakeClock, make_v4_strategy
 from v4.adapters.common import (
     HttpResponse,
     JsonDailyStateStore,
-    JsonPositionStore,
     JsonlAuditSink,
+    JsonPositionStore,
     OsFileLock,
     ProcessLockError,
     RequestsHttpTransport,
     atomic_write_json,
 )
-from v4.adapters.kis_futures.broker import KisFuturesLiveBrokerAdapter
+from v4.adapters.common._futures_ledger import apply_futures_fill
+from v4.core.assets import Currency
+from v4.core.models import OrderRequest, OrderSide, OrderStatus, OrderType, Position
 from v4.core.models.portfolio import Position as CorePosition
-from v4.models import OrderRequest, OrderSide, OrderStatus, OrderType, Position
-from v4.order_executor import OrderExecutor
-from v4.risk import DailyRiskGuard
+from v4.core.ports.risk import DailyRiskGuard
+from v4.engines.spot.order_executor import SpotOrderExecutor as OrderExecutor
 
 
 def test_atomic_io_and_os_file_lock(tmp_path: Path) -> None:
@@ -104,7 +104,7 @@ def test_requests_http_transport_thread_local_and_close(monkeypatch) -> None:
 
 def test_bugfix_4_us_equity_exit_permitted_under_circuit_breaker() -> None:
     strat = make_v4_strategy("pessimistic")
-    guard = DailyRiskGuard(max_daily_loss=500_000.0, max_consecutive_losses=1)
+    guard = DailyRiskGuard(currency=Currency.USD, max_daily_loss=500_000.0, max_consecutive_losses=1)
     guard.on_trade_completed(-100.0)
     assert guard.is_circuit_broken is True
 
@@ -116,6 +116,8 @@ def test_bugfix_4_us_equity_exit_permitted_under_circuit_breaker() -> None:
         (),
         {"asset_class": AssetClass.US_EQUITY, "contract_multiplier": 1.0, "currency": "USD"},
     )()
+    strat._pending_exit_symbols = set()
+    strat._pending_buy_symbols = set()
     broker = FakeBroker(initial_capital=100_000.0)
     broker.positions["AAPL"] = Position("AAPL", quantity=10, avg_price=200.0, asset_class="US_EQUITY")
     executor = OrderExecutor(
@@ -150,12 +152,14 @@ def test_bugfix_7_same_direction_pyramiding_weighted_average() -> None:
     assert pos.quantity == 3
     assert pos.avg_price == pytest.approx((20_000.0 + 2 * 20_300.0) / 3.0)
 
-    # 2) KisFuturesLiveBrokerAdapter._apply_local_fill
-    kb = KisFuturesLiveBrokerAdapter(dry_run=True)
+    # 2) SimFuturesBrokerAdapter.record_external_fill (same-direction weighted average)
+    from v4.adapters.sim.futures import SimFuturesBrokerAdapter
+
+    kb = SimFuturesBrokerAdapter(initial_capital=50_000.0)
     req1 = OrderRequest("NQZ26", OrderSide.SELL, OrderType.MARKET, 1, asset_class="US_FUTURE")
     req2 = OrderRequest("NQZ26", OrderSide.SELL, OrderType.MARKET, 1, asset_class="US_FUTURE")
-    kb._apply_local_fill("k1", req1, 21_000.0, dt1)
-    kb._apply_local_fill("k2", req2, 21_200.0, dt2)
+    kb.record_external_fill("k1", req1, 21_000.0, dt1)
+    kb.record_external_fill("k2", req2, 21_200.0, dt2)
     kpos = kb.get_position("NQZ26")
     assert kpos is not None and kpos.quantity == 2 and kpos.direction == -1
     assert kpos.avg_price == pytest.approx(21_100.0)

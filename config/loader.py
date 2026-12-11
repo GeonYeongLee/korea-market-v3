@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any
 
 from v4.core.accounts import (
     AccountProfile,
@@ -19,7 +20,7 @@ DEFAULT_ACCOUNTS_FILES = (
 )
 
 
-def _resolve_env_ref(raw: Optional[str], env_map: Mapping[str, str], direct: str = "") -> str:
+def _resolve_env_ref(raw: str | None, env_map: Mapping[str, str], direct: str = "") -> str:
     if direct:
         return direct
     if raw:
@@ -64,15 +65,15 @@ def _build_profile_from_dict(
 
 
 def load_accounts_config(
-    path: Optional[Path | str] = None,
+    path: Path | str | None = None,
     *,
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str] | None = None,
     runtime_root: Path | str = Path("runtime"),
     validate: bool = True,
-) -> Dict[str, AccountProfile]:
+) -> dict[str, AccountProfile]:
     """Loads `[accounts.<id>]` entries using stdlib `tomllib`."""
     env_map = env if env is not None else os.environ
-    target: Optional[Path] = Path(path) if path is not None else None
+    target: Path | None = Path(path) if path is not None else None
     if target is None:
         target = next((p for p in DEFAULT_ACCOUNTS_FILES if p.exists()), None)
     if target is None or not target.exists():
@@ -80,7 +81,7 @@ def load_accounts_config(
 
     parsed = tomllib.loads(target.read_text(encoding="utf-8"))
     raw_accounts = parsed.get("accounts") or {}
-    profiles: Dict[str, AccountProfile] = {}
+    profiles: dict[str, AccountProfile] = {}
     root_path = Path(runtime_root)
     for aid, cfg in raw_accounts.items():
         prof = _build_profile_from_dict(str(aid), cfg, env_map, runtime_root=root_path)
@@ -95,8 +96,8 @@ def load_accounts_config(
 def load_account_profile(
     account_id: str,
     *,
-    config_path: Optional[Path | str] = None,
-    env: Optional[Mapping[str, str]] = None,
+    config_path: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
     runtime_root: Path | str = Path("runtime"),
 ) -> AccountProfile:
     env_map = env if env is not None else os.environ
@@ -114,7 +115,7 @@ def synthesize_legacy_kis_profile(
     env_name: str = "vts",
     *,
     broker_type: str = "kis_kr_spot",
-    env_map: Optional[Mapping[str, str]] = None,
+    env_map: Mapping[str, str] | None = None,
     runtime_root: Path | str = Path("runtime"),
 ) -> AccountProfile:
     """Synthesizes an `AccountProfile` from legacy `KIS_REAL_*` / `KIS_VTS_*` env vars."""

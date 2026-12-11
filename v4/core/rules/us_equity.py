@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import time
-from typing import Tuple
 
 from v4.core.assets import AssetClass, Currency, RoundingMode
 from v4.core.models.order import OrderSide, OrderType
@@ -49,7 +48,7 @@ class UsEquityMarketRules(IMarketRules):
 
     def compute_fees(
         self, side: OrderSide, exec_price: float, quantity: int, venue: str = ""
-    ) -> Tuple[float, float]:
+    ) -> tuple[float, float]:
         qty = abs(int(quantity))
         notional = self.notional_value(exec_price, qty)
         raw_comm = max(self.min_commission, qty * self.per_share_fee) if qty > 0 else 0.0
@@ -62,7 +61,7 @@ class UsEquityMarketRules(IMarketRules):
 
     def default_sessions(
         self, market_open: time = time(9, 30), market_close: time = time(16, 0)
-    ) -> Tuple[SessionWindow, ...]:
+    ) -> tuple[SessionWindow, ...]:
         return (
             SessionWindow("US_PREMARKET", "SMART", time(4, 0), market_open, allowed_order_types=(OrderType.LIMIT,)),
             SessionWindow(

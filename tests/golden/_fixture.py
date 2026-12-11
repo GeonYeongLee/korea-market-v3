@@ -4,13 +4,12 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 from pathlib import Path
-from typing import Dict, List
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 
-def _write_minute_parquet(path: Path, rows: List[dict]) -> None:
+def _write_minute_parquet(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     table = pa.table(
         {
@@ -29,7 +28,7 @@ def _write_minute_parquet(path: Path, rows: List[dict]) -> None:
     pq.write_table(table, path)
 
 
-def build_synthetic_spot_dataset(root: Path) -> Dict[str, Path]:
+def build_synthetic_spot_dataset(root: Path) -> dict[str, Path]:
     """Builds a 3-day deterministic synthetic dataset triggering all_weather, anchor_overnight, and combined."""
     data_dir = root / "daily"
     daily_file = root / "daily_bars_2y.parquet"
@@ -42,7 +41,7 @@ def build_synthetic_spot_dataset(root: Path) -> Dict[str, Path]:
         date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 26),
     ]
     symbols = ["005930", "000660", "035420"]
-    d_rows: Dict[str, list] = {
+    d_rows: dict[str, list] = {
         "date": [], "symbol": [], "open": [], "high": [], "low": [],
         "close": [], "prev_close": [], "turnover": [], "adto20": [],
     }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+
 from rich.logging import RichHandler
 
 
@@ -9,7 +10,7 @@ def setup_logger(name: str = "korea_market", level: str = "INFO") -> logging.Log
     """Configures and returns a structured rich logger."""
     logger = logging.getLogger(name)
     logger.setLevel(level.upper())
-    
+
     if not logger.handlers:
         console_handler = RichHandler(
             rich_tracebacks=True,
@@ -20,6 +21,6 @@ def setup_logger(name: str = "korea_market", level: str = "INFO") -> logging.Log
         formatter = logging.Formatter("%(message)s", datefmt="[%X]")
         console_handler.setFormatter(formatter)
         logger.addHandler(console_handler)
-        
+
     return logger
 

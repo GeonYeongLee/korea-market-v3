@@ -4,7 +4,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date, time
-from typing import Tuple
 
 from v4.core.assets import AssetClass, Currency, RoundingMode
 from v4.core.models.order import OrderSide, OrderType
@@ -38,7 +37,7 @@ class SessionWindow:
     start: time
     end: time
     crosses_midnight: bool = False
-    allowed_order_types: Tuple[OrderType, ...] = (OrderType.LIMIT, OrderType.MARKET)
+    allowed_order_types: tuple[OrderType, ...] = (OrderType.LIMIT, OrderType.MARKET)
 
     def contains(self, t: time) -> bool:
         if self.crosses_midnight:
@@ -68,12 +67,12 @@ class IMarketRules(ABC):
     @abstractmethod
     def compute_fees(
         self, side: OrderSide, exec_price: float, quantity: int, venue: str = ""
-    ) -> Tuple[float, float]: ...
+    ) -> tuple[float, float]: ...
 
     @abstractmethod
     def default_sessions(
         self, market_open: time = time(9, 0), market_close: time = time(15, 30)
-    ) -> Tuple[SessionWindow, ...]: ...
+    ) -> tuple[SessionWindow, ...]: ...
 
 
 class IContractPolicy(ABC):
@@ -82,7 +81,7 @@ class IContractPolicy(ABC):
     @abstractmethod
     def resolve_front_month(
         self, symbol_root: str, as_of: date, year_digits: int = 1
-    ) -> Tuple[str, str]: ...
+    ) -> tuple[str, str]: ...
 
     @abstractmethod
     def expiry_date(self, year: int, month: int) -> date: ...

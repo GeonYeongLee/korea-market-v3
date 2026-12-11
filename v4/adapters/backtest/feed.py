@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable
 from datetime import date, datetime, time, timedelta
-from typing import AsyncIterator, Callable, List, Optional, Set
 
 from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.parquet_loader import (
@@ -27,20 +27,20 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
 
     def __init__(
         self,
-        data_dir: Optional[str] = None,
-        start_date: Optional[date | str] = None,
-        end_date: Optional[date | str] = None,
-        condition_emulator: Optional[BacktestConditionSearchAdapter] = None,
-        day_store: Optional[CurrentDayStore] = None,
-        symbols: Optional[Set[str]] = None,
-        max_subscriptions: Optional[int] = None,
-        protected_symbols_fn: Optional[Callable[[], Set[str]]] = None,
-        should_continue_day_fn: Optional[Callable[[datetime], bool]] = None,
+        data_dir: str | None = None,
+        start_date: date | str | None = None,
+        end_date: date | str | None = None,
+        condition_emulator: BacktestConditionSearchAdapter | None = None,
+        day_store: CurrentDayStore | None = None,
+        symbols: set[str] | None = None,
+        max_subscriptions: int | None = None,
+        protected_symbols_fn: Callable[[], set[str]] | None = None,
+        should_continue_day_fn: Callable[[datetime], bool] | None = None,
         scan_cutoff_time: time = time(9, 20),
         shift_scan_cutoff: bool = True,
         enable_premarket: bool = False,
         preserve_protected_across_days: bool = False,
-        close_price_fallback_fn: Optional[Callable[[date, str], float]] = None,
+        close_price_fallback_fn: Callable[[date, str], float] | None = None,
     ) -> None:
         self.data_dir = resolve_data_dir(data_dir)
         self.start_date = parse_date_arg(start_date)
@@ -57,9 +57,9 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
         self.preserve_protected_across_days = bool(preserve_protected_across_days)
         self.close_price_fallback_fn = close_price_fallback_fn
 
-        self._subscriptions: OrderedDict[str, Optional[bool]] = OrderedDict()
+        self._subscriptions: OrderedDict[str, bool | None] = OrderedDict()
         self._stopped: bool = False
-        self._last_streamed_date: Optional[date] = None
+        self._last_streamed_date: date | None = None
 
     async def start(self) -> None:
         self._stopped = False
@@ -69,7 +69,7 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
         self._stopped = True
         self._subscriptions.clear()
 
-    async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
+    async def subscribe(self, symbol: str, is_nxt: bool | None = None) -> bool:
         if symbol in self._subscriptions:
             if is_nxt is not None:
                 self._subscriptions[symbol] = is_nxt
@@ -77,7 +77,7 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
 
         if self.max_subscriptions is not None and len(self._subscriptions) >= self.max_subscriptions:
             protected = self.protected_symbols_fn() if self.protected_symbols_fn is not None else set()
-            evict_target: Optional[str] = None
+            evict_target: str | None = None
             for existing in self._subscriptions:
                 if existing not in protected:
                     evict_target = existing
@@ -92,11 +92,11 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
     async def unsubscribe(self, symbol: str) -> None:
         self._subscriptions.pop(symbol, None)
 
-    def active_symbols(self) -> List[str]:
+    def active_symbols(self) -> list[str]:
         return list(self._subscriptions.keys())
 
     async def stream_events(
-        self, start_date: Optional[date] = None, end_date: Optional[date] = None
+        self, start_date: date | None = None, end_date: date | None = None
     ) -> AsyncIterator[MarketEvent]:
         eff_start = parse_date_arg(start_date) if start_date is not None else self.start_date
         eff_end = parse_date_arg(end_date) if end_date is not None else self.end_date
@@ -159,7 +159,7 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
                     yield MinutePulseEvent(dt=cur_dt, is_minute_boundary=True, is_session_end=is_end)
 
                 if self._subscriptions:
-                    emitted_close_syms: Set[str] = set()
+                    emitted_close_syms: set[str] = set()
                     start_i, end_i = day_idx.get_minute_range(cur_dt)
                     for idx in range(start_i, end_i):
                         sym = day_idx.syms[idx]

@@ -17,13 +17,13 @@ def build_kr_all_weather_blueprint(
     *,
     execution_mode: ExecutionMode = "pessimistic",
     capital: float = 10_000_000.0,
-    slots: Optional[int] = None,
+    slots: int | None = None,
     dynamic: bool = True,
     strict_v3_parity: bool = False,
-    min_gap: Optional[float] = None,
-    max_gap: Optional[float] = None,
-    max_mae: Optional[float] = None,
-    hard_timeout_override: Optional[time] = None,
+    min_gap: float | None = None,
+    max_gap: float | None = None,
+    max_mae: float | None = None,
+    hard_timeout_override: time | None = None,
     **_: Any,
 ) -> SpotStrategyBlueprint:
     base_slots = int(slots) if slots is not None else 2
@@ -37,7 +37,7 @@ def build_kr_all_weather_blueprint(
         optimistic_prior_mae=not strict_v3_parity,
     )
     entry = AllWeatherEntry(use_dynamic_breakout=dynamic, shift_to_market_open=not strict_v3_parity)
-    exit_kwargs: Dict[str, Any] = {
+    exit_kwargs: dict[str, Any] = {
         "execution_mode": execution_mode,
         "use_dynamic_targets": dynamic,
         "enable_bar0_bar_sl": not strict_v3_parity,

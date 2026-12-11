@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import List
 from zoneinfo import ZoneInfo
 
 from rich.table import Table
@@ -26,7 +25,7 @@ class AuditReport:
     scanner_name: str
     entry_name: str
     exit_name: str
-    results: List[ContractCheckResult] = field(default_factory=list)
+    results: list[ContractCheckResult] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -66,8 +65,8 @@ class UniversalStrategyAuditor:
         self.entry_verifier = EntryContractVerifier()
         self.exit_verifier = ExitContractVerifier()
 
-    def _audit_orchestration_lifecycle(self, strategy: CompositeSpotStrategy) -> List[ContractCheckResult]:
-        results: List[ContractCheckResult] = []
+    def _audit_orchestration_lifecycle(self, strategy: CompositeSpotStrategy) -> list[ContractCheckResult]:
+        results: list[ContractCheckResult] = []
         d = date(2024, 10, 21)
         ctx = _AuditContext(initial_capital=10_000_000.0)
         ctx.register_event_listener(lambda ev: strategy.on_order_event(ctx, ev))

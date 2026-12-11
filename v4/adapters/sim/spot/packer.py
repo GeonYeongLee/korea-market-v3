@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 import os
 from datetime import date
-from typing import Optional
 
 import pyarrow.parquet as pq
 
@@ -17,9 +16,9 @@ PACK_COLS = ["symbol", "timestamp", "open", "high", "low", "close", "volume", "t
 
 
 def pack_trading_days(
-    data_dir: Optional[str] = None,
-    start_date: Optional[date | str] = None,
-    end_date: Optional[date | str] = None,
+    data_dir: str | None = None,
+    start_date: date | str | None = None,
+    end_date: date | str | None = None,
     overwrite: bool = False,
 ) -> tuple[int, int]:
     """Packs per-symbol daily parquet files into presorted single-file caches."""

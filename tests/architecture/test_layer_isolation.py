@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_MODULE_LINES = 300
@@ -49,15 +48,15 @@ FORBIDDEN_LEGACY_V4_MODULES = (
 )
 
 
-def _iter_py(root: Path) -> List[Path]:
+def _iter_py(root: Path) -> list[Path]:
     if not root.exists():
         return []
     return sorted(p for p in root.rglob("*.py") if "__pycache__" not in p.parts)
 
 
-def _imported_modules(path: Path) -> List[str]:
+def _imported_modules(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-    mods: List[str] = []
+    mods: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

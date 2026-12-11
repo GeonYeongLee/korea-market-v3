@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
-from typing import Dict, List, Optional
 
 from v4.core.models import BarCloseEvent, MinuteBar, TickEvent
 
@@ -27,7 +26,7 @@ class BarAccumulator:
 
     def __init__(self, market_open_time: time = time(9, 0)) -> None:
         self.market_open_time = market_open_time
-        self._bars: Dict[str, _FormingBarState] = {}
+        self._bars: dict[str, _FormingBarState] = {}
 
     def _to_event(self, st: _FormingBarState) -> BarCloseEvent:
         bar = MinuteBar(
@@ -46,10 +45,10 @@ class BarAccumulator:
         )
         return BarCloseEvent(symbol=st.symbol, dt=st.bar_dt, bar=bar)
 
-    def on_tick(self, tick: TickEvent) -> Optional[BarCloseEvent]:
+    def on_tick(self, tick: TickEvent) -> BarCloseEvent | None:
         tick_min = tick.dt.replace(second=0, microsecond=0)
         st = self._bars.get(tick.symbol)
-        closed: Optional[BarCloseEvent] = None
+        closed: BarCloseEvent | None = None
 
         if st is not None:
             if tick_min < st.bar_dt:
@@ -71,15 +70,14 @@ class BarAccumulator:
             st.close = tick.price
             st.volume += tick.volume
             st.turnover += tick.turnover
-            if tick.cum_turnover > st.cum_turnover:
-                st.cum_turnover = tick.cum_turnover
+            st.cum_turnover = max(st.cum_turnover, tick.cum_turnover)
             if tick.vwap > 0.0:
                 st.vwap = tick.vwap
         return closed
 
-    def flush_expired(self, now_dt: datetime) -> List[BarCloseEvent]:
+    def flush_expired(self, now_dt: datetime) -> list[BarCloseEvent]:
         cur_min = now_dt.replace(second=0, microsecond=0)
-        closed: List[BarCloseEvent] = []
+        closed: list[BarCloseEvent] = []
         for sym in list(self._bars.keys()):
             st = self._bars[sym]
             if st.bar_dt < cur_min and (now_dt - (st.bar_dt + timedelta(minutes=1))).total_seconds() >= 0.1:

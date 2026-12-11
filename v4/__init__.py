@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib
 from typing import Any, Dict, Tuple
 
-_EXPORTS: Dict[str, Tuple[str, str]] = {
+_EXPORTS: dict[str, tuple[str, str]] = {
     "ExecutionCallback": ("v4.interfaces", "ExecutionCallback"),
     "IBrokerPort": ("v4.interfaces", "IBrokerPort"),
     "IClock": ("v4.interfaces", "IClock"),

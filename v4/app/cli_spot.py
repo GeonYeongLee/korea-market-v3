@@ -5,7 +5,6 @@ import argparse
 import asyncio
 from datetime import time
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
 
 from rich.console import Console
 
@@ -29,10 +28,15 @@ from v4.core.assets import Currency
 from v4.core.models import ExecutionMode
 from v4.core.ports import DailyRiskGuard, IAuditSink, IBrokerPort, NullAuditSink
 from v4.core.registry import BrokerRegistry, FeedRegistry, StrategyRegistry
-from v4.engines.spot import CompositeSpotStrategy, ScopedBrokerAdapter, SpotPortfolioCoordinator, SpotTradingRunner
+from v4.engines.spot import (
+    CompositeSpotStrategy,
+    ScopedBrokerAdapter,
+    SpotPortfolioCoordinator,
+    SpotTradingRunner,
+)
 
 
-def _make_risk_guard(strat: CompositeSpotStrategy, max_daily_loss: Optional[float] = None) -> DailyRiskGuard:
+def _make_risk_guard(strat: CompositeSpotStrategy, max_daily_loss: float | None = None) -> DailyRiskGuard:
     if strat.allow_overnight:
         return DailyRiskGuard(
             currency=Currency.KRW,
@@ -46,7 +50,7 @@ def _make_risk_guard(strat: CompositeSpotStrategy, max_daily_loss: Optional[floa
     )
 
 
-def resolve_spot_strategy_name(args: Optional[argparse.Namespace] = None) -> str:
+def resolve_spot_strategy_name(args: argparse.Namespace | None = None) -> str:
     if args is None:
         return "all_weather"
     explicit = getattr(args, "strategy", None)
@@ -60,7 +64,7 @@ def resolve_spot_strategy_name(args: Optional[argparse.Namespace] = None) -> str
     return f"{sc}+{en}+{ex}"
 
 
-def build_spot_strategies(args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic") -> List[CompositeSpotStrategy]:
+def build_spot_strategies(args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic") -> list[CompositeSpotStrategy]:
     discover_plugins()
     name = resolve_spot_strategy_name(args)
     if name not in ("all_weather", "kr_all_weather", "anchor_overnight", "kr_anchor_overnight", "combined"):
@@ -86,9 +90,9 @@ def build_v4_coordinator(
     data_dir: str,
     day_store: CurrentDayStore,
     market_data: SimSpotMarketDataAdapter,
-    audit_sink: Optional[IAuditSink] = None,
-    shared_screener: Optional[SimSpotScreenerAdapter] = None,
-) -> Tuple[SpotPortfolioCoordinator, SimSpotRealtimeFeed, IBrokerPort]:
+    audit_sink: IAuditSink | None = None,
+    shared_screener: SimSpotScreenerAdapter | None = None,
+) -> tuple[SpotPortfolioCoordinator, SimSpotRealtimeFeed, IBrokerPort]:
     discover_plugins()
     capital = float(getattr(args, "capital", 10_000_000.0))
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
@@ -118,7 +122,7 @@ def build_v4_coordinator(
         else None
     )
 
-    coord_ref: List[SpotPortfolioCoordinator] = []
+    coord_ref: list[SpotPortfolioCoordinator] = []
     feed: SimSpotRealtimeFeed = FeedRegistry.create(
         "sim_spot",
         data_dir=data_dir,
@@ -159,9 +163,9 @@ async def run_v4_backtest_async(
     args: argparse.Namespace,
     execution_mode: ExecutionMode,
     data_dir: str,
-    day_store: Optional[CurrentDayStore] = None,
-    market_data: Optional[SimSpotMarketDataAdapter] = None,
-    audit_sink: Optional[IAuditSink] = None,
+    day_store: CurrentDayStore | None = None,
+    market_data: SimSpotMarketDataAdapter | None = None,
+    audit_sink: IAuditSink | None = None,
 ) -> PerformanceSummary:
     capital = float(getattr(args, "capital", 10_000_000.0))
     store = day_store or CurrentDayStore()
@@ -176,7 +180,7 @@ async def run_v4_backtest_async(
 
 async def run_v4_dual_backtest_async(
     args: argparse.Namespace, data_dir: str, day_store: CurrentDayStore, market_data: SimSpotMarketDataAdapter,
-    pess_audit_sink: Optional[IAuditSink] = None, opti_audit_sink: Optional[IAuditSink] = None,
+    pess_audit_sink: IAuditSink | None = None, opti_audit_sink: IAuditSink | None = None,
 ) -> tuple[PerformanceSummary, PerformanceSummary]:
     capital = float(getattr(args, "capital", 10_000_000.0))
     dates = list_trading_dates(data_dir, parse_date_arg(getattr(args, "start", None)), parse_date_arg(getattr(args, "end", None)))
@@ -204,12 +208,12 @@ async def run_v4_dual_backtest_async(
 
 def run_v4_backtest(
     args: argparse.Namespace, execution_mode: ExecutionMode, data_dir: str,
-    day_store: Optional[CurrentDayStore] = None, market_data: Optional[SimSpotMarketDataAdapter] = None, audit_sink: Optional[IAuditSink] = None,
+    day_store: CurrentDayStore | None = None, market_data: SimSpotMarketDataAdapter | None = None, audit_sink: IAuditSink | None = None,
 ) -> PerformanceSummary:
     return asyncio.run(run_v4_backtest_async(args, execution_mode, data_dir, day_store=day_store, market_data=market_data, audit_sink=audit_sink))
 
 
-def cmd_v4_backtest(args: argparse.Namespace, console: Optional[Console] = None) -> None:
+def cmd_v4_backtest(args: argparse.Namespace, console: Console | None = None) -> None:
     out = console or Console()
     data_dir = resolve_data_dir(getattr(args, "data_dir", None))
     capital = float(getattr(args, "capital", 10_000_000.0))

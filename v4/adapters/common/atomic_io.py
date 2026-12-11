@@ -5,7 +5,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, IO, Optional
+from typing import IO, Any
 
 
 class ProcessLockError(RuntimeError):
@@ -68,9 +68,9 @@ class OsFileLock:
     def __init__(self, lock_path: Path | str, *, wait_timeout: float = 0.0) -> None:
         self.lock_path = Path(lock_path)
         self.wait_timeout = max(0.0, float(wait_timeout))
-        self._fp: Optional[IO[bytes]] = None
+        self._fp: IO[bytes] | None = None
 
-    def acquire(self) -> "OsFileLock":
+    def acquire(self) -> OsFileLock:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         fp = open(self.lock_path, "a+b")
         try:
@@ -98,7 +98,7 @@ class OsFileLock:
         finally:
             fp.close()
 
-    def __enter__(self) -> "OsFileLock":
+    def __enter__(self) -> OsFileLock:
         return self.acquire()
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:

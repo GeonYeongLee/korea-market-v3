@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import Dict, List
 
 from rich.console import Console
 from rich.panel import Panel
@@ -31,12 +30,12 @@ def _strategy_label(args: argparse.Namespace) -> str:
 
 def render_strategy_attribution(
     out: Console,
-    trades: List[TradeRecord],
+    trades: list[TradeRecord],
     capital: float,
     label: str = "Strategy Attribution",
 ) -> None:
     """Renders per-strategy breakdown when multiple `strategy_id`s are present."""
-    by_strat: Dict[str, List[TradeRecord]] = {}
+    by_strat: dict[str, list[TradeRecord]] = {}
     for t in trades:
         sid = t.strategy_id or "default"
         by_strat.setdefault(sid, []).append(t)

@@ -4,8 +4,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import date, time
-from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Optional, Set
+from typing import Any
 
 from v4.adapters.common.transport import IWsTransport
 from v4.adapters.kis.kr_spot.bar_accumulator import BarAccumulator
@@ -38,7 +39,7 @@ class _WebsocketsTransport(IWsTransport):
             return bool(self._conn.open)
         return getattr(getattr(self._conn, "state", None), "name", "") == "OPEN" or getattr(self._conn, "state", None) == 1
 
-    async def connect(self, url: str, headers: Optional[Dict[str, str]] = None) -> None:
+    async def connect(self, url: str, headers: dict[str, str] | None = None) -> None:
         import websockets
         self._conn = await websockets.connect(url, ping_interval=30, ping_timeout=10)
 
@@ -65,21 +66,21 @@ class KisKrSpotFeed(IRealtimeFeedPort):
         self,
         profile: AccountProfile,
         *,
-        token_mgr: Optional[KisTokenManager] = None,
-        ws_factory: Optional[Callable[[], IWsTransport]] = None,
-        broker: Optional[IBrokerPort] = None,
-        clock: Optional[IClock] = None,
-        condition_search: Optional[IConditionSearchPort] = None,
-        telemetry: Optional[KisTelemetry] = None,
-        nxt_symbols: Optional[Set[str]] = None,
-        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
+        token_mgr: KisTokenManager | None = None,
+        ws_factory: Callable[[], IWsTransport] | None = None,
+        broker: IBrokerPort | None = None,
+        clock: IClock | None = None,
+        condition_search: IConditionSearchPort | None = None,
+        telemetry: KisTelemetry | None = None,
+        nxt_symbols: set[str] | None = None,
+        nxt_file: str | None = "data/metadata/nxt_symbols.json",
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        session_end_time: Optional[time] = None,
+        session_end_time: time | None = None,
         poll_interval_sec: float = 0.0,
         housekeeping_interval_sec: float = 1.0,
         reconnect_delay_sec: float = 3.0,
-        venue: Optional[KisVenueResolver] = None,
+        venue: KisVenueResolver | None = None,
     ) -> None:
         self.profile = profile
         self.endpoints = KisEndpoints.for_env(profile.env)
@@ -101,14 +102,14 @@ class KisKrSpotFeed(IRealtimeFeedPort):
         self._subscriptions: OrderedDict[str, str] = OrderedDict()
         self._sub_lock = asyncio.Lock()
         self._accumulator = BarAccumulator(market_open_time=market_open_time)
-        self._queue: asyncio.Queue[Optional[MarketEvent]] = asyncio.Queue()
-        self._ws: Optional[IWsTransport] = None
+        self._queue: asyncio.Queue[MarketEvent | None] = asyncio.Queue()
+        self._ws: IWsTransport | None = None
         self._running = False
         self._started = False
         self._connected_once = False
-        self._tasks: List[asyncio.Task[Any]] = []
-        self._aes_key: Optional[str] = None
-        self._aes_iv: Optional[str] = None
+        self._tasks: list[asyncio.Task[Any]] = []
+        self._aes_key: str | None = None
+        self._aes_iv: str | None = None
         self.connection_state: str = "DISCONNECTED"
         self.last_msg_mono: float = 0.0
 
@@ -120,11 +121,11 @@ class KisKrSpotFeed(IRealtimeFeedPort):
     def is_connected(self) -> bool:
         return bool(self._ws is not None and self._ws.is_connected)
 
-    def active_symbols(self) -> List[str]:
+    def active_symbols(self) -> list[str]:
         return list(self._subscriptions.keys())
 
-    def _protected_symbols(self) -> Set[str]:
-        protected: Set[str] = set()
+    def _protected_symbols(self) -> set[str]:
+        protected: set[str] = set()
         if self.broker is None:
             return protected
         for sym, pos in self.broker.get_positions().items():
@@ -135,7 +136,7 @@ class KisKrSpotFeed(IRealtimeFeedPort):
                 protected.add(pend.symbol)
         return protected
 
-    def _resolve_tr_id(self, symbol: str, venue_hint: Optional[Mapping[str, Any]], is_nxt: Optional[bool]) -> str:
+    def _resolve_tr_id(self, symbol: str, venue_hint: Mapping[str, Any] | None, is_nxt: bool | None) -> str:
         hint_nxt = is_nxt
         if hint_nxt is None and venue_hint is not None:
             if "is_nxt" in venue_hint:
@@ -165,7 +166,7 @@ class KisKrSpotFeed(IRealtimeFeedPort):
             await self._send_ws_sub(symbol, tr_id, "2", approval_key)
 
     async def subscribe(
-        self, symbol: str, venue_hint: Optional[Mapping[str, Any]] = None, *, is_nxt: Optional[bool] = None,
+        self, symbol: str, venue_hint: Mapping[str, Any] | None = None, *, is_nxt: bool | None = None,
     ) -> bool:
         async with self._sub_lock:
             if symbol in self._subscriptions:
@@ -235,7 +236,7 @@ class KisKrSpotFeed(IRealtimeFeedPort):
         from v4.adapters.kis.kr_spot.ws_session import handle_ws_raw_message
         await handle_ws_raw_message(self, raw)
 
-    async def stream_events(self, start_date: Optional[date] = None, end_date: Optional[date] = None) -> AsyncIterator[MarketEvent]:
+    async def stream_events(self, start_date: date | None = None, end_date: date | None = None) -> AsyncIterator[MarketEvent]:
         if not self._started:
             await self.start()
         try:

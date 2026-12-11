@@ -4,8 +4,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time as pytime
-from datetime import datetime, time
-from typing import Any, Optional
+from datetime import datetime
+from typing import Any
 
 from v4.adapters.kis.kr_spot.feed_parser import (
     parse_execution_notice,
@@ -160,7 +160,7 @@ async def run_ws_loop(feed: Any) -> None:
 
 
 async def run_pulse_and_watchdog_loop(feed: Any) -> None:
-    last_min_key: Optional[datetime] = None
+    last_min_key: datetime | None = None
     last_poll_mono, last_hk_mono = 0.0, 0.0
     while feed._running:
         try:

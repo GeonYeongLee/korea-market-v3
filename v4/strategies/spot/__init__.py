@@ -22,7 +22,7 @@ def build_combined_spot_blueprints(
     max_gap: float | None = None,
     max_mae: float | None = None,
     **kwargs: Any,
-) -> Tuple[SpotStrategyBlueprint, SpotStrategyBlueprint]:
+) -> tuple[SpotStrategyBlueprint, SpotStrategyBlueprint]:
     return (
         build_kr_all_weather_blueprint(
             execution_mode=execution_mode,

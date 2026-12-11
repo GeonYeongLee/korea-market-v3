@@ -7,11 +7,20 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import datetime, time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from v4.candidate_gate import process_condition_candidates, run_screener_window
 from v4.forming_bar import update_forming_bar
-from v4.models import BarCloseEvent, ExitSignal, MinuteBar, MinutePulseEvent, OrderStatus, Position, TickEvent, shift_from_0900
+from v4.models import (
+    BarCloseEvent,
+    ExitSignal,
+    MinuteBar,
+    MinutePulseEvent,
+    OrderStatus,
+    Position,
+    TickEvent,
+    shift_from_0900,
+)
 
 if TYPE_CHECKING:
     from v4.runner import UnifiedTradingRunner
@@ -56,7 +65,7 @@ async def unsubscribe_if_idle(runner: UnifiedTradingRunner, symbol: str) -> None
         await runner.feed.unsubscribe(symbol)
 
 
-async def prepare_exit_position(runner: UnifiedTradingRunner, sym: str, pos: Position) -> Optional[Position]:
+async def prepare_exit_position(runner: UnifiedTradingRunner, sym: str, pos: Position) -> Position | None:
     """Cancels any pending buy on `sym` before submitting an exit order."""
     if sym in runner.strategy._pending_buy_symbols:
         await runner.broker.cancel_pending(sym)
@@ -75,7 +84,7 @@ async def _sync_and_drain(runner: UnifiedTradingRunner) -> None:
 
 async def _submit_exit_signal(
     runner: UnifiedTradingRunner, sym: str, pos: Position, sig: ExitSignal,
-    fallback_price: Optional[float], dt: datetime, *, cancel_pending_sells: bool = False,
+    fallback_price: float | None, dt: datetime, *, cancel_pending_sells: bool = False,
 ) -> bool:
     if sym in runner.strategy._pending_sell_symbols:
         if not cancel_pending_sells:
@@ -196,7 +205,7 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
             await runner.executor.submit_entry_order(sym, forming_bar, entry_sig)
 
 
-def _merge_bar0_ref_bar(bar: MinuteBar, fb: Optional[MinuteBar], pos: Position, bar_min: datetime) -> MinuteBar:
+def _merge_bar0_ref_bar(bar: MinuteBar, fb: MinuteBar | None, pos: Position, bar_min: datetime) -> MinuteBar:
     """Preserves true minute open/high/low/volume/turnover from forming_bar or entry ref_bar on Bar 0 close."""
     src_o = src_h = src_l = src_to = 0.0
     src_v = 0

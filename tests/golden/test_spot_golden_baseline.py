@@ -1,10 +1,10 @@
 """Phase 0 Golden Baseline tests locking exact Korean Spot outputs before refactoring."""
 from __future__ import annotations
 
-from argparse import Namespace
 import json
+from argparse import Namespace
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -22,9 +22,9 @@ REAL_DAILY_FILE = REAL_DATA_ROOT / "dataset_2y" / "daily_bars_2y.parquet"
 REAL_NXT_FILE = REAL_DATA_ROOT / "metadata" / "nxt_symbols.json"
 
 
-def serialize_summary(summary: Any) -> Dict[str, Any]:
+def serialize_summary(summary: Any) -> dict[str, Any]:
     """Serializes spot PerformanceSummary normalizing tzinfo only at comparison boundary."""
-    trades: List[Dict[str, Any]] = []
+    trades: list[dict[str, Any]] = []
     for t in summary.trades:
         trades.append({
             "strategy_id": t.strategy_id,

@@ -4,22 +4,23 @@ Verifies 10 hard safety & zero-lookahead invariants deterministically on synthet
 """
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from typing import List
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
 from rich.table import Table
 
-from v4.models import AccountBalance, OrderRequest, OrderSide, OrderStatus, OrderType
-from v4.nq.backtester import run_nq_backtest
-from v4.nq.broker import FuturesBacktestBroker
-from v4.nq.data_loader import compute_causal_features
-from v4.nq.models import NqQuadConfig, allocate_nq_mnq_contracts
-from v4.nq.strategies import NqQuadAlphaStrategy
-from v4.risk import DailyRiskGuard
+from v4.core.assets import Currency
+from v4.core.models import AccountBalance, OrderRequest, OrderSide, OrderType
+from v4.core.ports.risk import DailyRiskGuard
+from v4.engines.futures.fast_backtester import run_nq_backtest
+from v4.engines.futures.models import allocate_nq_mnq_contracts
+from v4.strategies.futures.nq_quad_alpha import (
+    NqQuadAlphaStrategy,
+    NqQuadConfig,
+    compute_causal_features,
+)
 
 
 @dataclass
@@ -33,7 +34,7 @@ class NqAuditCheck:
 @dataclass
 class NqAuditReport:
     strategy_name: str
-    checks: List[NqAuditCheck] = field(default_factory=list)
+    checks: list[NqAuditCheck] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -145,7 +146,7 @@ class NqContractAuditor:
         # 2. Pre-09:45 ORB NaN Isolation
         pre_o15 = feat_full.loc[feat_full["time_str"] < "09:45", ["open15_high", "open15_low"]]
         o15_clean = bool(pre_o15.isna().all().all())
-        e1_l, e1_s = strat.e1.evaluate_vectorized(feat_full)
+        e1_l, e1_s = strat.engines[0].evaluate_vectorized(feat_full)
         pre_e1_fires = int(((e1_l | e1_s) & (feat_full["time_str"].values < "09:45")).sum())
         report.checks.append(NqAuditCheck(
             "Lookahead", "2. Pre-09:45 ORB NaN Isolation",
@@ -185,7 +186,7 @@ class NqContractAuditor:
         ))
 
         # 5. Zero Friday Weekend Overnight Holds
-        e4_l, e4_s = strat.e4.evaluate_vectorized(feat_full)
+        e4_l, e4_s = strat.engines[3].evaluate_vectorized(feat_full)
         fri_on = int(((e4_l | e4_s) & (feat_full["dow_cme"].values == 4)).sum())
         report.checks.append(NqAuditCheck(
             "Risk", "5. Zero Friday Weekend Overnight Holds",
@@ -276,10 +277,10 @@ class NqContractAuditor:
         ))
 
         # 10. Daily Circuit Breaker Blocks Entries & Permits Reduce-Only Exits
-        guard = DailyRiskGuard(max_daily_loss=2200.0, max_consecutive_losses=999)
+        guard = DailyRiskGuard(currency=Currency.USD, max_daily_loss=2200.0, max_consecutive_losses=999)
         guard.on_day_open(datetime(2025, 2, 3).date())
         guard.on_trade_completed(-2300.0)
-        bal = AccountBalance(total_equity=47_700.0, cash=47_700.0)
+        bal = AccountBalance(total_equity=47_700.0, cash=47_700.0, currency=Currency.USD)
         req_entry = OrderRequest(symbol="MNQ", side=OrderSide.BUY, order_type=OrderType.MARKET, quantity=5, asset_class="US_FUTURE", is_entry=True, reduce_only=False)
         req_exit = OrderRequest(symbol="MNQ", side=OrderSide.SELL, order_type=OrderType.MARKET, quantity=5, asset_class="US_FUTURE", is_entry=False, reduce_only=True)
         cb_ok = guard.is_circuit_broken and (not guard.validate_order(req_entry, bal)) and guard.validate_order(req_exit, bal)

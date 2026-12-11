@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from v4.adapters.common._symbol_filter import is_valid_krx_common_stock
@@ -29,7 +29,7 @@ class KisKrSpotScreenerAdapter(IScreenerPort):
         self,
         client: KisKrSpotClient,
         market_data: KisKrSpotMarketDataAdapter,
-        venue: Optional[KisVenueResolver] = None,
+        venue: KisVenueResolver | None = None,
         *,
         top_quote_limit: int = 20,
     ) -> None:
@@ -37,9 +37,9 @@ class KisKrSpotScreenerAdapter(IScreenerPort):
         self.market_data = market_data
         self.venue = venue or market_data.venue
         self.top_quote_limit = int(top_quote_limit)
-        self._daily_60d_cache: Dict[tuple[str, str], float] = {}
+        self._daily_60d_cache: dict[tuple[str, str], float] = {}
 
-    async def _resolve_prev_60d_high(self, symbol: str, features: Dict[str, Any], trade_date_str: str) -> float:
+    async def _resolve_prev_60d_high(self, symbol: str, features: dict[str, Any], trade_date_str: str) -> float:
         feat = features.get(symbol)
         if feat is not None and feat.prev_60d_high > 0.0:
             return feat.prev_60d_high
@@ -63,13 +63,13 @@ class KisKrSpotScreenerAdapter(IScreenerPort):
         self._daily_60d_cache[key] = val
         return val
 
-    async def scan_universe(self, as_of: datetime, max_candidates: int = 30) -> List[ScreenerCandidate]:
+    async def scan_universe(self, as_of: datetime, max_candidates: int = 30) -> list[ScreenerCandidate]:
         as_of_kst = _ensure_kst(as_of)
         raw_items = await self.client.get_volume_rank("0000", "3", "UN", "0000101101")
         if not raw_items:
             return []
 
-        filtered: List[tuple[str, str, float, float]] = []
+        filtered: list[tuple[str, str, float, float]] = []
         for item in raw_items:
             sym = str(item.get("mksc_shrn_iscd") or item.get("stck_shrn_iscd") or "").strip().zfill(6)
             name = str(item.get("hts_kor_isnm") or "").strip()
@@ -88,7 +88,7 @@ class KisKrSpotScreenerAdapter(IScreenerPort):
 
         features = await self.market_data.get_symbol_features(as_of_kst.date())
         date_str = as_of_kst.strftime("%Y%m%d")
-        out: List[ScreenerCandidate] = []
+        out: list[ScreenerCandidate] = []
         for sym, name, to_val, cp_hint in filtered[:max_scan]:
             if len(out) >= limit:
                 break

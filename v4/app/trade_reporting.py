@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import csv
 import os
-from typing import Dict, List, Optional
 
 from rich.console import Console
 from rich.panel import Panel
@@ -22,10 +21,10 @@ from v4.core.assets import Currency
 from v4.core.models import TradeRecord
 
 
-def load_symbol_map(market_map_path: str = "data/metadata/market_map.json") -> Dict[str, str]:
+def load_symbol_map(market_map_path: str = "data/metadata/market_map.json") -> dict[str, str]:
     """Builds `{symbol: name}` lookup from an explicit metadata JSON file."""
     data = load_market_map(market_map_path)
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     for code, entry in data.items():
         if isinstance(entry, dict):
             out[str(code)] = str(entry.get("name", ""))
@@ -35,8 +34,8 @@ def load_symbol_map(market_map_path: str = "data/metadata/market_map.json") -> D
 
 
 def render_trades_table(
-    trades: List[TradeRecord],
-    symbol_map: Optional[Dict[str, str]] = None,
+    trades: list[TradeRecord],
+    symbol_map: dict[str, str] | None = None,
     max_display: int = 50,
     *,
     currency: Currency = Currency.KRW,
@@ -81,9 +80,9 @@ def render_trades_table(
 
 
 def export_trades_to_csv(
-    trades: List[TradeRecord],
+    trades: list[TradeRecord],
     csv_path: str,
-    symbol_map: Optional[Dict[str, str]] = None,
+    symbol_map: dict[str, str] | None = None,
     *,
     market_map_path: str = "data/metadata/market_map.json",
 ) -> str:
@@ -123,13 +122,13 @@ def export_trades_to_csv(
 
 
 def save_backtest_reports(
-    trades: List[TradeRecord],
+    trades: list[TradeRecord],
     strat_name: str,
     start_date: str,
     end_date: str,
     mode: str,
-    custom_csv_path: Optional[str] = None,
-    console: Optional[Console] = None,
+    custom_csv_path: str | None = None,
+    console: Console | None = None,
     *,
     reports_dir: str = "reports",
 ) -> str:
@@ -147,9 +146,9 @@ def save_backtest_reports(
 
 
 def render_strategy_attribution(
-    out: Console, trades: List[TradeRecord], capital: float, label: str = "Strategy Attribution", currency: Currency = Currency.KRW,
+    out: Console, trades: list[TradeRecord], capital: float, label: str = "Strategy Attribution", currency: Currency = Currency.KRW,
 ) -> None:
-    by_strat: Dict[str, List[TradeRecord]] = {}
+    by_strat: dict[str, list[TradeRecord]] = {}
     for t in trades:
         by_strat.setdefault(t.strategy_id or "default", []).append(t)
     if len(by_strat) <= 1:

@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time as pytime
 from datetime import datetime, time
-from typing import Any, Optional
+from typing import Any
 
 from core.telemetry import telemetry
 from v4.adapters.kis.feed_parser import (
@@ -158,7 +158,7 @@ async def run_ws_loop(feed: Any, websockets_mod: Any) -> None:
 
 async def run_pulse_and_watchdog_loop(feed: Any) -> None:
     """Emits minute-boundary/poll/housekeeping pulses, flushes quiet bars, and triggers 30s silence reconnect."""
-    last_min_key: Optional[datetime] = None
+    last_min_key: datetime | None = None
     last_poll_mono = 0.0
     last_housekeep_mono = 0.0
     while feed._running:

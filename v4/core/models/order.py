@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Union
 
 
 class OrderSide(str, Enum):
@@ -36,9 +36,9 @@ class EntrySignal:
     collar_cap_price: float
     target_notional: float = 10_000_000.0
     reason: str = "MORNING_BREAKOUT"
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     order_type: OrderType = OrderType.LIMIT
-    exchange: Optional[str] = None
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
     side: OrderSide = OrderSide.BUY
@@ -49,13 +49,13 @@ class ExitSignal:
     symbol: str
     dt: datetime
     order_type: OrderType = OrderType.MARKET
-    target_price: Optional[float] = None
+    target_price: float | None = None
     reason: str = "STOP_LOSS"
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    exchange: Optional[str] = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
-    side: Optional[OrderSide] = None
+    side: OrderSide | None = None
 
 
 @dataclass(slots=True)
@@ -64,18 +64,18 @@ class OrderRequest:
     side: OrderSide
     order_type: OrderType
     quantity: int
-    price: Optional[float] = None
+    price: float | None = None
     tag: str = ""
-    created_at: Optional[datetime] = None
+    created_at: datetime | None = None
     client_order_id: str = ""
-    exchange: Optional[str] = None
+    exchange: str | None = None
     is_auction: bool = False
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
     is_entry: bool = True
     reduce_only: bool = False
-    stop_price: Optional[float] = None
-    oco_group: Optional[str] = None
+    stop_price: float | None = None
+    oco_group: str | None = None
 
 
 @dataclass(slots=True)
@@ -86,7 +86,7 @@ class OrderEvent:
     status: OrderStatus
     filled_price: float = 0.0
     filled_quantity: int = 0
-    dt: Optional[datetime] = None
+    dt: datetime | None = None
     unfilled_quantity: int = 0
     cum_filled_quantity: int = 0
     requested_price: float = 0.0
@@ -94,7 +94,7 @@ class OrderEvent:
     commission: float = 0.0
     tax: float = 0.0
     net_pnl: float = 0.0
-    submitted_at: Optional[datetime] = None
+    submitted_at: datetime | None = None
     client_order_id: str = ""
     message: str = ""
     tag: str = ""
@@ -107,13 +107,13 @@ class OrderEvent:
 class FuturesContext:
     session_date: str
     bars_since_exit: int
-    daily_counts: Dict[str, int]
+    daily_counts: dict[str, int]
     daily_pnl: float
     has_open_position: bool
     supports_native_stop: bool = False
     supports_modify_stop: bool = False
     supports_oco: bool = False
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,12 +125,12 @@ class EntryIntent:
     max_hold: int
     eod_time: str
     allow_overnight: bool = False
-    decay_start: Optional[int] = None
+    decay_start: int | None = None
     decay_floor: float = 1.0
     risk_budget: float = 0.0
     max_equiv: int = 1
     order_type: OrderType = OrderType.MARKET
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +148,7 @@ class UpdateStopAction:
 class ExitIntent:
     reason: str
     order_type: OrderType = OrderType.MARKET
-    limit_price: Optional[float] = None
+    limit_price: float | None = None
 
 
 FuturesAction = Union[HoldAction, UpdateStopAction, ExitIntent]
@@ -158,6 +158,6 @@ FuturesAction = Union[HoldAction, UpdateStopAction, ExitIntent]
 class VectorizedSignalBatch:
     """Generic batch signal container returned by `IVectorizedFuturesStrategy.evaluate_vectorized`."""
 
-    indices: Tuple[int, ...]
-    intents: Tuple[EntryIntent, ...]
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    indices: tuple[int, ...]
+    intents: tuple[EntryIntent, ...]
+    metadata: dict[str, Any] = field(default_factory=dict)

@@ -6,14 +6,14 @@ Smart Step-Up Super Leader holding, and 15:21 Hard Timeout liquidation.
 from __future__ import annotations
 
 from datetime import date, datetime, time
-from typing import Any, Dict, Optional
+from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import IExitComponent
 from v4.models import ExecutionMode, ExitSignal, MinuteBar, OrderType, Position, TickEvent
 
 
-def make_ref_bar_dict(bar: MinuteBar, prior_atr20_pct: Optional[float] = None) -> Dict[str, Any]:
+def make_ref_bar_dict(bar: MinuteBar, prior_atr20_pct: float | None = None) -> dict[str, Any]:
     """Builds standardized Bar 0 reference metadata dict for Phase 2 center-SL & volume-cliff."""
     return {
         "open": bar.open,
@@ -50,7 +50,7 @@ class AllWeatherExitV4(IExitComponent):
         volume_cliff_enabled: bool = False,
         hard_timeout: time = time(15, 21),
         execution_mode: ExecutionMode = "pessimistic",
-        ambiguity_mode: Optional[ExecutionMode] = None,
+        ambiguity_mode: ExecutionMode | None = None,
         use_dynamic_targets: bool = True,
         enable_bar0_bar_sl: bool = True,
     ) -> None:
@@ -83,7 +83,7 @@ class AllWeatherExitV4(IExitComponent):
         current_date: date,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        execution_mode: Optional[ExecutionMode] = None,
+        execution_mode: ExecutionMode | None = None,
     ) -> None:
         if execution_mode is not None:
             self.execution_mode = execution_mode
@@ -126,7 +126,7 @@ class AllWeatherExitV4(IExitComponent):
         position.stop_loss_price = max(position.stop_loss_price, new_sl)
         position.take_profit_price = round_to_krx_tick(position.avg_price * (1.0 + eff_tp), side="SELL", round_mode="ceil")
 
-    def elevate_to_phase2(self, position: Position, ref_bar: Optional[MinuteBar] = None) -> None:
+    def elevate_to_phase2(self, position: Position, ref_bar: MinuteBar | None = None) -> None:
         """Syncs completed Bar 0 ref_bar metadata and elevates Phase 1 -> Phase 2 monotonically."""
         if ref_bar is not None:
             position.metadata["ref_bar"] = make_ref_bar_dict(ref_bar, position.metadata.get("prior_atr20_pct"))
@@ -143,7 +143,7 @@ class AllWeatherExitV4(IExitComponent):
             target_sl = floor_sl
         position.stop_loss_price = max(position.stop_loss_price, target_sl)
 
-    def _evaluate_stop_loss(self, position: Position, current_low: float, current_dt: datetime) -> Optional[ExitSignal]:
+    def _evaluate_stop_loss(self, position: Position, current_low: float, current_dt: datetime) -> ExitSignal | None:
         if position.stop_loss_price <= 0.0 or current_low > position.stop_loss_price:
             return None
         if position.phase == 1:
@@ -158,10 +158,10 @@ class AllWeatherExitV4(IExitComponent):
     def _evaluate_take_profit(
         self,
         position: Position,
-        bar: Optional[MinuteBar],
+        bar: MinuteBar | None,
         current_high: float,
         current_dt: datetime,
-    ) -> Optional[ExitSignal]:
+    ) -> ExitSignal | None:
         tp_price = position.take_profit_price
         if tp_price <= 0.0:
             tp_price = round_to_krx_tick(position.avg_price * (1.0 + self.tp_target_pct), side="SELL", round_mode="ceil")
@@ -192,9 +192,9 @@ class AllWeatherExitV4(IExitComponent):
     def evaluate_exit(
         self,
         position: Position,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-    ) -> Optional[ExitSignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
         current_price = tick.price if tick is not None else (bar.close if bar is not None else position.current_price)
         current_low = tick.price if tick is not None else (bar.low if bar is not None else position.current_price)
         current_high = tick.price if tick is not None else (bar.high if bar is not None else position.current_price)
@@ -234,8 +234,7 @@ class AllWeatherExitV4(IExitComponent):
                 return self._evaluate_stop_loss(position, check_price, current_dt)
             return self._evaluate_stop_loss(position, current_low, current_dt)
 
-        if current_high > position.high_water_mark:
-            position.high_water_mark = current_high
+        position.high_water_mark = max(position.high_water_mark, current_high)
 
         # 4. Optional Phase 3 Volume Cliff (Bar 1 only)
         if self.volume_cliff_enabled and bar is not None and position.phase == 2 and position.metadata.get("bars_held") == 1:

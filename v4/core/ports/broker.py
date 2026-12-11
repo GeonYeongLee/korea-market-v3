@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
-from datetime import date, datetime
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from datetime import date, datetime
+from typing import Any
 
 from v4.core.models.market import ExecutionMode, MinuteBar, TickEvent
 from v4.core.models.order import OrderEvent, OrderRequest, OrderSide, OrderType
@@ -17,7 +18,7 @@ from v4.core.models.portfolio import (
 )
 from v4.core.ports.store import IPositionStore
 
-ExecutionCallback = Callable[[OrderEvent], Union[None, Awaitable[None]]]
+ExecutionCallback = Callable[[OrderEvent], None | Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,16 +55,16 @@ class IBrokerPort(ABC):
     def get_balance(self) -> AccountBalance: ...
 
     @abstractmethod
-    def get_positions(self) -> Dict[str, Position]: ...
+    def get_positions(self) -> dict[str, Position]: ...
 
     @abstractmethod
-    def get_position(self, symbol: str) -> Optional[Position]: ...
+    def get_position(self, symbol: str) -> Position | None: ...
 
     @abstractmethod
-    def get_pending_orders(self) -> List[OrderEvent]: ...
+    def get_pending_orders(self) -> list[OrderEvent]: ...
 
     @abstractmethod
-    def get_completed_trades(self) -> List[TradeRecord]: ...
+    def get_completed_trades(self) -> list[TradeRecord]: ...
 
     @abstractmethod
     def on_execution_event(self, cb: ExecutionCallback) -> None: ...
@@ -89,12 +90,12 @@ class IBrokerPort(ABC):
     def set_execution_mode(self, mode: ExecutionMode) -> None:
         return None
 
-    def set_sim_tp_hint(self, symbol: str, tp_price: Optional[float]) -> None:
+    def set_sim_tp_hint(self, symbol: str, tp_price: float | None) -> None:
         return None
 
     def resolve_contract(
-        self, symbol_root: str, as_of: Optional[Union[date, datetime]] = None
-    ) -> Tuple[str, str]:
+        self, symbol_root: str, as_of: date | datetime | None = None
+    ) -> tuple[str, str]:
         return symbol_root, ""
 
     def record_external_fill(
@@ -103,7 +104,7 @@ class IBrokerPort(ABC):
         req: OrderRequest,
         fill_px: float,
         dt: datetime,
-        fill_qty: Optional[int] = None,
+        fill_qty: int | None = None,
     ) -> OrderEvent:
         raise NotImplementedError("record_external_fill is not implemented")
 
@@ -117,38 +118,38 @@ class IBrokerPort(ABC):
     async def stop(self) -> None: ...
 
     @abstractmethod
-    async def check_connectivity(self) -> Tuple[bool, str]: ...
+    async def check_connectivity(self) -> tuple[bool, str]: ...
 
     @abstractmethod
     async def submit_order(self, req: OrderRequest) -> OrderEvent: ...
 
     @abstractmethod
     async def cancel_order(
-        self, order_id: str, symbol: str = "", qty: Optional[int] = None
+        self, order_id: str, symbol: str = "", qty: int | None = None
     ) -> bool: ...
 
     @abstractmethod
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]: ...
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]: ...
 
-    async def submit_oco_orders(self, orders: Sequence[OrderRequest]) -> List[OrderEvent]:
+    async def submit_oco_orders(self, orders: Sequence[OrderRequest]) -> list[OrderEvent]:
         raise NotImplementedError("OCO orders are not supported by this broker")
 
     async def modify_order(
         self,
         order_id: str,
         symbol: str = "",
-        new_price: Optional[float] = None,
-        new_stop_price: Optional[float] = None,
-        new_qty: Optional[int] = None,
+        new_price: float | None = None,
+        new_stop_price: float | None = None,
+        new_qty: int | None = None,
     ) -> OrderEvent:
         raise NotImplementedError("Order modification is not supported by this broker")
 
-    async def sync_open_orders(self) -> List[OrderEvent]:
+    async def sync_open_orders(self) -> list[OrderEvent]:
         return list(self.get_pending_orders())
 
     async def query_remote_positions(self) -> RemotePositionSummary:
-        long_q: Dict[str, int] = {}
-        short_q: Dict[str, int] = {}
+        long_q: dict[str, int] = {}
+        short_q: dict[str, int] = {}
         for sym, pos in self.get_positions().items():
             if pos.quantity <= 0:
                 continue
@@ -159,18 +160,18 @@ class IBrokerPort(ABC):
         return RemotePositionSummary(query_ok=True, long_qty=long_q, short_qty=short_q)
 
     async def reconcile_positions(
-        self, position_store: Optional[IPositionStore] = None
-    ) -> Dict[str, Position]:
+        self, position_store: IPositionStore | None = None
+    ) -> dict[str, Position]:
         positions = self.get_positions()
         if position_store is not None:
             return position_store.reconcile_with_broker_positions(positions)
         return positions
 
-    async def is_order_still_open(self, order_id: str, symbol: str = "") -> Tuple[bool, bool]:
+    async def is_order_still_open(self, order_id: str, symbol: str = "") -> tuple[bool, bool]:
         still = any(o.order_id == order_id for o in self.get_pending_orders())
         return True, still
 
-    async def lookup_order_fill(self, order_id: str, symbol: str = "") -> Optional[OrderEvent]:
+    async def lookup_order_fill(self, order_id: str, symbol: str = "") -> OrderEvent | None:
         return None
 
     async def settle_delay(self, seconds: float) -> None:
@@ -178,7 +179,7 @@ class IBrokerPort(ABC):
 
     async def emergency_kill_switch(
         self, reason: str = "EMERGENCY_KILL_SWITCH"
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Default Fail-Closed emergency flatten procedure."""
         self._lock_new_entries(reason)
         pending = await self.sync_open_orders()
@@ -198,7 +199,7 @@ class IBrokerPort(ABC):
             if (not q_ok) or still_open:
                 uncancelled.add(pend.symbol)
 
-        flattened: List[str] = []
+        flattened: list[str] = []
         for sym, pos in list(self.get_positions().items()):
             if pos.quantity <= 0 or sym in uncancelled:
                 continue

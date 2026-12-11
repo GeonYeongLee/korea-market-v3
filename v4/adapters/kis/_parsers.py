@@ -3,7 +3,7 @@ Shared defensive scalar parsers for KIS REST/WebSocket payloads.
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 
 def safe_float(val: Any, default: float = 0.0) -> float:
@@ -28,7 +28,7 @@ def safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
-def parse_optional_float(raw: Any) -> Optional[float]:
+def parse_optional_float(raw: Any) -> float | None:
     """Parses `raw` as float, returning `None` on None, empty string, or parse error."""
     if raw is None or str(raw).strip() == "":
         return None

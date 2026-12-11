@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import time
-from typing import Optional, Tuple
 
 from v4.core.assets import AssetClass, Currency, RoundingMode
 from v4.core.models.order import OrderSide, OrderType
@@ -32,7 +31,7 @@ def get_krx_tick_size(price: float) -> int:
 def round_to_krx_tick(
     price: float,
     side: str = "BUY",
-    round_mode: Optional[str] = None,
+    round_mode: str | None = None,
 ) -> int:
     """Rounds `price` to valid KRX integer tick (`floor` for passive BUY, `ceil` for passive SELL)."""
     if price <= 0.0 or not math.isfinite(price):
@@ -88,13 +87,13 @@ class KrxEquityMarketRules(IMarketRules):
 
     def compute_fees(
         self, side: OrderSide, exec_price: float, quantity: int, venue: str = ""
-    ) -> Tuple[float, float]:
+    ) -> tuple[float, float]:
         notional = self.notional_value(exec_price, quantity)
         return notional * self.commission_rate, (notional * self.tax_rate if side == OrderSide.SELL else 0.0)
 
     def default_sessions(
         self, market_open: time = time(9, 0), market_close: time = time(15, 30)
-    ) -> Tuple[SessionWindow, ...]:
+    ) -> tuple[SessionWindow, ...]:
         wins = []
         if market_open == time(9, 0):
             wins.append(SessionWindow("NXT_PREMARKET", "NXT", time(8, 0), time(8, 50), allowed_order_types=(OrderType.LIMIT,)))

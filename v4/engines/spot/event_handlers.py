@@ -4,12 +4,11 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import datetime, time, timedelta
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from v4.core.models import (
     BarCloseEvent,
     ExitSignal,
-    MinuteBar,
     MinutePulseEvent,
     OrderStatus,
     Position,
@@ -36,7 +35,7 @@ def resolve_condition_seq(market_open_time: time, dt: datetime) -> str:
     return "0" if (dt.hour * 60 + dt.minute) <= open_min + 1 else "1"
 
 
-def can_poll_conditions(runner: "SpotTradingRunner", dt: datetime) -> bool:
+def can_poll_conditions(runner: SpotTradingRunner, dt: datetime) -> bool:
     return (
         runner.strategy.discovery_mode == DiscoveryMode.CONDITION_SEARCH
         and not runner.strategy.is_daily_trading_completed
@@ -46,7 +45,7 @@ def can_poll_conditions(runner: "SpotTradingRunner", dt: datetime) -> bool:
     )
 
 
-def entry_blocked(runner: "SpotTradingRunner", symbol: str) -> bool:
+def entry_blocked(runner: SpotTradingRunner, symbol: str) -> bool:
     return (
         runner.strategy.is_daily_trading_completed
         or runner.strategy.current_slot_notional <= 0.0
@@ -56,7 +55,7 @@ def entry_blocked(runner: "SpotTradingRunner", symbol: str) -> bool:
     )
 
 
-async def unsubscribe_if_idle(runner: "SpotTradingRunner", symbol: str) -> None:
+async def unsubscribe_if_idle(runner: SpotTradingRunner, symbol: str) -> None:
     root_broker = getattr(runner.broker, "inner", runner.broker)
     pos = root_broker.get_position(symbol)
     has_pending = symbol in runner.strategy._pending_entry_symbols or any(
@@ -66,7 +65,7 @@ async def unsubscribe_if_idle(runner: "SpotTradingRunner", symbol: str) -> None:
         await runner.feed.unsubscribe(symbol)
 
 
-async def prepare_exit_position(runner: "SpotTradingRunner", sym: str, pos: Position) -> Optional[Position]:
+async def prepare_exit_position(runner: SpotTradingRunner, sym: str, pos: Position) -> Position | None:
     if sym in runner.strategy._pending_entry_symbols:
         await runner.broker.cancel_pending(sym)
         await runner.executor.drain_order_events()
@@ -74,7 +73,7 @@ async def prepare_exit_position(runner: "SpotTradingRunner", sym: str, pos: Posi
     return pos
 
 
-async def _sync_and_drain(runner: "SpotTradingRunner") -> None:
+async def _sync_and_drain(runner: SpotTradingRunner) -> None:
     try:
         await runner.broker.sync_open_orders()
         await runner.executor.drain_order_events()
@@ -83,8 +82,8 @@ async def _sync_and_drain(runner: "SpotTradingRunner") -> None:
 
 
 async def _submit_exit_signal(
-    runner: "SpotTradingRunner", sym: str, pos: Position, sig: ExitSignal,
-    fallback_price: Optional[float], dt: datetime, *, cancel_pending_exits: bool = False,
+    runner: SpotTradingRunner, sym: str, pos: Position, sig: ExitSignal,
+    fallback_price: float | None, dt: datetime, *, cancel_pending_exits: bool = False,
 ) -> bool:
     if sym in runner.strategy._pending_exit_symbols:
         if not cancel_pending_exits:
@@ -106,7 +105,7 @@ async def _submit_exit_signal(
     return ret is not None and ret.status != OrderStatus.REJECTED
 
 
-async def handle_minute_pulse(runner: "SpotTradingRunner", ev: MinutePulseEvent) -> None:
+async def handle_minute_pulse(runner: SpotTradingRunner, ev: MinutePulseEvent) -> None:
     runner.clock.sync_time(ev.dt)
     await runner.executor.cancel_stale_entry_orders(ev.dt)
 
@@ -174,7 +173,7 @@ async def handle_minute_pulse(runner: "SpotTradingRunner", ev: MinutePulseEvent)
         )
 
 
-async def handle_tick(runner: "SpotTradingRunner", tick: TickEvent) -> None:
+async def handle_tick(runner: SpotTradingRunner, tick: TickEvent) -> None:
     runner.clock.sync_time(tick.dt)
     runner.broker.on_tick(tick)
     is_premarket_tick = tick.time < runner._market_open_time
@@ -217,7 +216,7 @@ async def handle_tick(runner: "SpotTradingRunner", tick: TickEvent) -> None:
             await runner.executor.submit_entry_order(sym, forming_bar, entry_sig)
 
 
-async def handle_bar_close(runner: "SpotTradingRunner", ev: BarCloseEvent) -> None:
+async def handle_bar_close(runner: SpotTradingRunner, ev: BarCloseEvent) -> None:
     bar = ev.bar
     runner.clock.sync_time(ev.dt)
     runner.broker.on_bar(bar)

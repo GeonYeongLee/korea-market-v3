@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from v4.core.models.portfolio import AccountBalance, Position, TradeRecord
 
@@ -23,19 +23,19 @@ class EngineDescriptor:
     asset_class: str
     broker_name: str
     is_simulated: bool
-    symbols: Tuple[str, ...] = ()
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    symbols: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class EngineRunSummary:
     plugin_id: str
     market_kind: MarketKind
-    trades: List[TradeRecord]
+    trades: list[TradeRecord]
     total_net_pnl: float
     trade_count: int
-    open_positions: Dict[str, Position]
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    open_positions: dict[str, Position]
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class ITradingEnginePlugin(ABC):
@@ -49,18 +49,18 @@ class ITradingEnginePlugin(ABC):
     async def run(
         self,
         *,
-        start_date: Optional[date] = None,
-        end_date: Optional[date] = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> EngineRunSummary: ...
 
     @abstractmethod
     def request_stop(self) -> None: ...
 
     @abstractmethod
-    def get_positions(self) -> Dict[str, Position]: ...
+    def get_positions(self) -> dict[str, Position]: ...
 
     @abstractmethod
-    def get_completed_trades(self) -> List[TradeRecord]: ...
+    def get_completed_trades(self) -> list[TradeRecord]: ...
 
     @abstractmethod
     def get_balance(self) -> AccountBalance: ...

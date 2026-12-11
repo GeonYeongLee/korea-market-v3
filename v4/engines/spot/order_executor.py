@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime, time
-from typing import Callable, Dict, List, Optional, Set
 
 from v4.core.models import (
     EntrySignal,
@@ -41,9 +41,9 @@ class SpotOrderExecutor:
         clock: IClock,
         risk_guard: IRiskGuard,
         stale_entry_timeout_sec: float = 45.0,
-        unsubscribe_if_idle: Optional[Callable[[str], object]] = None,
-        audit_sink: Optional[IAuditSink] = None,
-        position_store: Optional[IPositionStore] = None,
+        unsubscribe_if_idle: Callable[[str], object] | None = None,
+        audit_sink: IAuditSink | None = None,
+        position_store: IPositionStore | None = None,
     ) -> None:
         self.strategy = strategy
         self.broker = broker
@@ -52,13 +52,13 @@ class SpotOrderExecutor:
         self.stale_entry_timeout_sec = stale_entry_timeout_sec
         self._unsubscribe_if_idle = unsubscribe_if_idle
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
-        self.position_store: Optional[IPositionStore] = position_store
+        self.position_store: IPositionStore | None = position_store
 
         self._order_queue: asyncio.Queue[OrderEvent] = asyncio.Queue()
-        self._entry_submit_times: Dict[str, datetime] = {}
-        self._auction_order_ids: Set[str] = set()
-        self._reserved_entry_notional: Dict[str, float] = {}
-        self._terminal_order_ids: Set[str] = set()
+        self._entry_submit_times: dict[str, datetime] = {}
+        self._auction_order_ids: set[str] = set()
+        self._reserved_entry_notional: dict[str, float] = {}
+        self._terminal_order_ids: set[str] = set()
         self.broker.on_execution_event(self._enqueue_order_event)
 
     def reset_day(self) -> None:
@@ -88,8 +88,8 @@ class SpotOrderExecutor:
                 if asyncio.iscoroutine(res):
                     await res
 
-    async def drain_order_events(self) -> List[OrderEvent]:
-        drained: List[OrderEvent] = []
+    async def drain_order_events(self) -> list[OrderEvent]:
+        drained: list[OrderEvent] = []
         while not self._order_queue.empty():
             ev = self._order_queue.get_nowait()
             drained.append(ev)
@@ -103,7 +103,7 @@ class SpotOrderExecutor:
     def _is_duplicate_terminal(self, ev: OrderEvent) -> bool:
         return bool(ev.order_id) and ev.order_id in self._terminal_order_ids
 
-    def _reconcile_submit_result(self, ret: OrderEvent, drained: List[OrderEvent]) -> bool:
+    def _reconcile_submit_result(self, ret: OrderEvent, drained: list[OrderEvent]) -> bool:
         already_handled = any(self._matches_event(ev, ret) for ev in drained) or self._is_duplicate_terminal(ret)
         if ret.status != OrderStatus.PENDING and not already_handled:
             self._process_order_event(ret)
@@ -167,8 +167,8 @@ class SpotOrderExecutor:
         return cancelled_any
 
     async def submit_entry_order(
-        self, symbol: str, ref_bar: Optional[MinuteBar], signal: EntrySignal
-    ) -> Optional[Position]:
+        self, symbol: str, ref_bar: MinuteBar | None, signal: EntrySignal
+    ) -> Position | None:
         bal = self.broker.get_balance()
         reserved = sum(self._reserved_entry_notional.values())
         avail_cash = max(0.0, bal.cash - reserved) if bal is not None else None
@@ -251,15 +251,15 @@ class SpotOrderExecutor:
         self,
         symbol: str,
         quantity: int,
-        price: Optional[float],
+        price: float | None,
         tag: str,
         dt: datetime,
         *,
         order_type: OrderType = OrderType.MARKET,
-        exchange: Optional[str] = None,
+        exchange: str | None = None,
         is_auction: bool = False,
-        side: Optional[OrderSide] = None,
-    ) -> Optional[OrderEvent]:
+        side: OrderSide | None = None,
+    ) -> OrderEvent | None:
         bal = self.broker.get_balance()
         if side is None:
             pos = self.broker.get_position(symbol)

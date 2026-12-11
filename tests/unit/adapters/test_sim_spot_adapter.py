@@ -5,8 +5,6 @@ import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import pytest
-
 from v4.adapters.sim.spot import SimClock, SimSpotBrokerAdapter, SimSpotRealtimeFeed
 from v4.core.models import (
     MinuteBar,

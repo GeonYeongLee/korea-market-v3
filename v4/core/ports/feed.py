@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import date, datetime
-from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Sequence, Union
+from typing import Any
 
 from v4.core.models.market import (
     ConditionCandidate,
@@ -23,10 +24,10 @@ class IMarketDataPort(ABC):
     async def get_session_schedule(self, d: date) -> SessionSchedule: ...
 
     @abstractmethod
-    async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]: ...
+    async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]: ...
 
     @abstractmethod
-    async def get_prev_closes(self, d: date) -> Dict[str, float]: ...
+    async def get_prev_closes(self, d: date) -> dict[str, float]: ...
 
 
 class IScreenerPort(ABC):
@@ -35,7 +36,7 @@ class IScreenerPort(ABC):
     @abstractmethod
     async def scan_universe(
         self, as_of: datetime, max_candidates: int = 30
-    ) -> List[ScreenerCandidate]: ...
+    ) -> list[ScreenerCandidate]: ...
 
 
 class IConditionSearchPort(ABC):
@@ -51,17 +52,17 @@ class IConditionSearchPort(ABC):
     @abstractmethod
     async def poll_candidates(
         self, as_of: datetime, seq: str = "0"
-    ) -> List[ConditionCandidate]: ...
+    ) -> list[ConditionCandidate]: ...
 
     @abstractmethod
     async def get_intraday_snapshot(
         self, symbol: str, as_of: datetime
-    ) -> Optional[IntradaySnapshot]: ...
+    ) -> IntradaySnapshot | None: ...
 
     @abstractmethod
     async def get_recent_minute_bars(
         self, symbol: str, as_of: datetime, limit: int = 30
-    ) -> List[MinuteBar]: ...
+    ) -> list[MinuteBar]: ...
 
 
 class IRealtimeFeedPort(ABC):
@@ -78,15 +79,15 @@ class IRealtimeFeedPort(ABC):
 
     @abstractmethod
     async def subscribe(
-        self, symbol: str, venue_hint: Optional[Mapping[str, Any]] = None
+        self, symbol: str, venue_hint: Mapping[str, Any] | None = None
     ) -> bool: ...
 
     async def subscribe_many(
         self,
         symbols: Sequence[str],
-        venue_hints: Optional[Mapping[str, Mapping[str, Any]]] = None,
-    ) -> Dict[str, bool]:
-        results: Dict[str, bool] = {}
+        venue_hints: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> dict[str, bool]:
+        results: dict[str, bool] = {}
         hints = venue_hints or {}
         for sym in symbols:
             results[sym] = await self.subscribe(sym, venue_hint=hints.get(sym))
@@ -96,11 +97,11 @@ class IRealtimeFeedPort(ABC):
     async def unsubscribe(self, symbol: str) -> None: ...
 
     @abstractmethod
-    def active_symbols(self) -> List[str]: ...
+    def active_symbols(self) -> list[str]: ...
 
     @abstractmethod
     def stream_events(
-        self, start_date: Optional[date] = None, end_date: Optional[date] = None
+        self, start_date: date | None = None, end_date: date | None = None
     ) -> AsyncIterator[MarketEvent]: ...
 
     async def fetch_history(
@@ -108,8 +109,8 @@ class IRealtimeFeedPort(ABC):
         symbol: str,
         lookback_bars: int,
         bar_interval: str = "1m",
-        as_of: Optional[Union[date, datetime]] = None,
-    ) -> List[MinuteBar]:
+        as_of: date | datetime | None = None,
+    ) -> list[MinuteBar]:
         raise NotImplementedError("Historical bar fetch is not supported by this feed")
 
 
@@ -124,8 +125,8 @@ class IContractRollableFeed(IRealtimeFeedPort):
 
     @abstractmethod
     async def refresh_contract_if_rolled(
-        self, as_of: Optional[date] = None
-    ) -> List[str]: ...
+        self, as_of: date | None = None
+    ) -> list[str]: ...
 
     def supports_rollover_rewarm(self) -> bool:
         return False

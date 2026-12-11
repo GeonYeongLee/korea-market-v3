@@ -16,11 +16,12 @@ if sys.platform == "win32":
         pass
 
 import argparse
+
 from rich.console import Console
 from rich.panel import Panel
 
-from core.logging import setup_logger
 from audit.universal_auditor import UniversalStrategyAuditor
+from core.logging import setup_logger
 
 console = Console()
 logger = setup_logger()
@@ -78,7 +79,7 @@ def cmd_review_failures() -> None:
     """Prints the Failure & Lessons checklist for quick review."""
     path = os.path.join(os.path.dirname(__file__), "docs", "00_FAILURES_AND_LESSONS.md")
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             console.print(f.read())
     else:
         console.print("[red]docs/00_FAILURES_AND_LESSONS.md not found![/red]")
@@ -110,22 +111,22 @@ def cmd_check_live(args: argparse.Namespace) -> None:
 
 
 def cmd_nq_backtest(args: argparse.Namespace) -> None:
-    from v4.nq.cli import cmd_nq_backtest as _run
+    from v4.app.cli_futures import cmd_nq_backtest as _run
     _run(args, console=console)
 
 
 def cmd_nq_audit() -> None:
-    from v4.nq.cli import cmd_nq_audit as _run
+    from v4.app.cli_futures import cmd_nq_audit as _run
     _run(console=console)
 
 
 def cmd_nq_check_live(args: argparse.Namespace) -> None:
-    from v4.nq.cli import cmd_nq_check_live as _run
+    from v4.app.cli_futures import cmd_nq_check_live as _run
     _run(args)
 
 
 def cmd_nq_live(args: argparse.Namespace) -> None:
-    from v4.nq.cli import cmd_nq_live as _run
+    from v4.app.cli_futures import cmd_nq_live as _run
     _run(args, console=console)
 
 

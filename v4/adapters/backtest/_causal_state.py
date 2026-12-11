@@ -5,7 +5,6 @@ Maintains strictly point-in-time (`<= minute_dt`) premarket and regular-session 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Dict, List, Optional, Set
 
 from v4.adapters.backtest.parquet_loader import DayBarIndex
 from v4.models import MinuteBar
@@ -15,26 +14,26 @@ class CausalDayState:
     """Incremental causal state accumulator over a `DayBarIndex`."""
 
     def __init__(self) -> None:
-        self.current_date: Optional[date] = None
-        self.day_idx: Optional[DayBarIndex] = None
+        self.current_date: date | None = None
+        self.day_idx: DayBarIndex | None = None
         self.cursor_min_idx: int = 0
-        self.current_min: Optional[datetime] = None
+        self.current_min: datetime | None = None
 
-        self.day_open: Dict[str, float] = {}
-        self.krx_day_low: Dict[str, float] = {}
-        self.krx_day_high: Dict[str, float] = {}
-        self.prior_low_before_min: Dict[str, float] = {}
-        self.last_reg_min: Dict[str, datetime] = {}
-        self.cum_turnover: Dict[str, float] = {}
-        self.cum_volume: Dict[str, int] = {}
-        self.pm_low: Dict[str, float] = {}
-        self.pm_turnover: Dict[str, float] = {}
-        self.latest_price: Dict[str, float] = {}
-        self.latest_reg_price: Dict[str, float] = {}
-        self.reg_bars_by_sym: Dict[str, List[MinuteBar]] = {}
-        self.min_reg_syms: Dict[datetime, Set[str]] = {}
+        self.day_open: dict[str, float] = {}
+        self.krx_day_low: dict[str, float] = {}
+        self.krx_day_high: dict[str, float] = {}
+        self.prior_low_before_min: dict[str, float] = {}
+        self.last_reg_min: dict[str, datetime] = {}
+        self.cum_turnover: dict[str, float] = {}
+        self.cum_volume: dict[str, int] = {}
+        self.pm_low: dict[str, float] = {}
+        self.pm_turnover: dict[str, float] = {}
+        self.latest_price: dict[str, float] = {}
+        self.latest_reg_price: dict[str, float] = {}
+        self.reg_bars_by_sym: dict[str, list[MinuteBar]] = {}
+        self.min_reg_syms: dict[datetime, set[str]] = {}
 
-    def reset(self, trade_date: date, day_idx: Optional[DayBarIndex]) -> None:
+    def reset(self, trade_date: date, day_idx: DayBarIndex | None) -> None:
         self.current_date = trade_date
         self.day_idx = day_idx
         self.cursor_min_idx = 0
@@ -50,7 +49,7 @@ class CausalDayState:
     def ingest_minute(self, day_idx: DayBarIndex, m_dt: datetime) -> None:
         start, end = day_idx.get_minute_range(m_dt)
         m_open = day_idx.market_open_time
-        reg_syms: Optional[Set[str]] = None
+        reg_syms: set[str] | None = None
 
         for i in range(start, end):
             sym = day_idx.syms[i]

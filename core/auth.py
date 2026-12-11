@@ -4,15 +4,16 @@ Handles OAuth 2.0 Access Token & WebSocket Approval Key with atomic file caching
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import hashlib
 import os
 import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
+
 import requests
 
 from config.settings import Settings, settings
@@ -27,13 +28,13 @@ class TokenManager:
     Includes atomic writes and in-process lock synchronization to prevent file corruption.
     """
 
-    def __init__(self, cfg: Optional[Settings] = None):
+    def __init__(self, cfg: Settings | None = None):
         self.cfg = cfg or settings
         self.cache_dir = self.cfg.token_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._cached_token: Optional[str] = None
-        self._cached_token_expires_at: Optional[datetime] = None
-        self._cached_approval_key: Optional[str] = None
+        self._cached_token: str | None = None
+        self._cached_token_expires_at: datetime | None = None
+        self._cached_approval_key: str | None = None
         self._lock = threading.Lock()
 
     def _get_key_hash(self) -> str:
@@ -44,7 +45,7 @@ class TokenManager:
     def _token_cache_file(self) -> Path:
         return self.cache_dir / f"token_{self.cfg.env}_{self._get_key_hash()}.json"
 
-    def _atomic_write_json(self, file_path: Path, data: Dict[str, Any]) -> None:
+    def _atomic_write_json(self, file_path: Path, data: dict[str, Any]) -> None:
         """Atomically writes JSON payload using temporary file replacement."""
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         temp_file = file_path.with_suffix(f".tmp.{os.getpid()}_{time.time_ns()}")
@@ -109,7 +110,7 @@ class TokenManager:
                 raise RuntimeError(f"KIS Token response did not contain access_token: {data}")
 
             expires_in = data.get("expires_in", 86400)
-            
+
             # Parse expiration string if provided, else compute from expires_in
             expired_str = data.get("access_token_token_expired")
             if expired_str:
@@ -124,13 +125,13 @@ class TokenManager:
             logger.info(f"[{self.cfg.env.upper()}] Successfully issued new token, expires at {expires_at}")
             return access_token
 
-    def _load_cached_token(self) -> Optional[str]:
+    def _load_cached_token(self) -> str | None:
         cache_path = self._token_cache_file
         if not cache_path.exists():
             return None
 
         try:
-            with open(cache_path, "r", encoding="utf-8") as f:
+            with open(cache_path, encoding="utf-8") as f:
                 data = json.load(f)
 
             expires_at_str = data.get("expires_at")

@@ -7,10 +7,16 @@ and `IbkrFuturesBrokerAdapter` while enforcing discrete NQ/MNQ specs and reduce-
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
 
-from v4.adapters._broker_common import update_position_mtm
-from v4.models import (
+from v4.adapters.common._broker_common import update_position_mtm
+from v4.core.assets import (
+    MNQ_COMM_SIDE,
+    MNQ_POINT_VALUE,
+    NQ_COMM_SIDE,
+    NQ_POINT_VALUE,
+    FuturesContractSpec,
+)
+from v4.core.models import (
     AccountBalance,
     OrderEvent,
     OrderRequest,
@@ -19,16 +25,34 @@ from v4.models import (
     Position,
     TradeRecord,
 )
-from v4.nq.models import (
-    MNQ_COMM_SIDE,
-    MNQ_POINT_VALUE,
-    NQ_COMM_SIDE,
-    NQ_POINT_VALUE,
-    FuturesContractSpec,
-)
+
+__all__ = [
+    "MNQ_COMM_SIDE",
+    "MNQ_POINT_VALUE",
+    "NQ_COMM_SIDE",
+    "NQ_POINT_VALUE",
+    "FuturesContractSpec",
+    "apply_futures_fill",
+    "cme_contract_spec",
+    "compute_futures_balance",
+    "round_futures_tick",
+    "update_futures_mtm",
+]
 
 
-def cme_contract_spec(symbol: str, contract_spec: Optional[FuturesContractSpec] = None) -> Tuple[float, float]:
+def round_futures_tick(
+    price: float, tick_size: float = 0.25, side: str = "BUY", round_mode: str | None = None
+) -> float:
+    from v4.core.assets import RoundingMode
+    from v4.core.rules.cme_futures import FixedTickFuturesMarketRules
+
+    mode = RoundingMode.ADVERSE if round_mode is None else RoundingMode(round_mode.upper())
+    return FixedTickFuturesMarketRules(tick_size_val=float(tick_size)).round_price(
+        float(price), side=side, mode=mode
+    )
+
+
+def cme_contract_spec(symbol: str, contract_spec: FuturesContractSpec | None = None) -> tuple[float, float]:
     """Returns `(point_value, commission_per_side)`, stripping any `strategy_id:` prefix."""
     base = symbol.rsplit(":", 1)[-1].strip().upper()
     if contract_spec is not None:
@@ -41,18 +65,18 @@ def cme_contract_spec(symbol: str, contract_spec: Optional[FuturesContractSpec] 
 
 
 def update_futures_mtm(
-    positions: Dict[str, Position],
-    latest_prices: Dict[str, float],
+    positions: dict[str, Position],
+    latest_prices: dict[str, float],
     symbol: str,
     price: float,
-    high: Optional[float] = None,
-    low: Optional[float] = None,
-    contract_spec: Optional[FuturesContractSpec] = None,
+    high: float | None = None,
+    low: float | None = None,
+    contract_spec: FuturesContractSpec | None = None,
 ) -> None:
     """Updates mark-to-market price for `symbol` and contract-month-qualified legs."""
     latest_prices[symbol] = price
     update_position_mtm(positions, symbol, price, high=high, low=low)
-    roots: List[str] = ["NQ", "MNQ"]
+    roots: list[str] = ["NQ", "MNQ"]
     if contract_spec is not None:
         roots = [contract_spec.primary_root.upper()]
         if contract_spec.micro_root:
@@ -67,7 +91,7 @@ def update_futures_mtm(
 def compute_futures_balance(
     cash: float,
     initial_capital: float,
-    positions: Dict[str, Position],
+    positions: dict[str, Position],
 ) -> AccountBalance:
     unrealized = sum(
         p.direction * (p.current_price - p.avg_price) * p.quantity * p.contract_multiplier
@@ -82,8 +106,8 @@ def compute_futures_balance(
 
 
 def apply_futures_fill(
-    positions: Dict[str, Position],
-    completed_trades: List[TradeRecord],
+    positions: dict[str, Position],
+    completed_trades: list[TradeRecord],
     cash: float,
     realized_pnl: float,
     trade_seq: int,
@@ -91,9 +115,9 @@ def apply_futures_fill(
     req: OrderRequest,
     fill_px: float,
     dt: datetime,
-    fill_qty: Optional[int] = None,
-    contract_spec: Optional[FuturesContractSpec] = None,
-) -> Tuple[OrderEvent, float, float, int]:
+    fill_qty: int | None = None,
+    contract_spec: FuturesContractSpec | None = None,
+) -> tuple[OrderEvent, float, float, int]:
     """
     Applies a verified futures fill against `positions` cleanly.
     Returns `(OrderEvent, new_cash, new_realized_pnl, new_trade_seq)`.

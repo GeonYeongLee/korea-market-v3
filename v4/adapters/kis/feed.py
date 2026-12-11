@@ -9,8 +9,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
+from collections.abc import AsyncIterator
 from datetime import date, time
-from typing import Any, AsyncIterator, List, Optional, Set
+from typing import Any
 
 import websockets
 
@@ -39,18 +40,18 @@ class KisRealtimeFeed(IRealtimeFeedPort):
 
     def __init__(
         self,
-        cfg: Optional[Settings] = None,
-        token_mgr: Optional[TokenManager] = None,
-        broker: Optional[IBrokerPort] = None,
-        clock: Optional[IClock] = None,
-        nxt_symbols: Optional[Set[str]] = None,
-        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
+        cfg: Settings | None = None,
+        token_mgr: TokenManager | None = None,
+        broker: IBrokerPort | None = None,
+        clock: IClock | None = None,
+        nxt_symbols: set[str] | None = None,
+        nxt_file: str | None = "data/metadata/nxt_symbols.json",
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
-        session_end_time: Optional[time] = None,
+        session_end_time: time | None = None,
         poll_interval_sec: float = 0.0,
         housekeeping_interval_sec: float = 1.0,
-        venue: Optional[KisVenueResolver] = None,
+        venue: KisVenueResolver | None = None,
     ) -> None:
         self.cfg = cfg or settings
         self.token_mgr = token_mgr or TokenManager(self.cfg)
@@ -66,12 +67,12 @@ class KisRealtimeFeed(IRealtimeFeedPort):
         self._subscriptions: OrderedDict[str, str] = OrderedDict()  # symbol -> H0UNCNT0 | H0STCNT0
         self._sub_lock = asyncio.Lock()
         self._accumulator = BarAccumulator(market_open_time=market_open_time)
-        self._queue: asyncio.Queue[Optional[MarketEvent]] = asyncio.Queue()
+        self._queue: asyncio.Queue[MarketEvent | None] = asyncio.Queue()
         self._ws: Any = None
         self._running = False
-        self._tasks: List[asyncio.Task[Any]] = []
-        self._aes_key: Optional[str] = None
-        self._aes_iv: Optional[str] = None
+        self._tasks: list[asyncio.Task[Any]] = []
+        self._aes_key: str | None = None
+        self._aes_iv: str | None = None
         self.connection_state: str = "DISCONNECTED"
         self.last_msg_mono: float = 0.0
 
@@ -89,11 +90,11 @@ class KisRealtimeFeed(IRealtimeFeedPort):
             return self._ws.state == 1 or getattr(self._ws.state, "name", "") == "OPEN"
         return True
 
-    def active_symbols(self) -> List[str]:
+    def active_symbols(self) -> list[str]:
         return list(self._subscriptions.keys())
 
-    def _protected_symbols(self) -> Set[str]:
-        protected: Set[str] = set()
+    def _protected_symbols(self) -> set[str]:
+        protected: set[str] = set()
         if self.broker is None:
             return protected
         for sym, pos in self.broker.get_positions().items():
@@ -104,7 +105,7 @@ class KisRealtimeFeed(IRealtimeFeedPort):
                 protected.add(pend.symbol)
         return protected
 
-    def _resolve_tr_id(self, symbol: str, is_nxt: Optional[bool]) -> str:
+    def _resolve_tr_id(self, symbol: str, is_nxt: bool | None) -> str:
         if is_nxt is not None:
             return "H0UNCNT0" if is_nxt else "H0STCNT0"
         return self.venue.ws_tr_id(symbol)
@@ -126,7 +127,7 @@ class KisRealtimeFeed(IRealtimeFeedPort):
             approval_key = await asyncio.to_thread(self.token_mgr.get_approval_key)
             await self._send_ws_sub(symbol, tr_id, "2", approval_key)
 
-    async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
+    async def subscribe(self, symbol: str, is_nxt: bool | None = None) -> bool:
         """Idempotently subscribes `symbol` (`H0UNCNT0` for NXT, `H0STCNT0` for non-NXT) within 40-slot cap."""
         async with self._sub_lock:
             if symbol in self._subscriptions:
@@ -201,7 +202,7 @@ class KisRealtimeFeed(IRealtimeFeedPort):
     async def _pulse_and_watchdog_loop(self) -> None:
         await run_pulse_and_watchdog_loop(self)
 
-    async def stream_events(self, start_date: Optional[date] = None, end_date: Optional[date] = None) -> AsyncIterator[MarketEvent]:
+    async def stream_events(self, start_date: date | None = None, end_date: date | None = None) -> AsyncIterator[MarketEvent]:
         await self.start()
         while self._running or not self._queue.empty():
             ev = await self._queue.get()

@@ -7,7 +7,7 @@ from dataclasses import asdict, fields
 from datetime import datetime
 from pathlib import Path
 from threading import RLock
-from typing import Any, Dict, Optional
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from v4.adapters.common.atomic_io import atomic_write_json
@@ -22,7 +22,7 @@ def _ledger_key(symbol: str, strategy_id: str = "") -> str:
     return f"{strategy_id}:{symbol}" if strategy_id else f":{symbol}"
 
 
-def _parse_entry_dt(raw_val: Any, default_tz: Optional[ZoneInfo]) -> Optional[datetime]:
+def _parse_entry_dt(raw_val: Any, default_tz: ZoneInfo | None) -> datetime | None:
     if isinstance(raw_val, str) and raw_val:
         try:
             dt = datetime.fromisoformat(raw_val)
@@ -37,7 +37,7 @@ def _parse_entry_dt(raw_val: Any, default_tz: Optional[ZoneInfo]) -> Optional[da
     return dt
 
 
-def _deserialize_position(raw: Dict[str, Any], default_tz: Optional[ZoneInfo]) -> Position:
+def _deserialize_position(raw: dict[str, Any], default_tz: ZoneInfo | None) -> Position:
     data = {k: raw[k] for k in _POS_FIELDS if k in raw}
     data["entry_dt"] = _parse_entry_dt(data.get("entry_dt"), default_tz)
     if isinstance(data.get("metadata"), dict):
@@ -52,13 +52,13 @@ class JsonPositionStore(IPositionStore):
         self,
         path: str | Path = "runtime/default/positions_ledger.json",
         *,
-        default_tz: Optional[ZoneInfo] = None,
+        default_tz: ZoneInfo | None = None,
     ) -> None:
         self.path = Path(path)
         self.default_tz = default_tz
         self._lock = RLock()
 
-    def load(self) -> Dict[str, Position]:
+    def load(self) -> dict[str, Position]:
         with self._lock:
             if not self.path.exists():
                 return {}
@@ -68,13 +68,13 @@ class JsonPositionStore(IPositionStore):
                 logger.warning("Failed to read position ledger %s: %s", self.path, exc)
                 return {}
             entries = raw.get("positions", {}) if isinstance(raw, dict) else {}
-            out: Dict[str, Position] = {}
+            out: dict[str, Position] = {}
             for key, item in entries.items():
                 if isinstance(item, dict) and item.get("symbol") and int(item.get("quantity", 0)) > 0:
                     out[str(key)] = _deserialize_position(item, self.default_tz)
             return out
 
-    def save(self, positions: Dict[str, Position]) -> None:
+    def save(self, positions: dict[str, Position]) -> None:
         with self._lock:
             payload = {
                 "positions": {
@@ -103,11 +103,11 @@ class JsonPositionStore(IPositionStore):
                 data.pop(k, None)
             self.save(data)
 
-    def reconcile_with_broker_positions(self, broker_positions: Dict[str, Position]) -> Dict[str, Position]:
+    def reconcile_with_broker_positions(self, broker_positions: dict[str, Position]) -> dict[str, Position]:
         """Restores `entry_dt`, `strategy_id`, and `metadata` onto authoritative broker holdings."""
         with self._lock:
             by_sym = {p.symbol: p for p in self.load().values()}
-            updated: Dict[str, Position] = {}
+            updated: dict[str, Position] = {}
             for sym, bpos in broker_positions.items():
                 if bpos.quantity <= 0:
                     continue
@@ -140,7 +140,7 @@ class JsonDailyStateStore(IDailyStateStore):
         self.path = Path(path)
         self._lock = RLock()
 
-    def load_state(self) -> Dict[str, Any]:
+    def load_state(self) -> dict[str, Any]:
         with self._lock:
             if not self.path.exists():
                 return {}
@@ -151,6 +151,6 @@ class JsonDailyStateStore(IDailyStateStore):
                 logger.warning("Failed to read daily state %s: %s", self.path, exc)
                 return {}
 
-    def save_state(self, state: Dict[str, Any]) -> None:
+    def save_state(self, state: dict[str, Any]) -> None:
         with self._lock:
             atomic_write_json(self.path, dict(state))

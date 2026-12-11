@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import os
 from datetime import date, time, timedelta
-from typing import Dict, Optional, Set, Tuple
 
 from v4.adapters.common.dynamic_features import DynamicFeatureProvider
 from v4.adapters.common.krx_symbols import load_nxt_symbol_set
+from v4.adapters.sim.spot._dates import list_trading_dates, parse_date_arg, resolve_data_dir
 from v4.adapters.sim.spot.feature_loader import (
     choose_cutoff,
     overlay_krx_regular_prev_closes,
@@ -18,7 +18,6 @@ from v4.adapters.sim.spot.parquet_loader import (
     CurrentDayStore,
     detect_session_times,
 )
-from v4.adapters.sim.spot._dates import list_trading_dates, parse_date_arg, resolve_data_dir
 from v4.core.models import SessionSchedule, SymbolFeatures
 from v4.core.ports import IMarketDataPort
 
@@ -28,13 +27,13 @@ class SimSpotMarketDataAdapter(IMarketDataPort):
 
     def __init__(
         self,
-        data_dir: Optional[str] = None,
+        data_dir: str | None = None,
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
-        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
-        start_date: Optional[date | str] = None,
-        end_date: Optional[date | str] = None,
-        feature_provider: Optional[DynamicFeatureProvider] = None,
-        day_store: Optional[CurrentDayStore] = None,
+        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        start_date: date | str | None = None,
+        end_date: date | str | None = None,
+        feature_provider: DynamicFeatureProvider | None = None,
+        day_store: CurrentDayStore | None = None,
         use_krx_regular_close: bool = True,
     ) -> None:
         self.data_dir = resolve_data_dir(data_dir)
@@ -46,20 +45,20 @@ class SimSpotMarketDataAdapter(IMarketDataPort):
 
         self._external_feature_provider = feature_provider is not None
         self.feature_provider = feature_provider or DynamicFeatureProvider(daily_file=daily_file)
-        self.nxt_symbols: Optional[Set[str]] = load_nxt_symbol_set(nxt_file)
+        self.nxt_symbols: set[str] | None = load_nxt_symbol_set(nxt_file)
 
-        self._prev_closes_by_date: Dict[str, Dict[str, float]] = {}
-        self._prev_60d_high_by_date: Dict[str, Dict[str, float]] = {}
-        self._daily_closes_by_date: Dict[str, Dict[str, float]] = {}
-        self._last_feat_date: Optional[date] = None
-        self._last_feat_dict: Optional[Dict[str, SymbolFeatures]] = None
-        self._session_bounds: Dict[date, Tuple[time, time]] = {}
-        self._loaded_cutoff: Optional[date] = None
+        self._prev_closes_by_date: dict[str, dict[str, float]] = {}
+        self._prev_60d_high_by_date: dict[str, dict[str, float]] = {}
+        self._daily_closes_by_date: dict[str, dict[str, float]] = {}
+        self._last_feat_date: date | None = None
+        self._last_feat_dict: dict[str, SymbolFeatures] | None = None
+        self._session_bounds: dict[date, tuple[time, time]] = {}
+        self._loaded_cutoff: date | None = None
         self._features_loaded: bool = False
-        self._all_trading_dates: Optional[list[date]] = None
-        self._krx_overlaid_dates: Set[date] = set()
+        self._all_trading_dates: list[date] | None = None
+        self._krx_overlaid_dates: set[date] = set()
 
-    def _apply_krx_regular_overlay(self, target_date: Optional[date] = None, full_range: bool = False) -> None:
+    def _apply_krx_regular_overlay(self, target_date: date | None = None, full_range: bool = False) -> None:
         if not self.use_krx_regular_close:
             return
         if self._all_trading_dates is None:
@@ -86,7 +85,7 @@ class SimSpotMarketDataAdapter(IMarketDataPort):
             )
             self._krx_overlaid_dates.update(processed)
 
-    def _ensure_loaded(self, target_date: Optional[date] = None) -> None:
+    def _ensure_loaded(self, target_date: date | None = None) -> None:
         need_reload = not self._features_loaded
         if (
             not need_reload
@@ -124,7 +123,7 @@ class SimSpotMarketDataAdapter(IMarketDataPort):
         self._loaded_cutoff = cutoff
         self._features_loaded = True
 
-    def _get_session_bounds(self, d: date) -> Tuple[time, time]:
+    def _get_session_bounds(self, d: date) -> tuple[time, time]:
         cached = self._session_bounds.get(d)
         if cached is not None:
             return cached
@@ -157,11 +156,11 @@ class SimSpotMarketDataAdapter(IMarketDataPort):
         self._ensure_loaded(d)
         return float(self._daily_closes_by_date.get(d.strftime("%Y-%m-%d"), {}).get(symbol, 0.0))
 
-    async def get_prev_closes(self, d: date) -> Dict[str, float]:
+    async def get_prev_closes(self, d: date) -> dict[str, float]:
         self._ensure_loaded(d)
         return dict(self._prev_closes_by_date.get(d.strftime("%Y-%m-%d"), {}))
 
-    async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
+    async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
         self._ensure_loaded(d)
         if self._last_feat_date == d and self._last_feat_dict is not None:
             return self._last_feat_dict
@@ -171,7 +170,7 @@ class SimSpotMarketDataAdapter(IMarketDataPort):
         prev_60d_highs = self._prev_60d_high_by_date.get(d_str, {})
         nxt = self.nxt_symbols
 
-        out: Dict[str, SymbolFeatures] = {}
+        out: dict[str, SymbolFeatures] = {}
         for sym, f in dyn_feats.items():
             nxt_flag = (sym in nxt) if nxt is not None else None
             out[sym] = SymbolFeatures(

@@ -20,7 +20,7 @@ def build_kr_anchor_overnight_blueprint(
     *,
     execution_mode: ExecutionMode = "pessimistic",
     capital: float = 10_000_000.0,
-    slots: Optional[int] = None,
+    slots: int | None = None,
     **_: Any,
 ) -> SpotStrategyBlueprint:
     base_slots = int(slots) if slots is not None else 2

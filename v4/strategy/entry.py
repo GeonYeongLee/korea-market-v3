@@ -6,7 +6,7 @@ and statutory KRX tick alignment.
 from __future__ import annotations
 
 from datetime import date, time
-from typing import Any, Dict, Optional, Set
+from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import IEntryComponent
@@ -44,14 +44,14 @@ class AllWeatherEntryV4(IEntryComponent):
         self.exhaustion_filter_ratio = exhaustion_filter_ratio
         self.shift_to_market_open = shift_to_market_open
 
-        self._day_open_prices: Dict[str, float] = {}
-        self._entered_symbols_today: Set[str] = set()
-        self._day_features: Dict[str, SymbolFeatures] = {}
+        self._day_open_prices: dict[str, float] = {}
+        self._entered_symbols_today: set[str] = set()
+        self._day_features: dict[str, SymbolFeatures] = {}
 
     def on_day_open(
         self,
         current_date: date,
-        features: Optional[Dict[str, SymbolFeatures]] = None,
+        features: dict[str, SymbolFeatures] | None = None,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
     ) -> None:
@@ -75,10 +75,10 @@ class AllWeatherEntryV4(IEntryComponent):
     def evaluate_entry(
         self,
         symbol: str,
-        bar: Optional[MinuteBar] = None,
-        tick: Optional[TickEvent] = None,
-        context_state: Optional[Dict[str, Any]] = None,
-    ) -> Optional[EntrySignal]:
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
         if self.target_notional <= 0.0 or (bar is None and tick is None):
             return None
         if symbol in self._entered_symbols_today:
@@ -139,9 +139,9 @@ class AllWeatherEntryV4(IEntryComponent):
     def _resolve_day_open(
         self,
         symbol: str,
-        bar: Optional[MinuteBar],
-        tick: Optional[TickEvent],
-        context_state: Optional[Dict[str, Any]],
+        bar: MinuteBar | None,
+        tick: TickEvent | None,
+        context_state: dict[str, Any] | None,
     ) -> float:
         if context_state and context_state.get("day_open"):
             val = float(context_state["day_open"])

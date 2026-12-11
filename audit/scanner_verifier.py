@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, List, Tuple
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from v4.core.models import MinuteBar
@@ -156,7 +156,7 @@ class ScannerContractVerifier:
     def verify_extreme_resilience(self, scanner: IScannerComponent) -> ContractCheckResult:
         d = date(2024, 10, 21)
         scanner.on_day_open(d)
-        extreme_cases: List[Tuple[str, MinuteBar]] = [
+        extreme_cases: list[tuple[str, MinuteBar]] = [
             ("Zero Open & Close", MinuteBar("EXTR_0", datetime(2024, 10, 21, 9, 1, tzinfo=KST), 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0)),
             ("Negative Turnover & Volume", MinuteBar("EXTR_NEG", datetime(2024, 10, 21, 9, 2, tzinfo=KST), 50000.0, 51000.0, 49000.0, 50000.0, -100, -500.0, 0.0)),
             ("Astronomical Turnover", MinuteBar("EXTR_BIG", datetime(2024, 10, 21, 9, 3, tzinfo=KST), 50000.0, 51000.0, 49000.0, 50000.0, 10000, 1e15, 1e15)),
@@ -180,7 +180,7 @@ class ScannerContractVerifier:
             message="Scanner safely handles division-by-zero, zero volume, negative and extreme numerical anomalies.",
         )
 
-    def run_all_checks(self, scanner: IScannerComponent) -> List[ContractCheckResult]:
+    def run_all_checks(self, scanner: IScannerComponent) -> list[ContractCheckResult]:
         return [
             self.verify_lookahead_zero(scanner),
             self.verify_permutation_invariance(scanner),

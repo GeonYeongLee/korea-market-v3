@@ -6,7 +6,6 @@ import asyncio
 import logging
 import sys
 from datetime import datetime, time, timedelta
-from typing import List, Optional
 
 from rich.console import Console
 from rich.panel import Panel
@@ -31,7 +30,12 @@ from v4.core.assets import Currency
 from v4.core.models import SessionSchedule
 from v4.core.ports import DailyRiskGuard
 from v4.core.registry import BrokerRegistry, FeedRegistry
-from v4.engines.spot import CompositeSpotStrategy, ScopedBrokerAdapter, SpotPortfolioCoordinator, SpotTradingRunner
+from v4.engines.spot import (
+    CompositeSpotStrategy,
+    ScopedBrokerAdapter,
+    SpotPortfolioCoordinator,
+    SpotTradingRunner,
+)
 
 logger = logging.getLogger("korea_market.v4.app.live_spot")
 
@@ -49,7 +53,7 @@ async def _wait_until_preopen(clock: KisLiveClock, target_open_time: time, out: 
 
 
 def _resolve_wake_target_time(
-    strategies: List[CompositeSpotStrategy], broker: KisKrSpotBroker, session: SessionSchedule, market_data: KisKrSpotMarketDataAdapter,
+    strategies: list[CompositeSpotStrategy], broker: KisKrSpotBroker, session: SessionSchedule, market_data: KisKrSpotMarketDataAdapter,
 ) -> time:
     pm_sids = {s.strategy_id for s in strategies if s.enable_premarket}
     if session.market_open_time != time(9, 0) or not pm_sids:
@@ -65,7 +69,7 @@ def _resolve_wake_target_time(
     return session.market_open_time
 
 
-async def run_v4_live_async(args: argparse.Namespace, console: Optional[Console] = None) -> None:
+async def run_v4_live_async(args: argparse.Namespace, console: Console | None = None) -> None:
     out = console or Console()
     discover_plugins()
     profile = resolve_account_profile(args, default_env="real", default_broker="kis_kr_spot")
@@ -142,7 +146,7 @@ async def run_v4_live_async(args: argparse.Namespace, console: Optional[Console]
             telemetry.close()
 
 
-def cmd_v4_live(args: argparse.Namespace, console: Optional[Console] = None) -> None:
+def cmd_v4_live(args: argparse.Namespace, console: Console | None = None) -> None:
     out = console or Console()
     if not getattr(args, "yes", False):
         out.print(Panel(

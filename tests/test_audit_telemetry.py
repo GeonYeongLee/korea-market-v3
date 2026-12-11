@@ -8,14 +8,10 @@ Verifies:
   4. Execution lifecycle logging with order fill slippage (KRW and bp) and latencies.
 """
 import json
-import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-from core.telemetry_writer import AsyncJsonLinesWriter, mask_sensitive_dict
 from core.telemetry import TelemetryManager
+from core.telemetry_writer import AsyncJsonLinesWriter, mask_sensitive_dict
 
 
 def test_mask_sensitive_dict():
@@ -54,7 +50,7 @@ def test_async_writer_non_blocking_and_flush(tmp_path):
     writer.flush()
     assert test_file.exists()
 
-    with open(test_file, "r", encoding="utf-8") as f:
+    with open(test_file, encoding="utf-8") as f:
         lines = [json.loads(line) for line in f]
 
     assert len(lines) == 10
@@ -99,7 +95,7 @@ def test_telemetry_live_api_and_ws_logging(tmp_path):
     tm.flush()
     assert tm.live_api_file.exists()
 
-    with open(tm.live_api_file, "r", encoding="utf-8") as f:
+    with open(tm.live_api_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) == 3
@@ -172,7 +168,7 @@ def test_telemetry_strategy_eval_logging(tmp_path):
     tm.flush()
     assert tm.live_strategy_eval_file.exists()
 
-    with open(tm.live_strategy_eval_file, "r", encoding="utf-8") as f:
+    with open(tm.live_strategy_eval_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) == 5
@@ -232,7 +228,7 @@ def test_telemetry_execution_lifecycle_and_slippage(tmp_path):
     tm.flush()
     assert tm.live_executions_file.exists()
 
-    with open(tm.live_executions_file, "r", encoding="utf-8") as f:
+    with open(tm.live_executions_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) == 3
@@ -267,7 +263,7 @@ def test_rest_client_telemetry_recording(tmp_path):
     telemetry.flush()
     assert telemetry.live_api_file.exists()
 
-    with open(telemetry.live_api_file, "r", encoding="utf-8") as f:
+    with open(telemetry.live_api_file, encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
 
     assert len(records) >= 1

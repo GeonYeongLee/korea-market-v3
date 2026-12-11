@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional
 
 from rich.logging import RichHandler
 
@@ -28,7 +27,7 @@ def setup_logger(name: str = "korea_market", level: str = "INFO") -> logging.Log
 
 def setup_account_logger(
     account_id: str,
-    log_dir: Optional[Path | str] = None,
+    log_dir: Path | str | None = None,
     level: str = "INFO",
 ) -> logging.Logger:
     """Creates an account-scoped logger writing optionally to `log_dir/runtime.log`."""
@@ -50,4 +49,3 @@ def setup_account_logger(
 def configure_account_logging(profile: AccountProfile, level: str = "INFO") -> logging.Logger:
     """Configures per-account console + file logging under ``profile.log_dir``."""
     return setup_account_logger(profile.account_id, log_dir=profile.log_dir, level=level)
-    return logger

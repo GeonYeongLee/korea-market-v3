@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any
 
 from config.loader import load_account_profile, synthesize_legacy_kis_profile
 from v4.adapters.common.atomic_io import OsFileLock
@@ -36,7 +37,7 @@ def discover_plugins(*, force: bool = False) -> None:
 
 
 def resolve_account_profile(
-    args: Optional[Any] = None,
+    args: Any | None = None,
     *,
     default_env: str = "vts",
     default_broker: str = "kis_kr_spot",
@@ -55,16 +56,16 @@ def resolve_account_profile(
 
 
 @contextmanager
-def acquire_runtime_locks(profile: AccountProfile, *, wait_timeout: float = 0.0) -> Iterator[List[OsFileLock]]:
+def acquire_runtime_locks(profile: AccountProfile, *, wait_timeout: float = 0.0) -> Iterator[list[OsFileLock]]:
     """Acquires per-profile process, account, and shared-endpoint OS file locks cleanly."""
     lock_dir = profile.state_dir
     ep_keys = [f"ep_{ep}.lock" for ep in sorted(endpoint_lock_keys(profile))]
-    lock_paths: Tuple[Path, ...] = (
+    lock_paths: tuple[Path, ...] = (
         profile.lock_path,
         lock_dir / f"{account_lock_key(profile)}.lock",
         *[lock_dir.parent / k for k in ep_keys],
     )
-    acquired: List[OsFileLock] = []
+    acquired: list[OsFileLock] = []
     try:
         for lp in lock_paths:
             lk = OsFileLock(lp, wait_timeout=wait_timeout)

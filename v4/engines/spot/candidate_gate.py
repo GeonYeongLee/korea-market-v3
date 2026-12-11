@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any
 
 from v4.core.models import (
     ConditionCandidate,
@@ -24,12 +25,12 @@ logger = logging.getLogger("korea_market.v4.engines.spot.candidate_gate")
 
 def resolve_venue_hint(
     symbol: str,
-    cand: Optional[ConditionCandidate],
-    snapshot: Optional[IntradaySnapshot],
-    features: Dict[str, SymbolFeatures],
-) -> Optional[Dict[str, Any]]:
+    cand: ConditionCandidate | None,
+    snapshot: IntradaySnapshot | None,
+    features: dict[str, SymbolFeatures],
+) -> dict[str, Any] | None:
     """Extracts vendor-neutral venue_metadata hint for feed subscription routing."""
-    hint: Dict[str, Any] = {}
+    hint: dict[str, Any] = {}
     feat = features.get(symbol)
     if feat is not None and feat.venue_metadata:
         hint.update(feat.venue_metadata)
@@ -41,9 +42,9 @@ def resolve_venue_hint(
 
 
 def _emit_gate(
-    audit_sink: Optional[IAuditSink], as_of: datetime, symbol: str, seq: str,
+    audit_sink: IAuditSink | None, as_of: datetime, symbol: str, seq: str,
     passed: bool, reason: str, day_open: float, regular_day_low: float,
-    cum_turnover: float, eff_min_to: float, venue_hint: Optional[Dict[str, Any]],
+    cum_turnover: float, eff_min_to: float, venue_hint: dict[str, Any] | None,
 ) -> None:
     if audit_sink is not None:
         audit_sink.emit(
@@ -54,7 +55,7 @@ def _emit_gate(
         )
 
 
-def _is_poll_aborted(strategy: CompositeSpotStrategy, should_abort: Optional[Callable[[], bool]]) -> bool:
+def _is_poll_aborted(strategy: CompositeSpotStrategy, should_abort: Callable[[], bool] | None) -> bool:
     return strategy.is_daily_trading_completed or bool(should_abort is not None and should_abort())
 
 
@@ -74,12 +75,12 @@ async def process_condition_candidates(
     strategy: CompositeSpotStrategy,
     condition_search: IConditionSearchPort,
     feed: IRealtimeFeedPort,
-    features: Dict[str, SymbolFeatures],
-    prev_closes: Dict[str, float],
+    features: dict[str, SymbolFeatures],
+    prev_closes: dict[str, float],
     as_of: datetime,
     seq: str,
-    audit_sink: Optional[IAuditSink] = None,
-    should_abort: Optional[Callable[[], bool]] = None,
+    audit_sink: IAuditSink | None = None,
+    should_abort: Callable[[], bool] | None = None,
 ) -> None:
     candidates = await condition_search.poll_candidates(as_of, seq=seq)
     if not candidates or _is_poll_aborted(strategy, should_abort):
@@ -89,7 +90,7 @@ async def process_condition_candidates(
     if audit_sink is not None:
         poll_sig = (eval_min, seq, tuple(c.symbol for c in candidates))
         if getattr(strategy, "_last_audit_poll_sig", None) != poll_sig:
-            setattr(strategy, "_last_audit_poll_sig", poll_sig)
+            strategy._last_audit_poll_sig = poll_sig
             audit_sink.emit("CANDIDATE_POLL", as_of, seq=seq, count=len(candidates), symbols=list(poll_sig[2]))
 
     for cand in candidates:
@@ -112,8 +113,8 @@ async def process_condition_candidates(
         eff_seq = cand.seq or seq
         fast_pass = cand.curr_bar_surge_ok is True
         eff_min_to = strategy.scanner.effective_min_turnover(sym)
-        snapshot: Optional[IntradaySnapshot] = None
-        recent_bars: Optional[List[MinuteBar]] = None
+        snapshot: IntradaySnapshot | None = None
+        recent_bars: list[MinuteBar] | None = None
 
         need_snapshot = (
             cand.day_open <= 0.0
@@ -204,7 +205,7 @@ async def process_condition_candidates(
                 await feed.unsubscribe(sym)
 
 
-async def run_screener_window(runner: "SpotTradingRunner", ev: MinutePulseEvent) -> None:
+async def run_screener_window(runner: SpotTradingRunner, ev: MinutePulseEvent) -> None:
     assert runner.screener is not None
     runner._screener_attempts += 1
     try:

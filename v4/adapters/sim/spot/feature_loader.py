@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
 from datetime import date, timedelta
-from typing import Dict, Iterable, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -18,7 +18,7 @@ from v4.adapters.sim.spot._krx_daily import load_krx_regular_prev_closes
 logger = logging.getLogger("korea_market.v4.adapters.sim.spot.feature_loader")
 
 
-def choose_cutoff(daily_file: str, start_date: Optional[date], target_date: Optional[date]) -> Optional[date]:
+def choose_cutoff(daily_file: str, start_date: date | None, target_date: date | None) -> date | None:
     if start_date is not None:
         ref = min(start_date, target_date) if target_date else start_date
         return ref - timedelta(days=120)
@@ -29,7 +29,7 @@ def choose_cutoff(daily_file: str, start_date: Optional[date], target_date: Opti
 
 
 def read_filtered_daily(
-    daily_file: str, cols: list[str], cutoff: Optional[date], end_date: Optional[date]
+    daily_file: str, cols: list[str], cutoff: date | None, end_date: date | None
 ) -> pd.DataFrame:
     if not os.path.exists(daily_file):
         return pd.DataFrame()
@@ -57,7 +57,7 @@ def read_filtered_daily(
         return pd.read_parquet(daily_file, columns=cols)
 
 
-def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: Dict[str, Dict[str, float]]) -> None:
+def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: dict[str, dict[str, float]]) -> None:
     prev_closes_by_date.clear()
     if df.empty or "prev_close" not in df.columns:
         return
@@ -75,9 +75,9 @@ def populate_prev_closes(df: pd.DataFrame, prev_closes_by_date: Dict[str, Dict[s
 def populate_features_and_prev_closes(
     df: pd.DataFrame,
     feature_provider: DynamicFeatureProvider,
-    prev_closes_by_date: Dict[str, Dict[str, float]],
-    prev_60d_high_by_date: Optional[Dict[str, Dict[str, float]]] = None,
-    daily_closes_by_date: Optional[Dict[str, Dict[str, float]]] = None,
+    prev_closes_by_date: dict[str, dict[str, float]],
+    prev_60d_high_by_date: dict[str, dict[str, float]] | None = None,
+    daily_closes_by_date: dict[str, dict[str, float]] | None = None,
 ) -> None:
     prev_closes_by_date.clear()
     if prev_60d_high_by_date is not None:
@@ -144,7 +144,7 @@ def populate_features_and_prev_closes(
     eod = df.assign(eod_atr=(df["atr20"] / df["close"]).replace([np.inf, -np.inf], np.nan)).dropna(
         subset=["eod_atr", "adto20", "close"]
     )
-    settled: Dict[str, SymbolDynamicFeatures] = {}
+    settled: dict[str, SymbolDynamicFeatures] = {}
     if not eod.empty:
         last_sym = eod.groupby("symbol", sort=False).last()
         for s, row in last_sym.iterrows():
@@ -160,12 +160,12 @@ def populate_features_and_prev_closes(
 
 def overlay_krx_regular_prev_closes(
     data_dir: str,
-    prev_closes_by_date: Dict[str, Dict[str, float]],
-    start_date: Optional[date] = None,
-    end_date: Optional[date] = None,
-    target_dates: Optional[Iterable[date]] = None,
-    all_trading_dates: Optional[List[date]] = None,
-) -> List[date]:
+    prev_closes_by_date: dict[str, dict[str, float]],
+    start_date: date | None = None,
+    end_date: date | None = None,
+    target_dates: Iterable[date] | None = None,
+    all_trading_dates: list[date] | None = None,
+) -> list[date]:
     all_dates = all_trading_dates if all_trading_dates is not None else list_trading_dates(data_dir)
     dates = sorted(set(target_dates)) if target_dates is not None else [
         d for d in all_dates

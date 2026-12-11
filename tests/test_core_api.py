@@ -122,7 +122,7 @@ def test_auth_token_manager(tmp_path):
     test_file = tmp_path / ".tokens" / "test_atomic.json"
     tm._atomic_write_json(test_file, {"foo": "bar"})
     assert test_file.exists()
-    with open(test_file, "r", encoding="utf-8") as f:
+    with open(test_file, encoding="utf-8") as f:
         data = json.load(f)
     assert data == {"foo": "bar"}
 
@@ -282,7 +282,7 @@ def test_telemetry_manager(tmp_path):
         reason="Morning surge",
     )
     assert tm.scanner_audit_file.exists()
-    with open(tm.scanner_audit_file, "r", encoding="utf-8") as f:
+    with open(tm.scanner_audit_file, encoding="utf-8") as f:
         line = f.readline()
         record = json.loads(line)
         assert record["symbol"] == "005930"
@@ -311,7 +311,7 @@ def test_telemetry_manager(tmp_path):
     # 3. Record trade event
     tm.record_trade_event("BREAKOUT_TRIGGERED", "005930", {"price": 75850, "qty": 10})
     assert tm.trades_audit_file.exists()
-    with open(tm.trades_audit_file, "r", encoding="utf-8") as f:
+    with open(tm.trades_audit_file, encoding="utf-8") as f:
         line = f.readline()
         record = json.loads(line)
         assert record["event_type"] == "BREAKOUT_TRIGGERED"

@@ -4,8 +4,8 @@ Gates legacy `core.telemetry` isolation so `tests/unit/core/**` never imports le
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 import pytest
 

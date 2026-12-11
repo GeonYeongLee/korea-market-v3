@@ -7,33 +7,23 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Dict, Mapping, Optional
 
 from v4.adapters.common.atomic_io import OsFileLock, atomic_write_json
 from v4.adapters.common.transport import IHttpTransport, RequestsHttpTransport
 from v4.core.accounts import AccountProfile, kis_token_cache_paths
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.transport")
-
 KIS_PSEARCH_MAX_TPS = 1.0
 ORDER_TPS_RESERVE_RATIO = 0.30
 POLL_SAFETY_FACTOR = 1.05
 
 
-def compute_condition_poll_min_cycle_sec(
-    limiter_rate: float,
-    calls_in_cycle: int = 1,
-    psearch_max_tps: float = KIS_PSEARCH_MAX_TPS,
-    order_reserve_ratio: float = ORDER_TPS_RESERVE_RATIO,
-    safety_factor: float = POLL_SAFETY_FACTOR,
-) -> float:
+def compute_condition_poll_min_cycle_sec(limiter_rate: float, calls_in_cycle: int = 1, psearch_max_tps: float = KIS_PSEARCH_MAX_TPS, order_reserve_ratio: float = ORDER_TPS_RESERVE_RATIO, safety_factor: float = POLL_SAFETY_FACTOR) -> float:
     usable_tps = max(0.5, float(limiter_rate) * max(0.1, 1.0 - float(order_reserve_ratio)))
-    psearch_floor = float(safety_factor) / max(0.1, float(psearch_max_tps))
-    budget_floor = (max(1, int(calls_in_cycle)) / usable_tps) * float(safety_factor)
-    return max(psearch_floor, budget_floor)
+    return max(float(safety_factor) / max(0.1, float(psearch_max_tps)), (max(1, int(calls_in_cycle)) / usable_tps) * float(safety_factor))
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +38,7 @@ class KisEndpoints:
     tr_ccld: str
 
     @classmethod
-    def for_env(cls, env: str) -> "KisEndpoints":
+    def for_env(cls, env: str) -> KisEndpoints:
         if env == "live":
             return cls(
                 env="live",
@@ -84,12 +74,12 @@ class KisCredentials:
     def from_profile(
         cls,
         profile: AccountProfile,
-        env_map: Optional[Mapping[str, str]] = None,
+        env_map: Mapping[str, str] | None = None,
         *,
-        app_key: Optional[str] = None,
-        app_secret: Optional[str] = None,
-        hts_id: Optional[str] = None,
-    ) -> "KisCredentials":
+        app_key: str | None = None,
+        app_secret: str | None = None,
+        hts_id: str | None = None,
+    ) -> KisCredentials:
         src = env_map if env_map is not None else os.environ
         ak = app_key if app_key is not None else str(src.get(profile.credentials_ref.get("app_key_env", ""), "")).strip()
         sk = app_secret if app_secret is not None else str(src.get(profile.credentials_ref.get("app_secret_env", ""), "")).strip()
@@ -106,7 +96,7 @@ class KisCredentials:
 class KisRateLimiter:
     """Thread-safe and Async-safe token-bucket limiter keyed cleanly by app_key."""
 
-    def __init__(self, rate: float = 14.0, capacity: Optional[float] = None, min_interval_sec: float = 0.0) -> None:
+    def __init__(self, rate: float = 14.0, capacity: float | None = None, min_interval_sec: float = 0.0) -> None:
         self.rate = max(1e-6, float(rate))
         self.capacity = max(1e-6, float(capacity if capacity is not None else self.rate))
         self.min_interval_sec = max(0.0, float(min_interval_sec))
@@ -139,7 +129,7 @@ class KisRateLimiter:
 
 
 _LIMITERS_LOCK = threading.Lock()
-_LIMITERS_BY_KEY: Dict[str, KisRateLimiter] = {}
+_LIMITERS_BY_KEY: dict[str, KisRateLimiter] = {}
 
 
 def get_kis_rate_limiter(app_key: str, rate_tps: float) -> KisRateLimiter:
@@ -170,10 +160,10 @@ class KisTokenManager:
     def __init__(
         self,
         profile: AccountProfile,
-        credentials: Optional[KisCredentials] = None,
-        http: Optional[IHttpTransport] = None,
+        credentials: KisCredentials | None = None,
+        http: IHttpTransport | None = None,
         *,
-        rest_url: Optional[str] = None,
+        rest_url: str | None = None,
     ) -> None:
         self.profile = profile
         self.creds = credentials or KisCredentials.from_profile(profile)
@@ -181,12 +171,12 @@ class KisTokenManager:
         self.endpoints = KisEndpoints.for_env(profile.env)
         self.rest_url = (rest_url or self.endpoints.rest_url).rstrip("/")
         self.token_json_path, self.token_lock_path = kis_token_cache_paths(profile, self.creds.app_key)
-        self._cached_token: Optional[str] = None
-        self._cached_expires_at: Optional[datetime] = None
-        self._cached_approval_key: Optional[str] = None
+        self._cached_token: str | None = None
+        self._cached_expires_at: datetime | None = None
+        self._cached_approval_key: str | None = None
         self._async_lock = asyncio.Lock()
 
-    def _read_disk_token(self) -> Optional[str]:
+    def _read_disk_token(self) -> str | None:
         if not self.token_json_path.exists():
             return None
         try:
@@ -221,7 +211,7 @@ class KisTokenManager:
             },
         )
 
-    def _fetch_valid_cached_locked(self) -> Optional[str]:
+    def _fetch_valid_cached_locked(self) -> str | None:
         if self._cached_token and self._cached_expires_at and datetime.now().astimezone() + timedelta(minutes=60) < _ensure_aware_local(self._cached_expires_at):
             return self._cached_token
         return self._read_disk_token()

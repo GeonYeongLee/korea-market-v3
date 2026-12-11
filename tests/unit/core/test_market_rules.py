@@ -9,7 +9,6 @@ from v4.core.assets import AssetClass, Currency, RoundingMode
 from v4.core.models import OrderSide
 from v4.core.rules import (
     CmeFuturesPolicy,
-    FixedTickFuturesMarketRules,
     KrxEquityMarketRules,
     KrxIndexFuturesPolicy,
     KrxStockFuturesPolicy,

@@ -9,7 +9,6 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Dict, Optional
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -48,10 +47,10 @@ class DynamicFeatureProvider:
         self.default_atr20_pct = default_atr20_pct
         self.default_adto20 = default_adto20
 
-        self._stock_features_by_date: Dict[str, Dict[str, SymbolDynamicFeatures]] = {}
+        self._stock_features_by_date: dict[str, dict[str, SymbolDynamicFeatures]] = {}
         self._sorted_stock_dates: list[str] = []
-        self._latest_settled_stock_date: Optional[str] = None
-        self._latest_settled_features: Dict[str, SymbolDynamicFeatures] = {}
+        self._latest_settled_stock_date: str | None = None
+        self._latest_settled_features: dict[str, SymbolDynamicFeatures] = {}
         self._is_loaded: bool = False
         self._loaded_live_only: bool = False
 
@@ -110,7 +109,7 @@ class DynamicFeatureProvider:
                 clean = df.dropna(subset=["prior_atr20_pct", "prior_adto20"])
 
             for d_str, sub in clean.groupby("date_str", sort=False):
-                day_dict: Dict[str, SymbolDynamicFeatures] = {}
+                day_dict: dict[str, SymbolDynamicFeatures] = {}
                 for s, a, ad in zip(sub["symbol"].values, sub["prior_atr20_pct"].values, sub["prior_adto20"].values):
                     if np.isfinite(a) and a > 0.0 and np.isfinite(ad) and ad > 0.0:
                         day_dict[s] = SymbolDynamicFeatures(prior_atr20_pct=float(a), prior_adto20=float(ad))
@@ -150,7 +149,7 @@ class DynamicFeatureProvider:
                     return self._stock_features_by_date[prior_d][symbol]
         return SymbolDynamicFeatures(prior_atr20_pct=self.default_atr20_pct, prior_adto20=self.default_adto20)
 
-    def get_day_stock_features(self, current_date: date | str) -> Dict[str, SymbolDynamicFeatures]:
+    def get_day_stock_features(self, current_date: date | str) -> dict[str, SymbolDynamicFeatures]:
         if not self._is_loaded:
             self.load()
         d_str = self._to_date_str(current_date)

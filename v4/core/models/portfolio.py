@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any
 
 from v4.core.assets import Currency
 
@@ -16,11 +16,11 @@ class Position:
     current_price: float = 0.0
     high_water_mark: float = 0.0
     low_water_mark: float = 0.0
-    entry_dt: Optional[datetime] = None
+    entry_dt: datetime | None = None
     phase: int = 1
     stop_loss_price: float = 0.0
     take_profit_price: float = 0.0
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
     venue: str = "KRX"
@@ -58,24 +58,24 @@ class TradeGroup:
     max_hold: int
     eod_time: str
     allow_overnight: bool = False
-    decay_start: Optional[int] = None
+    decay_start: int | None = None
     decay_floor: float = 1.0
     bars_held: int = 0
-    leg_contracts: Dict[str, str] = field(default_factory=dict)
-    leg_quantities: Dict[str, int] = field(default_factory=dict)
-    leg_entry_prices: Dict[str, float] = field(default_factory=dict)
-    protective_order_ids: Dict[str, str] = field(default_factory=dict)
-    tp_order_ids: Dict[str, str] = field(default_factory=dict)
+    leg_contracts: dict[str, str] = field(default_factory=dict)
+    leg_quantities: dict[str, int] = field(default_factory=dict)
+    leg_entry_prices: dict[str, float] = field(default_factory=dict)
+    protective_order_ids: dict[str, str] = field(default_factory=dict)
+    tp_order_ids: dict[str, str] = field(default_factory=dict)
     oco_group: str = ""
-    strategy_state: Dict[str, Any] = field(default_factory=dict)
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    strategy_state: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class AccountBalance:
     total_equity: float
     cash: float
-    positions: Dict[str, Position] = field(default_factory=dict)
+    positions: dict[str, Position] = field(default_factory=dict)
     initial_capital: float = 0.0
     currency: Currency = Currency.KRW
 
@@ -105,8 +105,8 @@ class TradeRecord:
 @dataclass(frozen=True, slots=True)
 class RemotePositionSummary:
     query_ok: bool
-    long_qty: Dict[str, int] = field(default_factory=dict)
-    short_qty: Dict[str, int] = field(default_factory=dict)
+    long_qty: dict[str, int] = field(default_factory=dict)
+    short_qty: dict[str, int] = field(default_factory=dict)
 
     def qty_for_direction(self, symbol: str, direction: int) -> int:
         return self.long_qty.get(symbol, 0) if direction > 0 else self.short_qty.get(symbol, 0)

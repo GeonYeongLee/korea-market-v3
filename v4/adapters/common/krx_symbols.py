@@ -10,7 +10,6 @@ import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("korea_market.v4.adapters.common.krx_symbols")
@@ -20,9 +19,9 @@ DEFAULT_NXT_SYMBOLS_PATH: str = "data/metadata/nxt_symbols.json"
 DEFAULT_MARKET_MAP_PATH: str = "data/metadata/market_map.json"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
-_symbol_to_name: Dict[str, str] = {}
-_name_to_symbol: Dict[str, str] = {}
-_nxt_symbols: Set[str] = set()
+_symbol_to_name: dict[str, str] = {}
+_name_to_symbol: dict[str, str] = {}
+_nxt_symbols: set[str] = set()
 _nxt_loaded: bool = False
 
 
@@ -30,8 +29,8 @@ def _clean_name(name: str) -> str:
     return re.sub(r"\s{2,}.*$", "", name).strip()
 
 
-def _metadata_candidates(filename: str, data_dir: Optional[Path | str] = None, explicit_path: Optional[Path | str] = None) -> List[Path]:
-    cands: List[Path] = []
+def _metadata_candidates(filename: str, data_dir: Path | str | None = None, explicit_path: Path | str | None = None) -> list[Path]:
+    cands: list[Path] = []
     if explicit_path:
         cands.append(Path(explicit_path))
     if data_dir:
@@ -44,21 +43,21 @@ def _metadata_candidates(filename: str, data_dir: Optional[Path | str] = None, e
 
 
 def load_market_map(
-    path: Optional[str | Path] = None,
+    path: str | Path | None = None,
     *,
-    data_dir: Optional[str | Path] = None,
-) -> Dict[str, str]:
+    data_dir: str | Path | None = None,
+) -> dict[str, str]:
     """Loads symbol-to-cleaned-name mapping from explicit path or metadata directories."""
-    seen: Set[Path] = set()
+    seen: set[Path] = set()
     for p in _metadata_candidates("market_map.json", data_dir=data_dir, explicit_path=path):
         if p in seen:
             continue
         seen.add(p)
         if p.exists():
             try:
-                with open(p, "r", encoding="utf-8") as f:
+                with open(p, encoding="utf-8") as f:
                     data = json.load(f)
-                mapping: Dict[str, str] = {}
+                mapping: dict[str, str] = {}
                 for code, info in data.items():
                     if isinstance(info, dict) and "name" in info:
                         mapping[code] = _clean_name(str(info["name"]))
@@ -74,12 +73,12 @@ def load_market_map(
 def refresh_krx_symbols(
     force_download: bool = False,
     *,
-    data_dir: Optional[str | Path] = None,
-    map_path: Optional[str | Path] = None,
-) -> Dict[str, str]:
+    data_dir: str | Path | None = None,
+    map_path: str | Path | None = None,
+) -> dict[str, str]:
     """Loads KRX master symbols from KIS download or local metadata fallback."""
     global _symbol_to_name, _name_to_symbol
-    downloaded: Dict[str, str] = {}
+    downloaded: dict[str, str] = {}
     if force_download or not _symbol_to_name:
         for market, url in (
             ("KOSPI", "https://new.real.download.dws.co.kr/common/master/kospi_code.mst.zip"),
@@ -104,31 +103,31 @@ def refresh_krx_symbols(
     return _symbol_to_name
 
 
-def get_krx_name_map() -> Dict[str, str]:
+def get_krx_name_map() -> dict[str, str]:
     if not _symbol_to_name:
         refresh_krx_symbols()
     return _symbol_to_name
 
 
-def get_krx_code_map() -> Dict[str, str]:
+def get_krx_code_map() -> dict[str, str]:
     if not _name_to_symbol:
         get_krx_name_map()
     return _name_to_symbol
 
 
-def get_name_by_symbol(symbol: str, default: Optional[str] = None) -> str:
+def get_name_by_symbol(symbol: str, default: str | None = None) -> str:
     return get_krx_name_map().get(symbol, default if default is not None else symbol)
 
 
-def get_symbol_by_name(name: str) -> Optional[str]:
+def get_symbol_by_name(name: str) -> str | None:
     return get_krx_code_map().get(name.strip())
 
 
 def refresh_nxt_symbols(
     force_download: bool = False,
     *,
-    data_dir: Optional[str | Path] = None,
-) -> Set[str]:
+    data_dir: str | Path | None = None,
+) -> set[str]:
     """Loads Nextrade (NXT) tradable stock codes from daily local JSON cache or KIS master files."""
     global _nxt_symbols, _nxt_loaded
     if not force_download and _nxt_loaded:
@@ -136,7 +135,7 @@ def refresh_nxt_symbols(
 
     today_str = datetime.now(_KST).strftime("%Y%m%d")
     cands = _metadata_candidates("nxt_symbols.json", data_dir=data_dir)
-    cached_fallback: Set[str] = set()
+    cached_fallback: set[str] = set()
     for p in cands:
         if p.exists():
             try:
@@ -152,7 +151,7 @@ def refresh_nxt_symbols(
             except Exception as exc:
                 logger.debug("Failed reading NXT cache %s: %s", p, exc)
 
-    downloaded: Set[str] = set()
+    downloaded: set[str] = set()
     for market, url in (
         ("NXT_KOSPI", "https://new.real.download.dws.co.kr/common/master/nxt_kospi_code.mst.zip"),
         ("NXT_KOSDAQ", "https://new.real.download.dws.co.kr/common/master/nxt_kosdaq_code.mst.zip"),
@@ -189,13 +188,13 @@ def refresh_nxt_symbols(
     return set(_nxt_symbols)
 
 
-def get_nxt_symbols(*, data_dir: Optional[str | Path] = None) -> Set[str]:
+def get_nxt_symbols(*, data_dir: str | Path | None = None) -> set[str]:
     if not _nxt_loaded:
         return refresh_nxt_symbols(data_dir=data_dir)
     return set(_nxt_symbols)
 
 
-def load_nxt_symbol_set(nxt_file: Optional[str | Path] = DEFAULT_NXT_SYMBOLS_PATH) -> Optional[Set[str]]:
+def load_nxt_symbol_set(nxt_file: str | Path | None = DEFAULT_NXT_SYMBOLS_PATH) -> set[str] | None:
     if not nxt_file or not os.path.exists(nxt_file):
         return None
     try:

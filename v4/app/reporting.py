@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
 
 from rich.panel import Panel
 from rich.table import Table
@@ -30,8 +29,8 @@ class PerformanceSummary:
     max_drawdown_pct: float
     avg_trade_pnl: float
     avg_holding_minutes: float
-    exit_reasons: Dict[str, int] = field(default_factory=dict)
-    trades: List[TradeRecord] = field(default_factory=list)
+    exit_reasons: dict[str, int] = field(default_factory=dict)
+    trades: list[TradeRecord] = field(default_factory=list)
     currency: Currency = Currency.KRW
 
     def render_rich_table(self) -> Panel:
@@ -91,7 +90,7 @@ def render_dual_bounds_table(
 
 
 def render_exit_distribution_table(
-    pess: PerformanceSummary, opti: Optional[PerformanceSummary] = None,
+    pess: PerformanceSummary, opti: PerformanceSummary | None = None,
 ) -> Table:
     table = Table(title="🚪 Exit Reason Distribution", show_header=True, header_style="bold cyan")
     table.add_column("Exit Reason", style="bold white")
@@ -117,7 +116,7 @@ def render_exit_distribution_table(
 
 
 def calculate_performance(
-    trades: List[TradeRecord], initial_capital: float = 10_000_000.0, currency: Currency = Currency.KRW,
+    trades: list[TradeRecord], initial_capital: float = 10_000_000.0, currency: Currency = Currency.KRW,
 ) -> PerformanceSummary:
     if not trades:
         return PerformanceSummary(0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, {}, [], currency=currency)
@@ -132,8 +131,7 @@ def calculate_performance(
     max_dd_amt = max_dd_pct = 0.0
     for t in trades:
         equity += t.net_pnl
-        if equity > peak:
-            peak = equity
+        peak = max(peak, equity)
         dd_amt = peak - equity
         dd_pct = dd_amt / peak if peak > 0 else 0.0
         max_dd_amt = max(max_dd_amt, dd_amt)
@@ -141,7 +139,7 @@ def calculate_performance(
 
     total_net = sum(t.net_pnl for t in trades)
     total_gross = sum(t.gross_pnl for t in trades)
-    reasons: Dict[str, int] = {}
+    reasons: dict[str, int] = {}
     for t in trades:
         reasons[t.exit_reason] = reasons.get(t.exit_reason, 0) + 1
 

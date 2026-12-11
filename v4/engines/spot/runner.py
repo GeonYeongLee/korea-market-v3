@@ -5,7 +5,7 @@ import asyncio
 import logging
 import time as pytime
 from datetime import date, time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from v4.core.models import (
     BarCloseEvent,
@@ -52,19 +52,19 @@ class SpotTradingRunner:
         strategy: CompositeSpotStrategy,
         clock: IClock,
         market_data: IMarketDataPort,
-        condition_search: Optional[IConditionSearchPort],
+        condition_search: IConditionSearchPort | None,
         feed: IRealtimeFeedPort,
         broker: IBrokerPort,
         risk_guard: IRiskGuard,
         execution_mode: ExecutionMode = "pessimistic",
         stale_entry_timeout_sec: float = 45.0,
         is_live_tick_driven: bool = False,
-        audit_sink: Optional[IAuditSink] = None,
-        condition_poll_interval_sec: Optional[float] = None,
-        screener: Optional[IScreenerPort] = None,
-        position_store: Optional[IPositionStore] = None,
+        audit_sink: IAuditSink | None = None,
+        condition_poll_interval_sec: float | None = None,
+        screener: IScreenerPort | None = None,
+        position_store: IPositionStore | None = None,
         close_on_end: bool = True,
-        watchlist: Optional[List[str]] = None,
+        watchlist: list[str] | None = None,
     ) -> None:
         self.strategy = strategy
         self.clock = clock
@@ -76,13 +76,13 @@ class SpotTradingRunner:
         self.execution_mode: ExecutionMode = execution_mode
         self.is_live_tick_driven = is_live_tick_driven
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
-        self.condition_poll_interval_sec: Optional[float] = (
+        self.condition_poll_interval_sec: float | None = (
             max(0.0, float(condition_poll_interval_sec)) if condition_poll_interval_sec is not None else None
         )
-        self.screener: Optional[IScreenerPort] = screener
-        self.position_store: Optional[IPositionStore] = position_store
+        self.screener: IScreenerPort | None = screener
+        self.position_store: IPositionStore | None = position_store
         self.close_on_end: bool = bool(close_on_end)
-        self.watchlist: List[str] = list(watchlist or [])
+        self.watchlist: list[str] = list(watchlist or [])
 
         self.broker.set_execution_mode(self.execution_mode)
         self.executor = SpotOrderExecutor(
@@ -96,13 +96,13 @@ class SpotTradingRunner:
             position_store=self.position_store,
         )
 
-        self._current_date: Optional[date] = None
+        self._current_date: date | None = None
         self._day_ready: bool = False
         self._running: bool = False
         self._market_open_time: time = time(9, 0)
         self._market_close_time: time = time(15, 30)
-        self._day_features: Dict[str, SymbolFeatures] = {}
-        self._day_prev_closes: Dict[str, float] = {}
+        self._day_features: dict[str, SymbolFeatures] = {}
+        self._day_prev_closes: dict[str, float] = {}
         self._screener_ran_today: bool = False
         self._screener_attempts: int = 0
         self._post_auction_reconciled: bool = False
@@ -156,11 +156,11 @@ class SpotTradingRunner:
             else:
                 await self.clock.sleep(min(0.25, max(0.05, self.condition_poll_interval_sec or 0.25)))
 
-    async def run(self, start_date: Optional[date] = None, end_date: Optional[date] = None) -> List[TradeRecord]:
+    async def run(self, start_date: date | None = None, end_date: date | None = None) -> list[TradeRecord]:
         await self.broker.start()
         await self.feed.start()
         self._running = True
-        poll_task: Optional[asyncio.Task[None]] = None
+        poll_task: asyncio.Task[None] | None = None
         if (
             self.condition_poll_interval_sec is not None
             and self.condition_search is not None
@@ -193,7 +193,7 @@ class SpotTradingRunner:
     async def dispatch_external_event(self, ev: MarketEvent) -> None:
         await self._dispatch_event(ev)
 
-    async def finish_run(self, force_close: Optional[bool] = None) -> None:
+    async def finish_run(self, force_close: bool | None = None) -> None:
         do_close = self.close_on_end if force_close is None else bool(force_close)
         if self._current_date is not None and do_close:
             await self._on_day_close(self._current_date)
@@ -245,7 +245,7 @@ class SpotTradingRunner:
                     self.strategy._pending_exit_symbols.add(o.symbol)
             for sym, pos in carried.items():
                 if pos and pos.quantity > 0:
-                    hint: Dict[str, Any] = resolve_venue_hint(sym, None, None, self._day_features) or {}
+                    hint: dict[str, Any] = resolve_venue_hint(sym, None, None, self._day_features) or {}
                     if "is_nxt_eligible" in pos.metadata:
                         hint["is_nxt_eligible"] = bool(pos.metadata["is_nxt_eligible"])
                     elif "is_nxt_eligible" in hint:

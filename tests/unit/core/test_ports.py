@@ -2,18 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Mapping
 from datetime import date, datetime, time
-from typing import AsyncIterator, Dict, List, Mapping, Optional
 
 import pytest
 
 from v4.core.models import (
     AccountBalance,
-    BarCloseEvent,
     ConditionCandidate,
-    EntryIntent,
-    EntrySignal,
-    ExitSignal,
     HoldAction,
     IntradaySnapshot,
     MarketEvent,
@@ -25,8 +21,6 @@ from v4.core.models import (
     OrderType,
     Position,
     ScreenerCandidate,
-    SessionSchedule,
-    SymbolFeatures,
     TickEvent,
     TradeRecord,
 )
@@ -35,7 +29,6 @@ from v4.core.ports import (
     DiscoveryMode,
     EngineDescriptor,
     EngineRunSummary,
-    IAuditSink,
     IBrokerPort,
     IClock,
     IConditionSearchPort,
@@ -43,15 +36,9 @@ from v4.core.ports import (
     IEntryComponent,
     IExitComponent,
     IFuturesFeatureTracker,
-    IFuturesSizer,
     IFuturesStrategy,
-    IMarketDataPort,
     IPositionStore,
-    IRealtimeFeedPort,
     IScannerComponent,
-    IScreenerPort,
-    ISpotStrategy,
-    ITradingEnginePlugin,
     MarketKind,
     NullAuditSink,
     SpotStrategyBlueprint,
@@ -75,12 +62,12 @@ class _FakeClock(IClock):
 
 class _FakeStore(IPositionStore):
     def __init__(self) -> None:
-        self.saved: Dict[str, Position] = {}
+        self.saved: dict[str, Position] = {}
 
-    def load(self) -> Dict[str, Position]:
+    def load(self) -> dict[str, Position]:
         return dict(self.saved)
 
-    def save(self, positions: Dict[str, Position]) -> None:
+    def save(self, positions: dict[str, Position]) -> None:
         self.saved = dict(positions)
 
     def upsert(self, position: Position) -> None:
@@ -89,20 +76,20 @@ class _FakeStore(IPositionStore):
     def remove(self, symbol: str, strategy_id: str = "") -> None:
         self.saved.pop(symbol, None)
 
-    def reconcile_with_broker_positions(self, broker_positions: Dict[str, Position]) -> Dict[str, Position]:
+    def reconcile_with_broker_positions(self, broker_positions: dict[str, Position]) -> dict[str, Position]:
         return dict(broker_positions)
 
 
 class _DummyBroker(IBrokerPort):
     def __init__(self) -> None:
-        self._positions: Dict[str, Position] = {}
-        self._pending: List[OrderEvent] = []
-        self._trades: List[TradeRecord] = []
+        self._positions: dict[str, Position] = {}
+        self._pending: list[OrderEvent] = []
+        self._trades: list[TradeRecord] = []
         self._sync_ok = True
         self._uncancellable: set[str] = set()
         self._open_check_ok = True
         self.locked_reason: str = ""
-        self.submitted: List[OrderRequest] = []
+        self.submitted: list[OrderRequest] = []
 
     @property
     def broker_name(self) -> str:
@@ -122,16 +109,16 @@ class _DummyBroker(IBrokerPort):
     def get_balance(self) -> AccountBalance:
         return AccountBalance(1000.0, 1000.0, dict(self._positions))
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return dict(self._positions)
 
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         return self._positions.get(symbol)
 
-    def get_pending_orders(self) -> List[OrderEvent]:
+    def get_pending_orders(self) -> list[OrderEvent]:
         return list(self._pending)
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return list(self._trades)
 
     def on_execution_event(self, cb) -> None:
@@ -164,10 +151,10 @@ class _DummyBroker(IBrokerPort):
         self._positions.pop(req.symbol, None)
         return OrderEvent("o", req.symbol, req.side, OrderStatus.FILLED, is_entry=req.is_entry, reduce_only=req.reduce_only)
 
-    async def cancel_order(self, order_id: str, symbol: str = "", qty: Optional[int] = None) -> bool:
+    async def cancel_order(self, order_id: str, symbol: str = "", qty: int | None = None) -> bool:
         return order_id not in self._uncancellable
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
         kept = []
         cancelled = []
         for o in self._pending:
@@ -197,16 +184,16 @@ class _DefaultBaseBroker(IBrokerPort):
     def get_balance(self) -> AccountBalance:
         return AccountBalance(0.0, 0.0)
 
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         return {}
 
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         return None
 
-    def get_pending_orders(self) -> List[OrderEvent]:
+    def get_pending_orders(self) -> list[OrderEvent]:
         return []
 
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         return []
 
     def on_execution_event(self, cb) -> None:
@@ -230,27 +217,27 @@ class _DefaultBaseBroker(IBrokerPort):
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
         return OrderEvent("x", req.symbol, req.side, OrderStatus.FILLED)
 
-    async def cancel_order(self, order_id: str, symbol: str = "", qty: Optional[int] = None) -> bool:
+    async def cancel_order(self, order_id: str, symbol: str = "", qty: int | None = None) -> bool:
         return True
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
         return []
 
 
 class _MinimalCond(IConditionSearchPort):
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
         return []
 
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]:
+    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
         return None
 
-    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> List[MinuteBar]:
+    async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> list[MinuteBar]:
         return []
 
 
 class _MinimalFeed(IContractRollableFeed):
     def __init__(self) -> None:
-        self.subs: List[str] = []
+        self.subs: list[str] = []
 
     async def start(self) -> None:
         return None
@@ -258,14 +245,14 @@ class _MinimalFeed(IContractRollableFeed):
     async def stop(self) -> None:
         return None
 
-    async def subscribe(self, symbol: str, venue_hint: Optional[Mapping] = None) -> bool:
+    async def subscribe(self, symbol: str, venue_hint: Mapping | None = None) -> bool:
         self.subs.append(symbol)
         return True
 
     async def unsubscribe(self, symbol: str) -> None:
         self.subs.remove(symbol)
 
-    def active_symbols(self) -> List[str]:
+    def active_symbols(self) -> list[str]:
         return list(self.subs)
 
     async def stream_events(self, start_date=None, end_date=None) -> AsyncIterator[MarketEvent]:
@@ -278,7 +265,7 @@ class _MinimalFeed(IContractRollableFeed):
     def unpin_contract(self, symbol_root: str) -> None:
         return None
 
-    async def refresh_contract_if_rolled(self, as_of=None) -> List[str]:
+    async def refresh_contract_if_rolled(self, as_of=None) -> list[str]:
         return []
 
 
@@ -438,6 +425,7 @@ def test_feed_and_strategy_port_defaults() -> None:
     assert fs.export_state() == {}
     fs.load_state({})
     fs.reset_session()
+    assert fs.max_daily_trades_for("E1_ORB") == 999
 
     desc = EngineDescriptor("p1", MarketKind.SPOT, "KR", "KR_EQUITY", "SIM", True)
     summary = EngineRunSummary("p1", MarketKind.SPOT, [], 0.0, 0, {})

@@ -4,12 +4,17 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date, time, timedelta
-from typing import Tuple
 
 from v4.core.assets import AssetClass, Currency, InstrumentSpec, RoundingMode
-from v4.core.models.order import OrderSide, OrderType
 from v4.core.models.market import SessionSchedule
-from v4.core.rules.base import IContractPolicy, IMarketRules, SessionWindow, format_year_suffix, resolve_round_op
+from v4.core.models.order import OrderSide, OrderType
+from v4.core.rules.base import (
+    IContractPolicy,
+    IMarketRules,
+    SessionWindow,
+    format_year_suffix,
+    resolve_round_op,
+)
 
 _QUARTERLY_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
 _CODE_TO_MONTH = {"H": 3, "M": 6, "U": 9, "Z": 12}
@@ -59,12 +64,12 @@ class FixedTickFuturesMarketRules(IMarketRules):
 
     def compute_fees(
         self, side: OrderSide, exec_price: float, quantity: int, venue: str = ""
-    ) -> Tuple[float, float]:
+    ) -> tuple[float, float]:
         return self.commission_per_contract * abs(int(quantity)), 0.0
 
     def default_sessions(
         self, market_open: time = time(18, 0), market_close: time = time(17, 0)
-    ) -> Tuple[SessionWindow, ...]:
+    ) -> tuple[SessionWindow, ...]:
         return (
             SessionWindow(
                 "FUTURES_MAIN", self.venue, self.session_start, self.session_end,
@@ -85,7 +90,7 @@ class CmeFuturesPolicy(IContractPolicy):
 
     def resolve_front_month(
         self, symbol_root: str, as_of: date, year_digits: int = 1
-    ) -> Tuple[str, str]:
+    ) -> tuple[str, str]:
         year = as_of.year
         for m in (3, 6, 9, 12):
             roll_date = self.expiry_date(year, m) - timedelta(days=self.roll_days_before_expiry)

@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Literal
+
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field
 
 # Base directory (korea-market_v3 root)
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -57,17 +58,16 @@ class KISEndpoints(BaseModel):
                 tr_balance="TTTC8434R",  # 실전 주식 잔고
                 tr_ccld="TTTC0081R",     # 실전 주식 일별 주문 체결 조회 (통합/NXT 대응)
             )
-        else:
-            return cls(
-                env="vts",
-                rest_url="https://openapivts.koreainvestment.com:29443",
-                ws_url="ws://ops.koreainvestment.com:31000",
-                tr_buy="VTTC0012U",      # 모의 현금 매수 (신규 SOR/대체거래소 대응)
-                tr_sell="VTTC0011U",     # 모의 현금 매도 (신규 SOR/대체거래소 대응)
-                tr_cancel="VTTC0013U",   # 모의 주문 정정/취소
-                tr_balance="VTTC8434R",  # 모의 주식 잔고
-                tr_ccld="VTTC0081R",     # 모의 주식 일별 주문 체결 조회 (통합 대응)
-            )
+        return cls(
+            env="vts",
+            rest_url="https://openapivts.koreainvestment.com:29443",
+            ws_url="ws://ops.koreainvestment.com:31000",
+            tr_buy="VTTC0012U",      # 모의 현금 매수 (신규 SOR/대체거래소 대응)
+            tr_sell="VTTC0011U",     # 모의 현금 매도 (신규 SOR/대체거래소 대응)
+            tr_cancel="VTTC0013U",   # 모의 주문 정정/취소
+            tr_balance="VTTC8434R",  # 모의 주식 잔고
+            tr_ccld="VTTC0081R",     # 모의 주식 일별 주문 체결 조회 (통합 대응)
+        )
 
 
 class Settings(BaseModel):

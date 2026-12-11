@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, time, timedelta
-from typing import Optional, Tuple
 
 from v4.core.assets import AssetClass, Currency, InstrumentSpec
 from v4.core.models.market import SessionSchedule
@@ -32,7 +31,7 @@ class KrxIndexFuturesPolicy(IContractPolicy):
 
     def resolve_front_month(
         self, symbol_root: str, as_of: date, year_digits: int = 1
-    ) -> Tuple[str, str]:
+    ) -> tuple[str, str]:
         months = (3, 6, 9, 12) if self.quarterly_only else tuple(range(1, 13))
         year = as_of.year
         for m in months:
@@ -48,8 +47,8 @@ class KrxIndexFuturesPolicy(IContractPolicy):
         local_symbol: str,
         ref_year: int,
         *,
-        year_digits: Optional[int] = None,
-        symbol_root: Optional[str] = None,
+        year_digits: int | None = None,
+        symbol_root: str | None = None,
     ) -> str:
         s = local_symbol.strip().upper()
         target_digits = year_digits

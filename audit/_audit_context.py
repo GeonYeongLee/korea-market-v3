@@ -1,8 +1,8 @@
 """Self-contained synchronous broker/context stub for Stage-4 CompositeSpotStrategy audit."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
 
 from v4.core.models import (
     AccountBalance,
@@ -20,9 +20,9 @@ class _AuditContext:
     def __init__(self, initial_capital: float = 10_000_000.0) -> None:
         self.initial_capital = float(initial_capital)
         self.cash = float(initial_capital)
-        self._positions: Dict[str, Position] = {}
-        self._listeners: List[Callable[[OrderEvent], None]] = []
-        self._current_dt: Optional[datetime] = None
+        self._positions: dict[str, Position] = {}
+        self._listeners: list[Callable[[OrderEvent], None]] = []
+        self._current_dt: datetime | None = None
         self._order_seq: int = 0
 
     def register_event_listener(self, cb: Callable[[OrderEvent], None]) -> None:
@@ -45,10 +45,10 @@ class _AuditContext:
             initial_capital=self.initial_capital,
         )
 
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         return self._positions.get(symbol)
 
-    def buy(self, symbol: str, quantity: int, price: float, tag: str = "") -> Optional[str]:
+    def buy(self, symbol: str, quantity: int, price: float, tag: str = "") -> str | None:
         if quantity <= 0 or price <= 0.0 or (price * quantity) > self.cash:
             return None
         self._order_seq += 1
@@ -84,7 +84,7 @@ class _AuditContext:
             cb(ev)
         return oid
 
-    def liquidate(self, symbol: str, price: float, tag: str = "") -> Optional[str]:
+    def liquidate(self, symbol: str, price: float, tag: str = "") -> str | None:
         pos = self._positions.get(symbol)
         if pos is None or pos.quantity <= 0:
             return None

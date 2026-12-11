@@ -1,7 +1,7 @@
 """Defensive Scalar Parsers for KIS KR Spot Payloads."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 
 def safe_float(val: Any, default: float = 0.0) -> float:
@@ -24,7 +24,7 @@ def safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
-def parse_optional_float(raw: Any) -> Optional[float]:
+def parse_optional_float(raw: Any) -> float | None:
     if raw is None or str(raw).strip() == "":
         return None
     try:

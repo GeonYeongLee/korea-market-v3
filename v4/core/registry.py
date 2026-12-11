@@ -1,7 +1,8 @@
 """Pure Pluggable Registries for Strategies, Brokers, and Feeds."""
 from __future__ import annotations
 
-from typing import Callable, Dict, Generic, List, Optional, Tuple, TypeVar
+from collections.abc import Callable
+from typing import Any, Generic, TypeVar
 
 T = TypeVar("T")
 
@@ -11,10 +12,10 @@ class Registry(Generic[T]):
 
     def __init__(self, name: str) -> None:
         self.name = name
-        self._entries: Dict[str, Callable[..., T]] = {}
+        self._entries: dict[str, Callable[..., T]] = {}
 
     def register(
-        self, key: str, factory: Optional[Callable[..., T]] = None
+        self, key: str, factory: Callable[..., T] | None = None
     ) -> Callable[..., Any]:
         """Registers `factory` under `key` either directly or as a decorator."""
         norm = str(key).strip()
@@ -42,16 +43,16 @@ class Registry(Generic[T]):
     def contains(self, key: str) -> bool:
         return key in self._entries
 
-    def keys(self) -> Tuple[str, ...]:
+    def keys(self) -> tuple[str, ...]:
         return tuple(sorted(self._entries.keys()))
 
     def clear(self) -> None:
         self._entries.clear()
 
-    def snapshot(self) -> Dict[str, Callable[..., T]]:
+    def snapshot(self) -> dict[str, Callable[..., T]]:
         return dict(self._entries)
 
-    def restore(self, snap: Dict[str, Callable[..., T]]) -> None:
+    def restore(self, snap: dict[str, Callable[..., T]]) -> None:
         self._entries = dict(snap)
 
 

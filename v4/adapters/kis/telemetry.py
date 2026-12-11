@@ -6,7 +6,7 @@ import logging
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from v4.adapters.common.audit import JsonlAuditSink
 
@@ -18,11 +18,11 @@ _SENSITIVE_KEYS = frozenset({
 })
 
 
-def mask_sensitive_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def mask_sensitive_dict(data: dict[str, Any] | None) -> dict[str, Any]:
     """Masks credential/account keys recursively before writing API telemetry."""
     if not data:
         return {}
-    sanitized: Dict[str, Any] = {}
+    sanitized: dict[str, Any] = {}
     for k, v in data.items():
         if str(k).lower() in _SENSITIVE_KEYS:
             if isinstance(v, str) and len(v) > 6:
@@ -39,13 +39,13 @@ def mask_sensitive_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 class KisTelemetry:
     """Lazy, per-account JSONL API & WS telemetry sink with zero import-time side effects."""
 
-    def __init__(self, logs_dir: Optional[Path | str] = None, *, enabled: Optional[bool] = None) -> None:
-        self.logs_dir: Optional[Path] = Path(logs_dir) if logs_dir is not None else None
+    def __init__(self, logs_dir: Path | str | None = None, *, enabled: bool | None = None) -> None:
+        self.logs_dir: Path | None = Path(logs_dir) if logs_dir is not None else None
         is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("ENV") == "test"
         self.enabled: bool = (not is_pytest and self.logs_dir is not None) if enabled is None else bool(enabled)
-        self._sinks: Dict[str, JsonlAuditSink] = {}
+        self._sinks: dict[str, JsonlAuditSink] = {}
 
-    def _get_sink(self, prefix: str) -> Optional[JsonlAuditSink]:
+    def _get_sink(self, prefix: str) -> JsonlAuditSink | None:
         if not self.enabled or self.logs_dir is None:
             return None
         day_str = datetime.now().strftime("%Y%m%d")
@@ -60,13 +60,13 @@ class KisTelemetry:
         self,
         endpoint: str,
         method: str,
-        params: Optional[Dict[str, Any]] = None,
-        body: Optional[Dict[str, Any]] = None,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
         status_code: int = 200,
         rt_cd: str = "0",
         msg1: str = "",
         latency_ms: float = 0.0,
-        extra: Optional[Dict[str, Any]] = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         sink = self._get_sink("live_api")
         if sink is None:
@@ -90,7 +90,7 @@ class KisTelemetry:
         frame_type: str,
         tr_id: str,
         symbol: str = "",
-        data: Optional[Dict[str, Any]] = None,
+        data: dict[str, Any] | None = None,
     ) -> None:
         sink = self._get_sink("live_api")
         if sink is None:
@@ -112,7 +112,7 @@ class KisTelemetry:
         self._sinks.clear()
 
 
-def append_raw_jsonl(path: Path, record: Dict[str, Any]) -> None:
+def append_raw_jsonl(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")

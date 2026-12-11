@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 from rich.console import Console
 from rich.panel import Panel
@@ -13,7 +13,6 @@ from v4.adapters.kis import KisCredentials, KisRestClient, KisTokenManager
 from v4.adapters.kis.kr_spot import KisKrSpotClient, KisKrSpotFeed, KisLiveClock
 from v4.app.bootstrap import resolve_account_profile
 from v4.core.accounts import AccountProfile
-from v4.core.models import OrderRequest, OrderSide, OrderType
 
 
 def mask_secret(val: str, show_prefix: int = 4, show_suffix: int = 2) -> str:
@@ -30,11 +29,11 @@ async def run_spot_preflight_async(
     skip_ws: bool = False,
     probe_order: bool = False,
     confirm_yes: bool = False,
-    rest_client: Optional[KisRestClient] = None,
-    feed: Optional[KisKrSpotFeed] = None,
-) -> Tuple[bool, Dict[str, Any]]:
+    rest_client: KisRestClient | None = None,
+    feed: KisKrSpotFeed | None = None,
+) -> tuple[bool, dict[str, Any]]:
     """Executes the 6-step read-only readiness verification (plus explicit `--probe-order --yes` guard)."""
-    checks: Dict[str, Any] = {}
+    checks: dict[str, Any] = {}
     all_ok = True
     creds = KisCredentials.from_profile(profile)
     client = rest_client or KisRestClient(profile, credentials=creds)
@@ -135,7 +134,7 @@ async def run_spot_preflight_async(
     return all_ok, checks
 
 
-def run_spot_preflight(args: Any, console: Optional[Console] = None) -> bool:
+def run_spot_preflight(args: Any, console: Console | None = None) -> bool:
     out = console or Console()
     profile = resolve_account_profile(args, default_env="vts", default_broker="kis_kr_spot")
     ok, results = asyncio.run(
@@ -154,6 +153,77 @@ def run_spot_preflight(args: Any, console: Optional[Console] = None) -> bool:
         st = v.get("status", "UNKNOWN")
         color = "green" if st == "PASS" else ("yellow" if st == "SKIPPED" else "red")
         detail = ", ".join(f"{dk}={dv}" for dk, dv in v.items() if dk != "status")
+        tbl.add_row(k, f"[{color}]{st}[/{color}]", detail)
+    out.print(tbl)
+    verdict = "[bold green]READY[/bold green]" if ok else "[bold red]FAILED[/bold red]"
+    out.print(Panel(f"Preflight status: {verdict}", expand=False))
+    return ok
+
+
+async def run_futures_preflight_async(profile: AccountProfile, *, broker: Any = None, skip_tws: bool = False, skip_kis: bool = False) -> tuple[bool, dict[str, Any]]:
+    """Read-only futures readiness: profile checks + broker connectivity (no orders)."""
+    from v4.adapters.sim.futures import SimFuturesBrokerAdapter
+
+    checks: dict[str, Any] = {"account_id": profile.account_id, "broker_type": profile.broker_type, "env": profile.env}
+    eff_broker: Any = broker
+    if eff_broker is None:
+        bt = str(getattr(profile, "broker_type", "") or "")
+        if bt.startswith("sim_"):
+            eff_broker = SimFuturesBrokerAdapter(profile)
+        elif bt.startswith("ibkr_"):
+            from v4.adapters.ibkr.futures import IbkrFuturesBrokerAdapter
+
+            eff_broker = IbkrFuturesBrokerAdapter(profile)
+        elif bt == "kis_us_futures":
+            from v4.adapters.kis.us_futures.broker import KisUsFuturesBroker
+
+            eff_broker = KisUsFuturesBroker(profile)
+        else:
+            checks["broker"] = {"status": "FAIL", "error": f"unsupported broker_type={bt!r}"}
+            return False, checks
+    if skip_tws and str(getattr(eff_broker, "broker_name", "")).startswith("IBKR"):
+        checks["broker"] = {"status": "SKIPPED"}
+        return True, checks
+    if skip_kis and str(getattr(eff_broker, "broker_name", "")).startswith("KIS"):
+        checks["broker"] = {"status": "SKIPPED"}
+        return True, checks
+    try:
+        ok, msg = await eff_broker.check_connectivity()
+    except Exception as exc:  # pragma: no cover - defensive preflight
+        ok, msg = False, str(exc)
+    checks["broker"] = {"status": "PASS" if ok else "FAIL", "message": msg}
+    return bool(ok), checks
+
+
+def run_futures_preflight(args: Any, console: Console | None = None) -> bool:
+    out = console or Console()
+    broker_hint = str(getattr(args, "broker", "") or "").strip().lower()
+    default_broker = "sim_futures"
+    if broker_hint == "ibkr":
+        default_broker = "ibkr_us_futures"
+    elif broker_hint == "kis":
+        default_broker = "kis_us_futures"
+    elif bool(getattr(args, "dry_run", False)):
+        default_broker = "sim_futures"
+    profile = resolve_account_profile(args, default_env="paper", default_broker=default_broker)
+    ok, results = asyncio.run(
+        run_futures_preflight_async(
+            profile,
+            skip_tws=bool(getattr(args, "skip_tws", False)),
+            skip_kis=bool(getattr(args, "skip_kis", False)),
+        )
+    )
+    tbl = Table(title=f"Futures Preflight [{profile.account_id} / {profile.env}]", show_header=True)
+    tbl.add_column("Step", style="cyan")
+    tbl.add_column("Status", justify="center")
+    tbl.add_column("Details", style="white")
+    for k, v in results.items():
+        if isinstance(v, dict):
+            st = v.get("status", "UNKNOWN")
+            detail = ", ".join(f"{dk}={dv}" for dk, dv in v.items() if dk != "status")
+        else:
+            st, detail = "INFO", str(v)
+        color = "green" if st == "PASS" else ("yellow" if st == "SKIPPED" else "red")
         tbl.add_row(k, f"[{color}]{st}[/{color}]", detail)
     out.print(tbl)
     verdict = "[bold green]READY[/bold green]" if ok else "[bold red]FAILED[/bold red]"

@@ -8,7 +8,6 @@ import argparse
 import asyncio
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
 
 import pyarrow as pa
 import pytest
@@ -17,9 +16,7 @@ from core.krx_ticks import round_to_krx_tick
 from v4.adapters._symbol_filter import is_valid_krx_common_stock
 from v4.adapters.backtest._krx_daily import dedup_sorted_day_table
 from v4.adapters.backtest.broker import BacktestBrokerAdapter
-from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.feed import BacktestRealtimeFeed
-from v4.adapters.backtest.market_data import BacktestMarketDataAdapter
 from v4.adapters.kis.broker import KisLiveBrokerAdapter
 from v4.adapters.kis.clock import KisLiveClock
 from v4.adapters.kis.market_data import KisMarketDataAdapter
@@ -54,9 +51,7 @@ from v4.portfolio_coordinator import PortfolioCoordinator, ScopedBrokerAdapter
 from v4.position_store import JsonPositionStore
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
-from v4.strategy.anchor_entry import AnchorCloseEntryV4
 from v4.strategy.anchor_exit import AnchorOvernightExitV4
-from v4.strategy.anchor_scanner import AnchorOvernightScannerV4
 from v4.strategy.factory import build_v4_strategies
 
 
@@ -162,7 +157,7 @@ def test_backtest_broker_1530_auction_fill_collar_and_zero_slippage() -> None:
     assert len(broker.get_pending_orders()) == 2
     assert broker._reserved_cash > 0.0
 
-    events_seen: List[OrderEvent] = []
+    events_seen: list[OrderEvent] = []
     broker.on_execution_event(events_seen.append)
     # 15:30:00 bars arrive
     broker.on_bar(MinuteBar("005930", datetime(2026, 11, 25, 15, 30, 0), 50_000.0, 50_100.0, 50_000.0, 50_100.0, 1000))
@@ -241,19 +236,19 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
     nxt_set = {"005930"}
 
     class _SimFeed(IRealtimeFeedPort):
-        def __init__(self, events: List[MarketEvent]) -> None:
+        def __init__(self, events: list[MarketEvent]) -> None:
             self._events = list(events)
-            self._subs: List[str] = []
+            self._subs: list[str] = []
         async def start(self) -> None: pass
         async def stop(self) -> None: pass
-        async def subscribe(self, symbol: str, is_nxt: Optional[bool] = None) -> bool:
+        async def subscribe(self, symbol: str, is_nxt: bool | None = None) -> bool:
             if symbol not in self._subs:
                 self._subs.append(symbol)
             return True
         async def unsubscribe(self, symbol: str) -> None:
             if symbol in self._subs:
                 self._subs.remove(symbol)
-        def active_symbols(self) -> List[str]: return list(self._subs)
+        def active_symbols(self) -> list[str]: return list(self._subs)
         async def stream_events(self, start_date=None, end_date=None):
             for ev in self._events:
                 yield ev
@@ -270,17 +265,17 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
     class _SimMarketData:
         async def get_session_schedule(self, d: date) -> SessionSchedule:
             return SessionSchedule(d, time(9, 0), time(15, 30))
-        async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
+        async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
             return {
                 "005930": SymbolFeatures("005930", 0.05, 50_000_000_000.0, 45_000.0, True, 49_500.0),
                 "000660": SymbolFeatures("000660", 0.05, 50_000_000_000.0, 90_000.0, False, 99_000.0),
                 "035420": SymbolFeatures("035420", 0.09, 10_000_000_000.0, 196_000.0, True, 200_000.0),
             }
-        async def get_prev_closes(self, d: date) -> Dict[str, float]:
+        async def get_prev_closes(self, d: date) -> dict[str, float]:
             return {"005930": 45_000.0, "000660": 90_000.0, "035420": 196_000.0}
 
     class _SimScreener(IScreenerPort):
-        async def scan_universe(self, as_of: datetime, max_candidates: int = 30) -> List[ScreenerCandidate]:
+        async def scan_universe(self, as_of: datetime, max_candidates: int = 30) -> list[ScreenerCandidate]:
             if as_of.date() != d1:
                 return []
             return [
@@ -289,7 +284,7 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
             ]
 
     class _SimCond:
-        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> List[ConditionCandidate]:
+        async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
             if as_of == datetime(2026, 11, 26, 9, 2, 0):
                 return [ConditionCandidate(
                     symbol="035420", day_open=200_000.0, krx_day_low=199_500.0, prior_krx_day_low=199_500.0,
@@ -299,8 +294,8 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
                     curr_bar_surge_ok=True, prev_bar_surge_ok=True, is_nxt_eligible=True, seq=seq, as_of=as_of,
                 )]
             return []
-        async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> Optional[IntradaySnapshot]: return None
-        async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> List[MinuteBar]: return []
+        async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None: return None
+        async def get_recent_minute_bars(self, symbol: str, as_of: datetime, limit: int = 30) -> list[MinuteBar]: return []
 
     args = argparse.Namespace(strategy="combined", capital=10_000_000.0, slots=2, dynamic=True, strict_v3_parity=False)
     strats_day1 = build_v4_strategies(args, "pessimistic")
@@ -512,7 +507,7 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
 
     class _MockClient:
         def __init__(self) -> None:
-            self.orders_submitted: List[tuple] = []
+            self.orders_submitted: list[tuple] = []
         def order_cash_buy(self, sym, qty, px, ord_dvsn, exch):
             return {"rt_cd": "0", "output": {"ODNO": "AUC1", "KRX_FWDG_ORD_ORGNO": "91252"}}
         def inquire_daily_ccld(self, order_no=None, symbol="", ccld_dvsn="00"):
@@ -530,7 +525,7 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
     broker = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=_MockClient(), clock=clock, venue=KisVenueResolver({"005930"}))
     store = JsonPositionStore(tmp_path / "ledger.json")
     scoped = ScopedBrokerAdapter(broker, strategy_id="anchor_overnight")
-    seen: List[OrderEvent] = []
+    seen: list[OrderEvent] = []
     scoped.on_execution_event(seen.append)
 
     _run(scoped.submit_order(OrderRequest("005930", OrderSide.BUY, OrderType.LIMIT, 10, 50_500.0, tag="AUCTION_CLOSE_BETTING", created_at=t0, exchange="KRX", is_auction=True)))
@@ -560,6 +555,7 @@ def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolatio
 def test_stale_parquet_forces_live_60d_feature_loader_isolation_and_futures_sell_fees(tmp_path: Path) -> None:
     """Verifies stale parquet fallback to KIS get_daily_bars, feature_loader cross-symbol h60 isolation, and CME NQ SELL fees."""
     import pandas as pd
+
     from core.dynamic_features import DynamicFeatureProvider
     from v4.adapters.backtest.feature_loader import populate_features_and_prev_closes
 
@@ -570,7 +566,7 @@ def test_stale_parquet_forces_live_60d_feature_loader_isolation_and_futures_sell
         {"date": "2026-01-02", "symbol": "000020", "high": 10_000.0, "low": 9_000.0, "close": 9_500.0, "prev_close": 9_000.0, "turnover": 1e11, "adto20": 1e11},
         {"date": "2026-01-05", "symbol": "000020", "high": 11_000.0, "low": 9_500.0, "close": 10_500.0, "prev_close": 9_500.0, "turnover": 1e11, "adto20": 1e11},
     ])
-    h60_map: Dict[str, Dict[str, float]] = {}
+    h60_map: dict[str, dict[str, float]] = {}
     populate_features_and_prev_closes(df, DynamicFeatureProvider(), {}, prev_60d_high_by_date=h60_map)
     assert "000020" not in h60_map.get("2026-01-02", {})
     assert h60_map["2026-01-05"]["000020"] == 10_000.0  # NEVER 999,000 from 000010

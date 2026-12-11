@@ -5,7 +5,7 @@ import json
 import logging
 from pathlib import Path
 from threading import RLock
-from typing import Any, Dict, Optional
+from typing import Any
 
 from v4.adapters.common.atomic_io import atomic_write_json
 
@@ -15,14 +15,14 @@ logger = logging.getLogger(__name__)
 class JsonOrderIntentStore:
     """Persists `(order_id -> is_entry, reduce_only, strategy_id, tag, side, asset_class)` atomically."""
 
-    def __init__(self, path: Optional[Path | str] = None) -> None:
-        self.path: Optional[Path] = Path(path) if path is not None else None
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path: Path | None = Path(path) if path is not None else None
         self._lock = RLock()
-        self._intents: Dict[str, Dict[str, Any]] = {}
+        self._intents: dict[str, dict[str, Any]] = {}
         if self.path is not None:
             self.load()
 
-    def load(self) -> Dict[str, Dict[str, Any]]:
+    def load(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             if self.path is None or not self.path.exists():
                 return dict(self._intents)
@@ -66,7 +66,7 @@ class JsonOrderIntentStore:
             }
             self._flush()
 
-    def get(self, order_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, order_id: str) -> dict[str, Any] | None:
         with self._lock:
             item = self._intents.get(str(order_id))
             return dict(item) if item is not None else None

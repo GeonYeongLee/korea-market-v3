@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, time
-from typing import Dict, List, Optional, Tuple
 
 from v4.adapters.common._broker_common import (
     apply_position_fill,
@@ -40,7 +39,7 @@ class SimSpotBrokerAdapter(IBrokerPort):
 
     def __init__(
         self,
-        profile: Optional[AccountProfile] = None,
+        profile: AccountProfile | None = None,
         *,
         initial_capital: float = 10_000_000.0,
         commission_rate: float = 0.00014,
@@ -48,7 +47,7 @@ class SimSpotBrokerAdapter(IBrokerPort):
         slippage_rate: float = 0.00035,
         auction_slippage_rate: float = 0.0,
         execution_mode: ExecutionMode = "pessimistic",
-        market_rules: Optional[IMarketRules] = None,
+        market_rules: IMarketRules | None = None,
         supports_shorting: bool = False,
         auction_close_time: time = time(15, 30),
     ) -> None:
@@ -66,12 +65,12 @@ class SimSpotBrokerAdapter(IBrokerPort):
         self.supports_shorting = bool(supports_shorting)
         self.auction_close_time = auction_close_time
 
-        self.positions: Dict[str, Position] = {}
-        self.pending_orders: Dict[str, OrderEvent] = {}
-        self._pending_reqs: Dict[str, Tuple[OrderRequest, float]] = {}
-        self.latest_prices: Dict[str, float] = {}
-        self.completed_trades: List[TradeRecord] = []
-        self._callbacks: List[ExecutionCallback] = []
+        self.positions: dict[str, Position] = {}
+        self.pending_orders: dict[str, OrderEvent] = {}
+        self._pending_reqs: dict[str, tuple[OrderRequest, float]] = {}
+        self.latest_prices: dict[str, float] = {}
+        self.completed_trades: list[TradeRecord] = []
+        self._callbacks: list[ExecutionCallback] = []
         self._reserved_cash, self._trade_id_counter, self._order_seq = 0.0, 1, 1
         self.current_dt, self._new_entries_locked = None, None
 
@@ -89,14 +88,14 @@ class SimSpotBrokerAdapter(IBrokerPort):
 
     async def start(self) -> None: return None
     async def stop(self) -> None: return None
-    async def check_connectivity(self) -> Tuple[bool, str]: return True, "sim_spot ready"
+    async def check_connectivity(self) -> tuple[bool, str]: return True, "sim_spot ready"
     def _lock_new_entries(self, reason: str) -> None: self._new_entries_locked = reason
     def on_execution_event(self, cb: ExecutionCallback) -> None: self._callbacks.append(cb)
     def set_execution_mode(self, mode: ExecutionMode) -> None: self.execution_mode = mode
-    def get_positions(self) -> Dict[str, Position]: return dict(self.positions)
-    def get_position(self, symbol: str) -> Optional[Position]: return self.positions.get(symbol)
-    def get_pending_orders(self) -> List[OrderEvent]: return list(self.pending_orders.values())
-    def get_completed_trades(self) -> List[TradeRecord]: return list(self.completed_trades)
+    def get_positions(self) -> dict[str, Position]: return dict(self.positions)
+    def get_position(self, symbol: str) -> Position | None: return self.positions.get(symbol)
+    def get_pending_orders(self) -> list[OrderEvent]: return list(self.pending_orders.values())
+    def get_completed_trades(self) -> list[TradeRecord]: return list(self.completed_trades)
 
     def get_balance(self) -> AccountBalance:
         equity = self.cash + sum(p.direction * p.current_price * p.quantity * p.contract_multiplier for p in self.positions.values())
@@ -270,7 +269,7 @@ class SimSpotBrokerAdapter(IBrokerPort):
         exec_price = self.market_rules.round_price(raw_px, side=req.side.value, mode=RoundingMode.ADVERSE)
         return self._execute_open_or_close(oid, req, exec_price, ev_dt, ev_dt, "FILLED")
 
-    async def cancel_order(self, order_id: str, symbol: str = "", qty: Optional[int] = None) -> bool:
+    async def cancel_order(self, order_id: str, symbol: str = "", qty: int | None = None) -> bool:
         pend = self.pending_orders.pop(order_id, None)
         req_entry = self._pending_reqs.pop(order_id, None)
         if req_entry is not None:
@@ -286,7 +285,7 @@ class SimSpotBrokerAdapter(IBrokerPort):
         ))
         return True
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
         ids = [oid for oid, ev in self.pending_orders.items() if symbol is None or ev.symbol == symbol]
         for oid in ids:
             await self.cancel_order(oid, symbol or "")

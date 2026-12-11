@@ -5,17 +5,21 @@ import asyncio
 import logging
 import os
 from datetime import date, datetime, time, timedelta
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any
 
 from v4.adapters.common.dynamic_features import DynamicFeatureProvider
-from v4.adapters.common.krx_symbols import get_krx_name_map, load_nxt_symbol_set, refresh_nxt_symbols
+from v4.adapters.common.krx_symbols import (
+    get_krx_name_map,
+    load_nxt_symbol_set,
+    refresh_nxt_symbols,
+)
 from v4.adapters.kis.kr_spot.venue import KisVenueResolver
 from v4.core.models import SessionSchedule, SymbolFeatures
 from v4.core.ports import IMarketDataPort
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.kr_spot.market_data")
 
-LATE_OPEN_CALENDAR: Dict[date, Tuple[time, time]] = {
+LATE_OPEN_CALENDAR: dict[date, tuple[time, time]] = {
     date(2025, 11, 13): (time(10, 0), time(15, 30)),
     date(2026, 1, 2): (time(10, 0), time(15, 30)),
     date(2026, 11, 19): (time(10, 0), time(15, 30)),
@@ -31,7 +35,7 @@ def prev_weekday(d: date) -> date:
     return d - timedelta(days=1)
 
 
-def _parse_date(val: Any) -> Optional[date]:
+def _parse_date(val: Any) -> date | None:
     if val is None:
         return None
     if isinstance(val, datetime):
@@ -56,8 +60,8 @@ class KisKrSpotMarketDataAdapter(IMarketDataPort):
 
     def __init__(
         self,
-        feature_provider: Optional[DynamicFeatureProvider] = None,
-        nxt_file: Optional[str] = "data/metadata/nxt_symbols.json",
+        feature_provider: DynamicFeatureProvider | None = None,
+        nxt_file: str | None = "data/metadata/nxt_symbols.json",
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
         market_map_path: str = "data/metadata/market_map.json",
         *,
@@ -65,7 +69,7 @@ class KisKrSpotMarketDataAdapter(IMarketDataPort):
     ) -> None:
         self.feature_provider = feature_provider or DynamicFeatureProvider(daily_file=daily_file)
         self.market_map_path = market_map_path
-        nxt_set: Optional[Set[str]] = None
+        nxt_set: set[str] | None = None
         if refresh_nxt and nxt_file:
             try:
                 nxt_set = refresh_nxt_symbols(nxt_file=nxt_file) or None
@@ -73,12 +77,12 @@ class KisKrSpotMarketDataAdapter(IMarketDataPort):
                 logger.debug("refresh_nxt_symbols skipped: %s", exc)
         if not nxt_set:
             nxt_set = load_nxt_symbol_set(nxt_file)
-        self.nxt_symbols: Optional[Set[str]] = nxt_set
+        self.nxt_symbols: set[str] | None = nxt_set
         self.venue: KisVenueResolver = KisVenueResolver(self.nxt_symbols)
-        self._parquet_max_date: Optional[date] = None
-        self._stale_warned: Set[Tuple[date, date]] = set()
+        self._parquet_max_date: date | None = None
+        self._stale_warned: set[tuple[date, date]] = set()
         self._features_loaded: bool = False
-        self._prev_60d_highs: Dict[str, float] = {}
+        self._prev_60d_highs: dict[str, float] = {}
 
     def _check_parquet_staleness(self, d: date) -> bool:
         if self._parquet_max_date is None:
@@ -124,7 +128,7 @@ class KisKrSpotMarketDataAdapter(IMarketDataPort):
         self._features_loaded = True
 
     @staticmethod
-    def get_session_bounds(d: date) -> Tuple[time, time]:
+    def get_session_bounds(d: date) -> tuple[time, time]:
         return LATE_OPEN_CALENDAR.get(d, (time(9, 0), time(15, 30)))
 
     async def get_session_schedule(self, d: date) -> SessionSchedule:
@@ -134,14 +138,14 @@ class KisKrSpotMarketDataAdapter(IMarketDataPort):
             premarket_open_time=time(8, 0) if m_open == time(9, 0) else None,
         )
 
-    async def get_symbol_features(self, d: date) -> Dict[str, SymbolFeatures]:
+    async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
         await asyncio.to_thread(self._ensure_features_loaded)
         is_stale = self._check_parquet_staleness(d)
         include_h60 = (not is_stale) and (self._parquet_max_date is None or self._parquet_max_date < d)
         dyn_feats = self.feature_provider.get_day_stock_features(d)
         nxt = self.nxt_symbols
 
-        out: Dict[str, SymbolFeatures] = {}
+        out: dict[str, SymbolFeatures] = {}
         for sym, f in dyn_feats.items():
             nxt_flag = (sym in nxt) if nxt is not None else None
             out[sym] = SymbolFeatures(
@@ -152,7 +156,7 @@ class KisKrSpotMarketDataAdapter(IMarketDataPort):
             )
         return out
 
-    async def get_prev_closes(self, d: date) -> Dict[str, float]:
+    async def get_prev_closes(self, d: date) -> dict[str, float]:
         await asyncio.to_thread(self._ensure_features_loaded)
         self._check_parquet_staleness(d)
         return {}

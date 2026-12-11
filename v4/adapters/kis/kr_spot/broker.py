@@ -4,19 +4,33 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from v4.adapters.common._broker_common import emit_order_event, make_reject_event, update_position_mtm
+from v4.adapters.common._broker_common import (
+    emit_order_event,
+    make_reject_event,
+    update_position_mtm,
+)
 from v4.adapters.common.order_intents import JsonOrderIntentStore
 from v4.adapters.common.store import JsonPositionStore
 from v4.adapters.kis.kr_spot.broker_orders import (
-    cancel_rest_order, extract_order_ack, init_broker_tracking, is_already_cancelled_response,
-    resolve_order_price, run_sync_open_orders, submit_rest_order,
+    cancel_rest_order,
+    extract_order_ack,
+    init_broker_tracking,
+    is_already_cancelled_response,
+    resolve_order_price,
+    run_sync_open_orders,
+    submit_rest_order,
 )
 from v4.adapters.kis.kr_spot.broker_state import (
-    apply_fill_state, apply_ws_execution_notice, drain_deferred_ws_fills,
-    promote_deferred_ws_fill, reconcile_balance_state, reconcile_cancel_ccld, reconcile_submit_ack,
+    apply_fill_state,
+    apply_ws_execution_notice,
+    drain_deferred_ws_fills,
+    promote_deferred_ws_fill,
+    reconcile_balance_state,
+    reconcile_cancel_ccld,
+    reconcile_submit_ack,
 )
 from v4.adapters.kis.kr_spot.client import KisKrSpotClient
 from v4.adapters.kis.kr_spot.clock import KisLiveClock
@@ -24,8 +38,17 @@ from v4.adapters.kis.kr_spot.venue import KisVenueResolver
 from v4.adapters.kis.rest_client import KisRestClient
 from v4.core.accounts import AccountProfile
 from v4.core.models import (
-    AccountBalance, ExecutionMode, MinuteBar, OrderEvent, OrderRequest,
-    OrderSide, OrderStatus, OrderType, Position, TickEvent, TradeRecord,
+    AccountBalance,
+    ExecutionMode,
+    MinuteBar,
+    OrderEvent,
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    Position,
+    TickEvent,
+    TradeRecord,
 )
 from v4.core.ports import BrokerCapabilities, ExecutionCallback, IBrokerPort, IClock, IPositionStore
 from v4.core.registry import BrokerRegistry
@@ -42,14 +65,14 @@ class KisKrSpotBroker(IBrokerPort):
         self,
         profile: AccountProfile,
         *,
-        client: Optional[KisKrSpotClient] = None,
-        clock: Optional[IClock] = None,
+        client: KisKrSpotClient | None = None,
+        clock: IClock | None = None,
         initial_capital: float = 10_000_000.0,
         commission_rate: float = 0.00014,
         tax_rate: float = 0.0018,
-        venue: Optional[KisVenueResolver] = None,
-        position_store: Optional[IPositionStore] = None,
-        intent_store: Optional[JsonOrderIntentStore] = None,
+        venue: KisVenueResolver | None = None,
+        position_store: IPositionStore | None = None,
+        intent_store: JsonOrderIntentStore | None = None,
         phase2_wait_sec: float = 1.0,
     ) -> None:
         self.profile = profile
@@ -65,10 +88,10 @@ class KisKrSpotBroker(IBrokerPort):
 
         self._lock = threading.RLock()
         self._started, self._last_reconcile_ok, self._last_sync_orders_ok = False, True, True
-        self._new_entries_locked: Optional[str] = None
-        self._callbacks: List[ExecutionCallback] = []
-        self._positions: Dict[str, Position] = self.position_store.load()
-        self._latest_balance: Optional[AccountBalance] = None
+        self._new_entries_locked: str | None = None
+        self._callbacks: list[ExecutionCallback] = []
+        self._positions: dict[str, Position] = self.position_store.load()
+        self._latest_balance: AccountBalance | None = None
         self._consecutive_buy_rejections, self._order_seq, self._trade_seq = 0, 1, 1
         init_broker_tracking(self)
 
@@ -98,7 +121,7 @@ class KisKrSpotBroker(IBrokerPort):
             self._started = False
             self.position_store.save(self._positions)
 
-    async def check_connectivity(self) -> Tuple[bool, str]:
+    async def check_connectivity(self) -> tuple[bool, str]:
         try:
             await self.client.get_balance()
             return True, f"kis_kr_spot ({self.profile.env}) ok"
@@ -108,13 +131,13 @@ class KisKrSpotBroker(IBrokerPort):
     def _lock_new_entries(self, reason: str) -> None: self._new_entries_locked = reason
     def on_execution_event(self, cb: ExecutionCallback) -> None: self._callbacks.append(cb)
     def set_execution_mode(self, mode: ExecutionMode) -> None: return None
-    def get_positions(self) -> Dict[str, Position]:
+    def get_positions(self) -> dict[str, Position]:
         with self._lock: return dict(self._positions)
-    def get_position(self, symbol: str) -> Optional[Position]:
+    def get_position(self, symbol: str) -> Position | None:
         with self._lock: return self._positions.get(symbol)
-    def get_pending_orders(self) -> List[OrderEvent]:
+    def get_pending_orders(self) -> list[OrderEvent]:
         with self._lock: return list(self._pending_orders.values())
-    def get_completed_trades(self) -> List[TradeRecord]:
+    def get_completed_trades(self) -> list[TradeRecord]:
         with self._lock: return list(self._completed_trades)
     def on_bar(self, bar: MinuteBar) -> None:
         with self._lock: update_position_mtm(self._positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
@@ -171,7 +194,7 @@ class KisKrSpotBroker(IBrokerPort):
         self._emit_event(ev)
         return ev
 
-    def _emit_cancelled(self, order_id: str, sym: str, side: OrderSide, dt: datetime, msg: str, cum_filled: Optional[int] = None) -> None:
+    def _emit_cancelled(self, order_id: str, sym: str, side: OrderSide, dt: datetime, msg: str, cum_filled: int | None = None) -> None:
         with self._lock:
             self._pending_orders.pop(order_id, None)
             self._restore_intent_for_order(order_id)
@@ -181,61 +204,11 @@ class KisKrSpotBroker(IBrokerPort):
         self._emit_event(OrderEvent(order_id=order_id, symbol=sym, side=side, status=OrderStatus.CANCELLED, cum_filled_quantity=cum_f, dt=dt, message=msg, tag=tag, strategy_id=sid, is_entry=is_ent, reduce_only=red_on))
 
     async def submit_order(self, req: OrderRequest) -> OrderEvent:
-        now_dt = req.created_at or self.clock.now()
-        oid = req.client_order_id or f"kis_{self._order_seq}"
-        self._order_seq += 1
-        if req.is_entry and self._new_entries_locked:
-            return self._make_reject(oid, req, float(req.price or 0.0), now_dt, f"REJECTED_ENTRY_LOCKED:{self._new_entries_locked}")
-        if req.side == OrderSide.BUY and self._consecutive_buy_rejections >= MAX_CONSECUTIVE_BUY_REJECTIONS:
-            return self._make_reject(oid, req, float(req.price or 0.0), now_dt, "BUY_LOCKOUT_CONSECUTIVE_REJECTIONS")
+        from v4.adapters.kis.kr_spot.broker_submit import submit_order_for_broker
 
-        rounded_price = resolve_order_price(req)
-        exchange = req.exchange or ("KRX" if req.order_type == OrderType.MARKET else self.venue.order_exchange(req.symbol, env=self.profile.env))
-        key = (req.symbol, req.side)
-        with self._lock:
-            known_oids = set(self._order_symbols.keys())
-            self._inflight_submits[key] = self._inflight_submits.get(key, 0) + 1
-            if req.strategy_id:
-                self._inflight_strategy_ids[key] = req.strategy_id
-            if req.tag:
-                self._inflight_tags[key] = req.tag
-        try:
-            resp = await submit_rest_order(self.client, req, rounded_price, exchange=exchange, known_order_ids=known_oids, phase2_wait_sec=self.phase2_wait_sec)
-            if str(resp.get("rt_cd", "")) != "0":
-                if (promoted := promote_deferred_ws_fill(self, req, rounded_price, now_dt)) is not None:
-                    if req.side == OrderSide.BUY:
-                        self._consecutive_buy_rejections = 0
-                    self._emit_event(promoted)
-                    return promoted
-                if req.side == OrderSide.BUY:
-                    self._consecutive_buy_rejections += 1
-                return self._make_reject(oid, req, float(rounded_price or req.price or 0.0), now_dt, str(resp.get("msg1") or "ORDER_REJECTED"))
-            if req.side == OrderSide.BUY:
-                self._consecutive_buy_rejections = 0
+        return await submit_order_for_broker(self, req)
 
-            odno, org_no, p2_qty, p2_px = extract_order_ack(resp, oid)
-            self.intent_store.record(odno, symbol=req.symbol, side=req.side.value, is_entry=req.is_entry, reduce_only=req.reduce_only, strategy_id=req.strategy_id, tag=req.tag, asset_class=req.asset_class.value if hasattr(req.asset_class, "value") else str(req.asset_class))
-            if odno and exchange:
-                with self._lock:
-                    self._order_exchanges[odno] = exchange
-            ev, should_emit = reconcile_submit_ack(self, req, odno, org_no, p2_qty, p2_px, float(rounded_price or req.price or 0.0), str(resp.get("msg1") or ""), now_dt)
-            if should_emit:
-                self._emit_event(ev)
-            return ev
-        finally:
-            with self._lock:
-                rem_in = self._inflight_submits.get(key, 1) - 1
-                if rem_in <= 0:
-                    self._inflight_submits.pop(key, None)
-                    self._inflight_strategy_ids.pop(key, None)
-                    self._inflight_tags.pop(key, None)
-                else:
-                    self._inflight_submits[key] = rem_in
-            if rem_in <= 0:
-                for ev in drain_deferred_ws_fills(self, req.symbol, req.side):
-                    self._emit_event(ev)
-
-    async def cancel_order(self, order_id: str, symbol: str = "", qty: Optional[int] = None) -> bool:
+    async def cancel_order(self, order_id: str, symbol: str = "", qty: int | None = None) -> bool:
         with self._lock:
             pend = self._pending_orders.get(order_id)
             sym = symbol or (pend.symbol if pend else self._order_symbols.get(order_id, ""))
@@ -262,20 +235,20 @@ class KisKrSpotBroker(IBrokerPort):
             return False
         return False
 
-    async def cancel_pending(self, symbol: Optional[str] = None) -> List[str]:
+    async def cancel_pending(self, symbol: str | None = None) -> list[str]:
         with self._lock:
             targets = [(oid, o.symbol) for oid, o in self._pending_orders.items() if symbol is None or o.symbol == symbol]
         return [oid for oid, sym in targets if await self.cancel_order(oid, symbol=sym or self._order_symbols.get(oid, ""))]
 
-    def handle_execution_notice(self, notice: Dict[str, Any]) -> None:
+    def handle_execution_notice(self, notice: dict[str, Any]) -> None:
         ev = apply_ws_execution_notice(self, notice, self.clock.now())
         if ev is not None:
             self._emit_event(ev)
 
-    async def sync_open_orders(self) -> List[OrderEvent]:
+    async def sync_open_orders(self) -> list[OrderEvent]:
         return await run_sync_open_orders(self, reconcile_balance_state, reconcile_cancel_ccld)
 
-    async def reconcile_positions(self, position_store: Optional[IPositionStore] = None) -> Dict[str, Position]:
+    async def reconcile_positions(self, position_store: IPositionStore | None = None) -> dict[str, Position]:
         now_dt = self.clock.now()
         try:
             bal = await self.client.get_balance()

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
-from typing import Any, Dict, Literal, Optional, Union
+from typing import Any, Literal, Union
 
 ExecutionMode = Literal["pessimistic", "optimistic"]
 
@@ -15,7 +15,7 @@ class SessionSchedule:
     trade_date: date
     market_open_time: time = time(9, 0)
     market_close_time: time = time(15, 30)
-    premarket_open_time: Optional[time] = field(default=None, compare=False)
+    premarket_open_time: time | None = field(default=None, compare=False)
     auction_close_start: time = field(default=time(15, 20), compare=False)
     timezone: str = field(default="Asia/Seoul", compare=False)
     crosses_midnight: bool = field(default=False, compare=False)
@@ -37,7 +37,7 @@ class SymbolFeatures:
     prior_adto20: float
     prev_close: float = 0.0
     prev_60d_high: float = 0.0
-    venue_metadata: Dict[str, Any] = field(default_factory=dict)
+    venue_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -46,7 +46,7 @@ class ScreenerCandidate:
 
     symbol: str
     name: str = ""
-    as_of: Optional[datetime] = None
+    as_of: datetime | None = None
     turnover: float = 0.0
     turnover_rank: int = 0
     day_open: float = 0.0
@@ -62,8 +62,8 @@ class ScreenerCandidate:
     ratio_60d: float = 1.0
     tier: int = 1
     score: float = 0.0
-    venue_metadata: Dict[str, Any] = field(default_factory=dict)
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    venue_metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -110,14 +110,14 @@ class ConditionCandidate:
     bar_close: float = 0.0
     bar_volume: int = 0
     bar_turnover: float = 0.0
-    bar_dt: Optional[datetime] = None
-    curr_bar_surge_ok: Optional[bool] = None
-    prev_bar_surge_ok: Optional[bool] = None
+    bar_dt: datetime | None = None
+    curr_bar_surge_ok: bool | None = None
+    prev_bar_surge_ok: bool | None = None
     seq: str = ""
-    as_of: Optional[datetime] = None
+    as_of: datetime | None = None
     chgrate: float = 0.0
     cttr: float = 0.0
-    venue_metadata: Dict[str, Any] = field(default_factory=dict)
+    venue_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -136,7 +136,7 @@ class IntradaySnapshot:
     prev_close: float = 0.0
     premarket_low: float = 0.0
     premarket_turnover: float = 0.0
-    venue_metadata: Dict[str, Any] = field(default_factory=dict)
+    venue_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -176,7 +176,7 @@ class TickEvent:
     raw_day_low: float = 0.0
     vwap: float = 0.0
     volume_power: float = 0.0
-    venue_metadata: Dict[str, Any] = field(default_factory=dict)
+    venue_metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.day_open <= 0.0 and self.regular_day_open > 0.0:
