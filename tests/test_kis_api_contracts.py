@@ -279,6 +279,22 @@ REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
         verify_result=lambda res: _assert(res["stck_prpr"] == "75000"),
     ),
     RestContractCase(
+        name="get_orderbook",
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.get_orderbook("005930", market_div="J")
+        ),
+        mock_payload={
+            "rt_cd": "0",
+            "output": {
+                "askp1": "76000",
+                "askp_rsqn1": "120",
+                "bidp1": "75900",
+                "bidp_rsqn1": "340",
+            },
+        },
+        verify_result=lambda res: _assert(res["askp1"] == "76000" and res["bidp1"] == "75900"),
+    ),
+    RestContractCase(
         name="get_daily_bars",
         invoke=lambda env, _: _invoke_client(
             env, lambda c: c.get_daily_bars("005930", days=90, market_div="J")

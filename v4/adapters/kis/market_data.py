@@ -23,7 +23,7 @@ from typing import Any
 from core.dynamic_features import DynamicFeatureProvider
 from core.krx_symbols import get_krx_name_map, load_nxt_symbol_set, refresh_nxt_symbols
 from v4.adapters.kis.venue import KisVenueResolver
-from v4.interfaces import IMarketDataPort
+from v4.interfaces import IMarketDataPort, OrderBookSnapshot
 from v4.models import SessionSchedule, SymbolFeatures
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.market_data")
@@ -81,7 +81,9 @@ class KisMarketDataAdapter(IMarketDataPort):
         feature_provider: DynamicFeatureProvider | None = None,
         nxt_file: str | None = "data/metadata/nxt_symbols.json",
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
+        rest_client: Any = None,
     ) -> None:
+        self._rest_client = rest_client
         self.feature_provider = feature_provider or DynamicFeatureProvider(daily_file=daily_file)
         nxt_set: set[str] | None = None
         try:
@@ -210,3 +212,30 @@ class KisMarketDataAdapter(IMarketDataPort):
         await asyncio.to_thread(self._ensure_features_loaded)
         self._check_parquet_staleness(d)
         return {}
+
+    async def get_orderbook(self, symbol: str, as_of: datetime) -> OrderBookSnapshot | None:
+        """Fetch the live 10-level book via KIS `inquire-ccpn` (J division)."""
+        client = self._rest_client
+        if client is None:
+            return None
+        try:
+            raw = await asyncio.to_thread(client.get_orderbook, symbol, "J")
+        except Exception as exc:  # telemetry must never block the order path
+            logger.debug("get_orderbook(%s) failed: %s", symbol, exc, exc_info=True)
+            return None
+        if not raw:
+            return None
+
+        def _level(prefix: str, i: int) -> tuple[float, float]:
+            try:
+                px = float(raw.get(f"{prefix}p{i}", 0.0) or 0.0)
+                qty = float(raw.get(f"{prefix}qlt{i}", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                return (0.0, 0.0)
+            return (px, qty)
+
+        asks = tuple(lvl for i in range(1, 11) if (lvl := _level("askp", i)) and lvl[0] > 0.0)[:5]
+        bids = tuple(lvl for i in range(1, 11) if (lvl := _level("bidp", i))[0] > 0.0)[:5]
+        if not asks and not bids:
+            return None
+        return OrderBookSnapshot(symbol=symbol, dt=as_of, asks=asks, bids=bids, source="kis_ccpn_J")

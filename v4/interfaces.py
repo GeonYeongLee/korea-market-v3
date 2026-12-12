@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from datetime import date, datetime, time
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from v4.models import (
     AccountBalance,
@@ -53,6 +54,44 @@ class IClock(ABC):
     @abstractmethod
     async def sleep(self, seconds: float) -> None:
         """Awaits wall time in live; no-op in backtest."""
+
+
+@dataclass(frozen=True, slots=True)
+class OrderBookSnapshot:
+    """Point-in-time order book at order submission (live-only telemetry).
+
+    Backtest has no order book (1m OHLC only), so backtest adapters return
+    None and callers log nothing. `levels` holds up to 5 (price, qty) pairs
+    per side, best first.
+    """
+
+    symbol: str
+    dt: datetime
+    asks: tuple[tuple[float, float], ...] = ()
+    bids: tuple[tuple[float, float], ...] = ()
+    source: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "dt": self.dt.isoformat(),
+            "asks": [[p, q] for p, q in self.asks],
+            "bids": [[p, q] for p, q in self.bids],
+            "source": self.source,
+        }
+
+
+@runtime_checkable
+class IOrderBookPort(Protocol):
+    """Order-book snapshot port used only for pre-trade telemetry.
+
+    Live adapters query the KIS book; backtest adapters return None
+    (no book data exists in 1m bars). Never blocks the order path:
+    callers treat None as "no snapshot available".
+    """
+
+    async def get_orderbook(self, symbol: str, as_of: datetime) -> OrderBookSnapshot | None:
+        return None
 
 
 class IMarketDataPort(ABC):

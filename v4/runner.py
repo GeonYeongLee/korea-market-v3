@@ -28,6 +28,7 @@ from v4.interfaces import (
     IClock,
     IConditionSearchPort,
     IMarketDataPort,
+    IOrderBookPort,
     IPositionStore,
     IRealtimeFeedPort,
     IRiskGuard,
@@ -68,6 +69,8 @@ class UnifiedTradingRunner:
         screener: IScreenerPort | None = None,
         position_store: IPositionStore | None = None,
         close_on_end: bool = True,
+        *,
+        order_book: IOrderBookPort | None = None,
     ) -> None:
         self.strategy = strategy
         self.clock = clock
@@ -99,6 +102,7 @@ class UnifiedTradingRunner:
             audit_sink=self.audit_sink,
             position_store=self.position_store,
             limit_exit_tracker=LimitExitTracker(enabled=is_live_tick_driven),
+            order_book=order_book,
         )
 
         self._current_date: date | None = None

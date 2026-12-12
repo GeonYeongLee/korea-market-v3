@@ -13,7 +13,14 @@ from datetime import datetime, time
 
 from v4.audit_sink import NullAuditSink
 from v4.exit_execution import LimitExitTracker
-from v4.interfaces import IAuditSink, IBrokerPort, IClock, IPositionStore, IRiskGuard
+from v4.interfaces import (
+    IAuditSink,
+    IBrokerPort,
+    IClock,
+    IOrderBookPort,
+    IPositionStore,
+    IRiskGuard,
+)
 from v4.models import (
     EntrySignal,
     MinuteBar,
@@ -45,6 +52,7 @@ class OrderExecutor:
         audit_sink: IAuditSink | None = None,
         position_store: IPositionStore | None = None,
         limit_exit_tracker: LimitExitTracker | None = None,
+        order_book: IOrderBookPort | None = None,
     ) -> None:
         self.strategy = strategy
         self.broker = broker
@@ -55,6 +63,7 @@ class OrderExecutor:
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
         self.position_store: IPositionStore | None = position_store
         self._limit_exits: LimitExitTracker = limit_exit_tracker or LimitExitTracker(enabled=False)
+        self._order_book: IOrderBookPort | None = order_book
 
         self._order_queue: asyncio.Queue[OrderEvent] = asyncio.Queue()
         self._buy_submit_times: dict[str, datetime] = {}
@@ -195,6 +204,29 @@ class OrderExecutor:
                 await self.drain_order_events()
         return cancelled_any
 
+    async def _emit_orderbook_snapshot(self, symbol: str, req: OrderRequest, phase: str) -> None:
+        """Post-submit book snapshot (telemetry only; never blocks orders)."""
+        if self._order_book is None:
+            return
+        try:
+            snap = await self._order_book.get_orderbook(symbol, self.clock.now())
+        except Exception as exc:  # telemetry must never block the order path
+            logger.debug("orderbook snapshot failed for %s: %s", symbol, exc, exc_info=True)
+            return
+        if snap is None:
+            return
+        self.audit_sink.emit(
+            "ORDERBOOK_SNAPSHOT",
+            snap.dt,
+            symbol=symbol,
+            side=req.side.value,
+            phase=phase,
+            qty=req.quantity,
+            requested_price=req.price,
+            book=snap.as_dict(),
+            strategy_id=req.strategy_id or self.strategy.strategy_id,
+        )
+
     async def submit_entry_order(
         self, symbol: str, ref_bar: MinuteBar | None, signal: EntrySignal
     ) -> Position | None:
@@ -301,6 +333,10 @@ class OrderExecutor:
                 self._auction_order_ids.add(ret.order_id)
         drained = await self.drain_order_events()
         self._reconcile_submit_result(ret, drained)
+        # Post-submit snapshot: the book right after our order hits the market
+        # (what remains after our sweep) — the slippage measurement point.
+        if ret.status != OrderStatus.REJECTED:
+            await self._emit_orderbook_snapshot(symbol, req, phase="post_submit")
         return self.broker.get_position(symbol)
 
     async def fallback_due_limit_exits(
@@ -389,6 +425,8 @@ class OrderExecutor:
             )
         drained = await self.drain_order_events()
         already_handled = self._reconcile_submit_result(ret, drained)
+        if ret.status != OrderStatus.REJECTED:
+            await self._emit_orderbook_snapshot(symbol, req, phase="post_submit")
         if ret.status not in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED) and not (
             already_handled and ret.status == OrderStatus.FILLED
         ):

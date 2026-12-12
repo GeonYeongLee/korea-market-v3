@@ -7,7 +7,7 @@ and `10:00` late-open day detection.
 
 from __future__ import annotations
 
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from core.dynamic_features import DynamicFeatureProvider
@@ -26,7 +26,7 @@ from v4.adapters.backtest.parquet_loader import (
     parse_date_arg,
     resolve_data_dir,
 )
-from v4.interfaces import IMarketDataPort
+from v4.interfaces import IMarketDataPort, OrderBookSnapshot
 from v4.models import SessionSchedule, SymbolFeatures
 
 
@@ -219,3 +219,8 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._last_feat_date = d
         self._last_feat_dict = out
         return out
+
+    async def get_orderbook(self, symbol: str, as_of: datetime) -> OrderBookSnapshot | None:
+        """Backtest has no order book (1m OHLC only) — always None (no-op path)."""
+        _ = (symbol, as_of)
+        return None

@@ -59,6 +59,7 @@ CHECKED_READ_ONLY_APIS = frozenset(
         "get_balance",
         "inquire_psbl_order",
         "get_current_price",
+        "get_orderbook",
         "get_volume_rank",
         "get_daily_bars",
         "get_today_minute_bars",
@@ -212,6 +213,23 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
     except Exception as e:
         all_ok = False
         results["volume_rank"] = {"status": "FAIL", "error": str(e)}
+
+    # 5a. Order Book (FHKST01010200 — pre-trade snapshot telemetry)
+    t0 = time.time()
+    try:
+        ob = client.get_orderbook("005930", market_div="J")
+        t_el = (time.time() - t0) * 1000
+        if not isinstance(ob, dict):
+            raise RuntimeError("Unexpected orderbook response type")
+        results["orderbook"] = {
+            "status": "PASS",
+            "latency_ms": round(t_el, 1),
+            "askp1": ob.get("askp1"),
+            "bidp1": ob.get("bidp1"),
+        }
+    except Exception as e:
+        all_ok = False
+        results["orderbook"] = {"status": "FAIL", "error": str(e)}
 
     # 5b. Daily Bars (FHKST03010100 — 60d-high live fallback for anchor_overnight)
     t0 = time.time()

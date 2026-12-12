@@ -81,7 +81,7 @@ def build_live_adapters(
     capital = float(getattr(args, "capital", 10_000_000.0))
     has_overnight = any(s.allow_overnight for s in strategies)
 
-    market_data = KisMarketDataAdapter()
+    market_data = KisMarketDataAdapter(rest_client=rest_client)
     broker = KisLiveBrokerAdapter(
         cfg=cfg,
         client=rest_client,
@@ -275,6 +275,7 @@ async def run_v4_live_async(
             condition_poll_interval_sec=None if strat.allow_overnight else poll_interval,
             screener=screener if strat.allow_overnight else None,
             position_store=position_store,
+            order_book=market_data,
         )
         for idx, strat in enumerate(strategies)
     ]
