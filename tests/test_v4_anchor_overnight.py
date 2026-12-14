@@ -1036,8 +1036,10 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
         is_nxt_eligible=True,
     )
     selected = strat.scanner.select_from_screener([c_low_r60, c_low_to, c_valid])
-    # ratio_60d is no longer a gate (0.95 candidate passes); 000660 (TO 40B) drops out.
-    assert [c.symbol for c in selected] == ["035420", "005930"]
+    # Regime scanner (46ffa0b): ratio_60d >= 0.98 gates breakout (0.95 drops out);
+    # 000660 (TO 40B) drops out of the pool. Median change +11.11% -> BREAKOUT.
+    assert [c.symbol for c in selected] == ["035420"]
+    assert selected[0].metadata.get("regime") == "BREAKOUT"
 
     # +1.0% collar on 50,000 -> 50,500; fixed 5,000,000 KRW per symbol regardless of cash.
     sig_single = strat.entry.evaluate_screener_entry(c_valid, dt1)
@@ -1052,6 +1054,29 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
     assert strat.compute_order_quantity(
         50_500.0, available_cash=20_000_000.0, target_notional=15_000_000.0
     ) == int(10_000_000.0 // (50_500.0 * 1.002))
+
+    # Upper-limit exclusion lives in the scanner (max_change_pct=+22%), not the
+    # entry: a +29.6% near-limit-up candidate is filtered at selection, so it
+    # never reaches evaluate_screener_entry. Entry sizing stays fixed 5M.
+    c_limit = ScreenerCandidate(
+        "001120",
+        as_of=dt1,
+        turnover=100e9,
+        turnover_rank=3,
+        day_open=46_500.0,
+        day_high=64_800.0,
+        day_low=46_400.0,
+        current_price=64_800.0,
+        prev_close=50_000.0,
+        change_pct=29.6,
+        body_ret=39.35,
+        upper_shadow=0.04,
+        ratio_60d=0.99,
+        is_nxt_eligible=True,
+    )
+    assert [c.symbol for c in strat.scanner.select_from_screener([c_limit])] == []
+    sig_limit = strat.entry.evaluate_screener_entry(c_limit, dt1)
+    assert sig_limit is not None and sig_limit.collar_cap_price == 65_400.0
 
     # Premarket no-intervention: even a +7.6% premarket bar produces no exit, and no TP price exists.
     strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
@@ -1098,9 +1123,9 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
 
 
 def test_anchor_body55_alpha1_top2_unconditional() -> None:
-    """Verifies the regime-free body55 alpha1 Top-2 scanner: pool gates are rank<=20,
-    turnover>=50B and body>=5.5% only; change_pct/ratio_60d/shadow never gate, and the
-    same Top-2 wins under any market-median regime."""
+    """Verifies the restored regime scanner (46ffa0b): BULL/BLEED breakout via
+    alpha1, LEADER fallback, and PANIC reversal buckets keyed on the rank<=20
+    median change; the +22% cap keeps limit-up names out of every bucket."""
     d1, dt1 = date(2026, 11, 25), datetime(2026, 11, 25, 15, 20, 0)
     args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
     strat = build_v4_strategies(args, "pessimistic")[0]
@@ -1134,7 +1159,8 @@ def test_anchor_body55_alpha1_top2_unconditional() -> None:
             is_nxt_eligible=True,
         )
 
-    # 1. Baseline pool (bullish cross-section): alpha1 Top-2, scored by alpha1 itself.
+    # 1. Bullish cross-section (median +7.0%): BREAKOUT bucket via alpha1.
+    # 000030 drops on ratio_60d=0.96 < 0.98; rank<=10 needs change >= +8%.
     strat.on_day_open(d1)
     baseline = [
         _cand("000010", 1, 8.0, body=9.0, r60=0.98, shadow=0.02),
@@ -1142,37 +1168,86 @@ def test_anchor_body55_alpha1_top2_unconditional() -> None:
         _cand("000030", 3, 6.5, body=6.0, r60=0.96, shadow=0.06),
     ]
     sel_base = strat.scanner.select_from_screener(baseline)
-    assert [c.symbol for c in sel_base] == ["000010", "000020"]
-    for c in sel_base:
-        assert c.score == compute_score_alpha1(
-            c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret
-        )
-        assert c.metadata.get("regime", "") in ("", None)
-        assert "alloc_frac" not in c.metadata or c.metadata.get("alloc_frac") in (None, 0)
+    assert [c.symbol for c in sel_base] == ["000010"]
+    assert sel_base[0].metadata.get("regime") == "BREAKOUT"
+    assert sel_base[0].score == compute_score_alpha1(1, 0.02, 0.98, 9.0)
+    assert "alloc_frac" not in sel_base[0].metadata  # sizing stays fixed-notional
 
-    # 2. Regime-independence: same body55 candidates plus negative-change filler symbols
-    # (negative market median) must yield the identical Top-2 -- no regime branch exists.
+    # 2. No breakout qualifier + median >= 0 -> LEADER fallback (rank<=5,
+    # close_loc>=0.70). 005930-like candidate: change +3%, body +1%, closes high.
     strat.on_day_open(d1)
-    negative_med = baseline + [_cand(f"0000{i}0", i, -2.0, body=-1.0) for i in range(4, 8)]
-    sel_neg = strat.scanner.select_from_screener(negative_med)
-    assert [c.symbol for c in sel_neg] == ["000010", "000020"]
+    leader = ScreenerCandidate(
+        "000040",
+        as_of=dt1,
+        turnover=120e9,
+        turnover_rank=1,
+        day_open=50_000.0,
+        day_high=52_000.0,
+        day_low=49_500.0,
+        current_price=51_500.0,
+        prev_close=50_000.0,
+        change_pct=3.0,
+        body_ret=1.0,
+        upper_shadow=0.02,
+        ratio_60d=1.01,
+        is_nxt_eligible=True,
+    )
+    fillers = [_cand(f"0000{i}0", i, 2.0, body=1.0, r60=1.0, shadow=0.05) for i in range(2, 6)]
+    sel_ldr = strat.scanner.select_from_screener([leader, *fillers])
+    # The rank-2 filler also closes high (close_loc>=0.70) and joins tier 2.
+    assert [c.symbol for c in sel_ldr] == ["000040", "000020"]
+    assert sel_ldr[0].metadata.get("regime") == "BULL_LEADER"
 
-    # 3. Pool gates: body<5.5%, rank>20, and turnover<50B each drop out even with a top rank.
+    # 3. Pool gates: rank>20 and turnover<50B never enter; body<5.5% still
+    # qualifies via LEADER (rank<=5, close_loc>=0.70) behind the breakout tier.
     strat.on_day_open(d1)
     gated = [
-        _cand("000040", 1, 9.0, body=5.4),  # body just below 5.5% -> out
-        _cand("000050", 21, 9.0, body=9.0),  # rank 21 > 20 -> out
+        _cand("000040", 1, 9.0, body=5.4),  # body just below 5.5% -> leader fallback
+        _cand("000050", 21, 9.0, body=9.0),  # rank 21 > 20 -> out of pool
         _cand("000060", 2, 9.0, body=9.0, to=49e9),  # turnover below 50B -> out
         _cand("000010", 3, 6.0, body=6.0),
-        _cand("000020", 4, 5.5, body=5.5, r60=0.90, shadow=0.30),  # boundary body passes
+        _cand("000020", 4, 5.5, body=5.5, r60=0.90, shadow=0.30),
     ]
     sel_gated = strat.scanner.select_from_screener(gated)
-    assert [c.symbol for c in sel_gated] == ["000010", "000020"]
-    # change_pct / shadow / ratio_60d never gate: huge shadow & low r60 still selected above.
+    assert [c.symbol for c in sel_gated] == ["000040", "000010"]
+    # Only 4 rank<=20 candidates -> median falls back to 0.0 (needs >=5) -> MILD.
+    assert sel_gated[0].metadata.get("regime") == "MILD_LEADER"
+    assert sel_gated[1].metadata.get("regime") == "MILD_LEADER"
 
-    # 4. Empty pool stays empty (no fallback picks).
+    # 4. Upper-limit cap: +29.6% name never selected in any bucket.
     strat.on_day_open(d1)
-    assert strat.scanner.select_from_screener([_cand("000010", 1, 3.0, body=2.0)]) == []
+    hot = _cand("000070", 1, 29.6, body=12.0, r60=1.01, shadow=0.01)
+    assert strat.scanner.select_from_screener([hot]) == []
+
+    # 5. PANIC (median <= -1.5%): gap-down reversal bucket (REV-only).
+    strat.on_day_open(d1)
+    rev = ScreenerCandidate(
+        "000080",
+        as_of=dt1,
+        turnover=150e9,
+        turnover_rank=2,
+        day_open=48_000.0,  # gap -4.0% vs prev_close
+        day_high=52_500.0,
+        day_low=47_500.0,
+        current_price=52_000.0,
+        prev_close=50_000.0,
+        change_pct=4.0,
+        body_ret=8.33,
+        upper_shadow=0.10,
+        ratio_60d=1.01,
+        is_nxt_eligible=True,
+    )
+    panics = [rev] + [_cand(f"00009{i}", i + 2, -3.0, body=-1.0) for i in range(6)]
+    sel_panic = strat.scanner.select_from_screener(panics)
+    assert [c.symbol for c in sel_panic] == ["000080"]
+    assert sel_panic[0].metadata.get("regime") == "PANIC"
+
+    # 6. A lone rank-1 candidate closing high still qualifies via LEADER
+    # (median falls back to 0.0 with <5 candidates -> MILD_LEADER).
+    strat.on_day_open(d1)
+    lone = strat.scanner.select_from_screener([_cand("000010", 1, 3.0, body=2.0)])
+    assert [c.symbol for c in lone] == ["000010"]
+    assert lone[0].metadata.get("regime") == "MILD_LEADER"
 
 
 def test_sync_open_orders_recovers_missed_1530_fill_and_scoped_external_isolation(

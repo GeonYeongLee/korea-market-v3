@@ -1,11 +1,16 @@
 """
-Anchor Overnight Scanner (alpha1 body55 Top-2) for Korea Market v4.
-Pure synchronous, zero I/O, zero 15:30 lookahead: selects at most two candidates
-from data at or before 15:19.
+Anchor Overnight Scanner (4-Regime Market-Adaptive Alpha) for Korea Market v4.
+Pure synchronous, zero I/O, zero 15:30 lookahead: adapts cross-sectional selection
+across BULL / MILD_UP / BLEED / PANIC regimes using strictly <= 15:19 data.
+Restored from 46ffa0b (pre-body55 relay) with sizing left to the fixed-notional
+entry resolver: regimes change *selection*, never per-name notional.
 """
 
 from __future__ import annotations
 
+import statistics
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, time
 
 from v4.interfaces import IScannerComponent
@@ -34,8 +39,36 @@ def compute_score_alpha1(
     return (s_rank * 0.25) + (s_shadow * 0.35) + (s_60d * 0.20) + (s_body * 0.20)
 
 
+def compute_score_leader(
+    to_rank: int, close_loc: float, ratio_60d: float, body_ret: float
+) -> float:
+    """Top-5 liquid green-leader ranking score."""
+    s_rank = (10.0 - _clip(float(to_rank), 1.0, 10.0)) / 9.0
+    s_cloc = _clip(float(close_loc), 0.0, 1.0)
+    s_60d = (_clip(float(ratio_60d), 0.90, 1.10) - 0.90) / 0.20
+    s_body = _clip(float(body_ret), 0.0, 10.0) / 10.0
+    return (s_rank * 0.40) + (s_cloc * 0.30) + (s_60d * 0.15) + (s_body * 0.15)
+
+
+def _close_loc(c: ScreenerCandidate) -> float:
+    rng = c.day_high - c.day_low
+    return _clip((c.current_price - c.day_low) / rng, 0.0, 1.0) if rng > 0.0 else 0.5
+
+
+def _open_gap(c: ScreenerCandidate) -> float:
+    return ((c.day_open - c.prev_close) / c.prev_close * 100.0) if c.prev_close > 0.0 else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class _RegimePolicy:
+    """Selection-only regime tag + scorer (sizing stays fixed-notional upstream)."""
+
+    name: str
+    scorer: Callable[[ScreenerCandidate], float]
+
+
 class AnchorOvernightScannerV4(IScannerComponent):
-    """Unconditional alpha1 Top-2 scanner over the regular-session turnover pool."""
+    """Cross-sectional 15:20 regime-adaptive closing-auction scanner (zero 15:30 lookahead)."""
 
     name: str = "anchor_overnight_scanner"
 
@@ -46,14 +79,29 @@ class AnchorOvernightScannerV4(IScannerComponent):
         max_rank: int = 20,
         max_universe_size: int = 2,
         min_body_ret: float = 5.5,
+        top10_min_change: float = 8.0,
+        top10_max_shadow: float = 0.10,
+        top20_min_change: float = 10.0,
+        top20_max_shadow: float = 0.08,
+        max_change_pct: float = 22.0,
         min_turnover_krw: float = 50_000_000_000.0,
+        min_ratio_60d: float = 0.98,
         execution_mode: ExecutionMode = "pessimistic",
     ) -> None:
         self.base_start_time, self.base_end_time = start_time, end_time
         self.start_time, self.end_time = start_time, end_time
         self.max_rank, self.max_universe_size = int(max_rank), int(max_universe_size)
         self.min_body_ret = float(min_body_ret)
-        self.min_turnover_krw = float(min_turnover_krw)
+        self.top10_min_change, self.top10_max_shadow = (
+            float(top10_min_change),
+            float(top10_max_shadow),
+        )
+        self.top20_min_change, self.top20_max_shadow = (
+            float(top20_min_change),
+            float(top20_max_shadow),
+        )
+        self.max_change_pct = float(max_change_pct)
+        self.min_turnover_krw, self.min_ratio_60d = float(min_turnover_krw), float(min_ratio_60d)
         self.execution_mode: ExecutionMode = execution_mode
 
         self._prev_closes: dict[str, float] = {}
@@ -84,10 +132,65 @@ class AnchorOvernightScannerV4(IScannerComponent):
             self.start_time = self.base_start_time
             self.end_time = min(self.base_end_time, market_close_time)
 
+    def _qualifies_breakout(self, c: ScreenerCandidate) -> bool:
+        if c.body_ret < self.min_body_ret or (
+            self.min_ratio_60d > 0.0 and c.ratio_60d < self.min_ratio_60d
+        ):
+            return False
+        min_chg, max_sh = (
+            (self.top10_min_change, self.top10_max_shadow)
+            if c.turnover_rank <= 10
+            else (self.top20_min_change, self.top20_max_shadow)
+        )
+        return min_chg <= c.change_pct <= self.max_change_pct and c.upper_shadow <= max_sh
+
+    def _qualifies_leader(self, c: ScreenerCandidate) -> bool:
+        return (
+            c.turnover_rank <= 5
+            and 0.0 < c.change_pct <= self.max_change_pct
+            and c.body_ret >= 0.5
+            and _close_loc(c) >= 0.70
+        )
+
+    def _qualifies_panic_rev(self, c: ScreenerCandidate) -> bool:
+        return (
+            c.turnover_rank <= 15
+            and _open_gap(c) <= -0.5
+            and c.body_ret >= 1.0
+            and _close_loc(c) >= 0.70
+            and c.change_pct <= 18.0
+        )
+
+    def _rank_and_finalize(
+        self,
+        buckets: list[tuple[list[ScreenerCandidate], int]],
+        policy: _RegimePolicy,
+    ) -> list[ScreenerCandidate]:
+        selected: list[ScreenerCandidate] = []
+        seen: set[str] = set()
+        for items, tier in buckets:
+            ranked: list[ScreenerCandidate] = []
+            for c in items:
+                if c.symbol in seen:
+                    continue
+                c.tier, c.score = tier, policy.scorer(c)
+                ranked.append(c)
+            ranked.sort(key=lambda c: (-c.score, -c.turnover, c.symbol))
+            for c in ranked:
+                if len(selected) >= self.max_universe_size:
+                    break
+                seen.add(c.symbol)
+                selected.append(c)
+        for c in selected:
+            c.metadata["regime"] = policy.name
+        return selected
+
     def select_from_screener(self, candidates: list[ScreenerCandidate]) -> list[ScreenerCandidate]:
-        """Unconditionally selects alpha1 Top-2 from the body55 regular-session pool."""
+        """Adapts selection across BULL / MILD_UP / BLEED / PANIC regimes (<=15:19)."""
         if self._auction_disabled_today or self.max_universe_size <= 0:
             return []
+        top_chg = [c.change_pct for c in candidates if 0 < c.turnover_rank <= self.max_rank]
+        mkt_med = statistics.median(top_chg) if len(top_chg) >= 5 else 0.0
         pool = [
             c
             for c in candidates
@@ -96,13 +199,38 @@ class AnchorOvernightScannerV4(IScannerComponent):
             and c.day_open > 0.0
             and c.current_price > 0.0
             and c.prev_close > 0.0
-            and c.body_ret >= self.min_body_ret
         ]
-        for c in pool:
-            c.tier = 1
-            c.score = compute_score_alpha1(c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret)
-        pool.sort(key=lambda c: (-c.score, -c.turnover, c.symbol))
-        selected = pool[: self.max_universe_size]
+
+        def bo_fn(c: ScreenerCandidate) -> float:
+            return compute_score_alpha1(c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret)
+
+        def ldr_fn(c: ScreenerCandidate) -> float:
+            return compute_score_leader(c.turnover_rank, _close_loc(c), c.ratio_60d, c.body_ret)
+
+        selected: list[ScreenerCandidate]
+        if mkt_med <= -1.5:
+            rev = [c for c in pool if self._qualifies_panic_rev(c)]
+            selected = self._rank_and_finalize(
+                [(rev, 2)], _RegimePolicy("PANIC", lambda c: c.turnover)
+            )
+        else:
+            bo = [c for c in pool if self._qualifies_breakout(c)]
+            if bo:
+                selected = self._rank_and_finalize(
+                    [(bo, 1)],
+                    _RegimePolicy("BLEED_BO" if mkt_med < 0.0 else "BREAKOUT", bo_fn),
+                )
+            elif mkt_med >= 0.0:
+                ldr = [c for c in pool if self._qualifies_leader(c)]
+                pol = (
+                    _RegimePolicy("BULL_LEADER", ldr_fn)
+                    if mkt_med >= 1.0
+                    else _RegimePolicy("MILD_LEADER", ldr_fn)
+                )
+                selected = self._rank_and_finalize([(ldr, 2)], pol)
+            else:
+                selected = []
+
         self._selected_map = {c.symbol: c for c in selected}
         for c in selected:
             if c.day_open > 0.0:
