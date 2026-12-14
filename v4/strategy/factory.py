@@ -124,8 +124,8 @@ def build_anchor_overnight_strategy(
     *,
     profile: str,
 ) -> CompositeStrategyV4:
-    # Anchor is unconditionally alpha1 Top-2 at a fixed 5,000,000 KRW per symbol;
-    # the CLI --slots value is intentionally ignored for this profile.
+    # Anchor: regime-adaptive selection (46ffa0b scanner) at a fixed
+    # 5,000,000 KRW per symbol; the CLI --slots value is ignored for this profile.
     base_slots = 2
     return CompositeStrategyV4(
         scanner=AnchorOvernightScannerV4(

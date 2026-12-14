@@ -977,8 +977,9 @@ def test_feed_1530_daily_close_auction_fallback_respects_collar_cap(tmp_path: Pa
 
 
 def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
-    """Verifies the body55 alpha1 Top-2 pool (rank<=20, TO>=50B, body>=5.5%), +1% collar,
-    fixed 5M-per-symbol sizing, and premarket no-intervention gap-hold exit."""
+    """Verifies the regime scanner gates (rank<=20, TO>=50B, ratio60d>=0.98,
+    change<=+22%), +1% collar, fixed 5M-per-symbol sizing, and the
+    premarket no-intervention gap-hold exit."""
     d1, d2 = date(2026, 11, 25), date(2026, 11, 26)
     dt1 = datetime(2026, 11, 25, 15, 20, 0)
     args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
@@ -1122,7 +1123,7 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
     )
 
 
-def test_anchor_body55_alpha1_top2_unconditional() -> None:
+def test_anchor_regime_adaptive_bull_mild_bleed_panic() -> None:
     """Verifies the restored regime scanner (46ffa0b): BULL/BLEED breakout via
     alpha1, LEADER fallback, and PANIC reversal buckets keyed on the rank<=20
     median change; the +22% cap keeps limit-up names out of every bucket."""

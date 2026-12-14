@@ -81,7 +81,7 @@ def render_init_banner(
     slots = getattr(args, "slots", None)
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
     if strat_name == "anchor_overnight":
-        slots_info = f"Fixed ({slots or 2} slots / NXT 08:00 +7% TP + KRX 09:00)"
+        slots_info = f"Fixed ({slots or 2} slots / regime scanner + KRX open-gap exit)"
     elif strat_name == "combined":
         slots_info = f"Relay (all_weather 15:15 + anchor_overnight {slots or 2} slots)"
     else:
