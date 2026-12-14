@@ -108,6 +108,18 @@ class AnchorCloseEntryV4(IEntryComponent):
         if trigger_price <= 0.0 or collar_cap_price <= 0.0:
             return None
 
+        # Statutory daily upper-limit guard: KRX rejects any order priced above
+        # the tick-floored limit prev_close * 1.30 (KIS APBK0406). The scanner's
+        # +28% change cap is only a proxy -- near the top of the range the +1%
+        # collar still exceeds the legal limit, so judge per candidate here.
+        prev_close = float(cand.prev_close)
+        if prev_close > 0.0:
+            upper_limit = float(
+                round_to_krx_tick(prev_close * 1.30, side="BUY", round_mode="floor")
+            )
+            if collar_cap_price > upper_limit:
+                return None
+
         self._entered_symbols_today.add(cand.symbol)
         feat = self._features.get(cand.symbol)
         is_nxt = (

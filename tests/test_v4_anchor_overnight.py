@@ -1056,9 +1056,10 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
         50_500.0, available_cash=20_000_000.0, target_notional=15_000_000.0
     ) == int(10_000_000.0 // (50_500.0 * 1.002))
 
-    # Upper-limit exclusion lives in the scanner (max_change_pct=+22%), not the
-    # entry: a +29.6% near-limit-up candidate is filtered at selection, so it
-    # never reaches evaluate_screener_entry. Entry sizing stays fixed 5M.
+    # Upper-limit exclusion: the scanner's +22% legacy cap is now F1 +28%, and
+    # the entry guard rejects any collar above the tick-floored legal limit
+    # (prev_close * 1.30). Near-limit-up candidates are filtered at selection;
+    # direct entry evaluation is still blocked by the guard.
     c_limit = ScreenerCandidate(
         "001120",
         as_of=dt1,
@@ -1076,8 +1077,8 @@ def test_anchor_breakout_v4_filters_single_slot_sizing_and_nxt7_tp() -> None:
         is_nxt_eligible=True,
     )
     assert [c.symbol for c in strat.scanner.select_from_screener([c_limit])] == []
-    sig_limit = strat.entry.evaluate_screener_entry(c_limit, dt1)
-    assert sig_limit is not None and sig_limit.collar_cap_price == 65_400.0
+    # Entry guard: collar 65,400 > legal limit 65,000 -> no signal (APBK0406 parity).
+    assert strat.entry.evaluate_screener_entry(c_limit, dt1) is None
 
     # Premarket no-intervention: even a +7.6% premarket bar produces no exit, and no TP price exists.
     strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
