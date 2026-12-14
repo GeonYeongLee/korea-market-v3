@@ -87,6 +87,8 @@ class AnchorOvernightScannerV4(IScannerComponent):
         min_turnover_krw: float = 50_000_000_000.0,
         min_ratio_60d: float = 0.98,
         execution_mode: ExecutionMode = "pessimistic",
+        *,
+        leader_only: bool = False,
     ) -> None:
         self.base_start_time, self.base_end_time = start_time, end_time
         self.start_time, self.end_time = start_time, end_time
@@ -103,6 +105,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
         self.max_change_pct = float(max_change_pct)
         self.min_turnover_krw, self.min_ratio_60d = float(min_turnover_krw), float(min_ratio_60d)
         self.execution_mode: ExecutionMode = execution_mode
+        self.leader_only = bool(leader_only)
 
         self._prev_closes: dict[str, float] = {}
         self._features: dict[str, SymbolFeatures] = {}
@@ -214,7 +217,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
                 [(rev, 2)], _RegimePolicy("PANIC", lambda c: c.turnover)
             )
         else:
-            bo = [c for c in pool if self._qualifies_breakout(c)]
+            bo = [] if self.leader_only else [c for c in pool if self._qualifies_breakout(c)]
             if bo:
                 selected = self._rank_and_finalize(
                     [(bo, 1)],

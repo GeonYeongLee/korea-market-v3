@@ -1673,6 +1673,71 @@ def test_zero_volume_and_un_source_open_bars_do_not_lock_gap() -> None:
     assert ep.recorded_open_price("000660") == 49_000.0  # gap<0: held, not exited
 
 
+def test_deep_gap_tier_exits_at_open_below_threshold() -> None:
+    """Tiered hold (E1b): gaps at/below -5% exit immediately at the open;
+    shallow negative gaps (-1.6%) still hold to open+30m."""
+    d2 = date(2026, 11, 26)
+    ep = AnchorOvernightExitV4(hold_minutes=30, deep_gap_exit_pct=-5.0)
+    ep.on_day_open(d2, execution_mode="pessimistic")
+
+    def _pos(sym: str) -> Position:
+        return Position(
+            sym,
+            100,
+            50_000.0,
+            50_000.0,
+            entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+            strategy_id="anchor_overnight",
+        )
+
+    # Deep gap -6.0% at the 09:00 bar -> immediate KRX_OPEN_GAP_EXIT at open.
+    sig_deep = ep.evaluate_exit(
+        _pos("035420"),
+        bar=MinuteBar(
+            "035420", datetime(2026, 11, 26, 9, 0), 47_000.0, 47_200.0, 46_800.0, 47_100.0, 100
+        ),
+    )
+    assert sig_deep is not None and sig_deep.reason == "KRX_OPEN_GAP_EXIT"
+    assert sig_deep.target_price == 47_000.0
+
+    # Shallow gap -1.6%: held at 09:00, exits at the 09:30 bar close.
+    p_shallow = _pos("005930")
+    assert (
+        ep.evaluate_exit(
+            p_shallow,
+            bar=MinuteBar(
+                "005930",
+                datetime(2026, 11, 26, 9, 0),
+                49_200.0,
+                49_500.0,
+                49_000.0,
+                49_300.0,
+                100,
+            ),
+        )
+        is None
+    )
+    sig_hold = ep.evaluate_exit(
+        p_shallow,
+        bar=MinuteBar(
+            "005930",
+            datetime(2026, 11, 26, 9, 30),
+            49_800.0,
+            50_100.0,
+            49_700.0,
+            50_000.0,
+            100,
+        ),
+    )
+    assert sig_hold is not None and sig_hold.reason == "KRX_OPEN_GAP_NEG_HOLD_EXIT"
+
+    # Live planned actions mirror the tier: deep gap fires at the open pulse.
+    p_live = _pos("000660")
+    ep.note_regular_open_price("000660", datetime(2026, 11, 26, 9, 0), 47_000.0)
+    acts = ep.planned_live_exit_actions({"000660": p_live}, datetime(2026, 11, 26, 9, 0))
+    assert len(acts) == 1 and acts[0][0].reason == "KRX_OPEN_GAP_EXIT"
+
+
 def test_sell_partial_fill_reopens_exit_policy_but_keeps_pending_sell() -> None:
     """P0-3: SELL PARTIALLY_FILLED re-opens the exit policy (next pulse
     re-signals the residual) while `_pending_sell_symbols` is retained so

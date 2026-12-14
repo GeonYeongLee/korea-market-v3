@@ -35,7 +35,8 @@ _RETRY_INTERVAL = timedelta(minutes=5)
 
 
 class AnchorOvernightExitV4(IExitComponent):
-    """Next-day regular-open exit: immediate on gap >= 0, held 30m on gap < 0."""
+    """Next-day regular-open exit: immediate on gap >= 0, held 30m on gap < 0,
+    except deep gaps (<= deep_gap_exit_pct) which exit at the open."""
 
     name: str = "anchor_overnight_exit"
     hard_timeout: time | None = None
@@ -44,8 +45,11 @@ class AnchorOvernightExitV4(IExitComponent):
         self,
         hold_minutes: int = 30,
         execution_mode: ExecutionMode = "pessimistic",
+        *,
+        deep_gap_exit_pct: float | None = None,
     ) -> None:
         self.hold_minutes = int(hold_minutes)
+        self.deep_gap_exit_pct = None if deep_gap_exit_pct is None else float(deep_gap_exit_pct)
         self.execution_mode: ExecutionMode = execution_mode
         self.hard_timeout: time | None = None
         self._market_open_time: time = time(9, 0)
@@ -100,6 +104,12 @@ class AnchorOvernightExitV4(IExitComponent):
         if position.avg_price <= 0.0 or open_px <= 0.0:
             return 0.0
         return (open_px - position.avg_price) / position.avg_price * 100.0
+
+    def _is_immediate_exit_gap(self, gap_pct: float) -> bool:
+        """Immediate exit when gap >= 0, or a deep gap at/below the tier threshold."""
+        if gap_pct >= 0.0:
+            return True
+        return self.deep_gap_exit_pct is not None and gap_pct <= self.deep_gap_exit_pct
 
     def rollback_live_exit(
         self, symbol: str, *, is_krx_open: bool = False, at: datetime | None = None
@@ -204,7 +214,7 @@ class AnchorOvernightExitV4(IExitComponent):
                 continue
             open_px = self._open_prices.get(sym)
             if open_px is not None:
-                if self.gap_pct_for(pos, open_px) >= 0.0:
+                if self._is_immediate_exit_gap(self.gap_pct_for(pos, open_px)):
                     reason, target = "KRX_OPEN_GAP_EXIT", open_px
                 elif t >= self._eff_hold_exit_time:
                     reason = "KRX_OPEN_GAP_NEG_HOLD_EXIT"
@@ -250,7 +260,7 @@ class AnchorOvernightExitV4(IExitComponent):
             open_px = self.note_regular_open_price(bar.symbol, bar.dt, bar.open)
             if open_px is None:
                 return None
-            if self.gap_pct_for(position, open_px) >= 0.0:
+            if self._is_immediate_exit_gap(self.gap_pct_for(position, open_px)):
                 return self._make_exit(position, eval_dt, open_px, "KRX_OPEN_GAP_EXIT")
             if eval_time < self._eff_hold_exit_time:
                 return None
@@ -269,7 +279,7 @@ class AnchorOvernightExitV4(IExitComponent):
         )
         if open_px is None:
             return None
-        if self.gap_pct_for(position, open_px) >= 0.0:
+        if self._is_immediate_exit_gap(self.gap_pct_for(position, open_px)):
             return self._make_exit(position, eval_dt, open_px, "KRX_OPEN_GAP_EXIT")
         if eval_time >= self._eff_hold_exit_time:
             return self._make_exit(position, eval_dt, tick.price, "KRX_OPEN_GAP_NEG_HOLD_EXIT")

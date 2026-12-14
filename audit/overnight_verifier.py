@@ -261,17 +261,21 @@ class OvernightStrategyVerifier:
     def verify_next_day_0900_mandatory_exit(
         self, strategy: CompositeStrategyV4
     ) -> ContractCheckResult:
-        """Gap-based open exit honoring the configured ``hold_minutes``.
+        """Gap-based open exit honoring ``hold_minutes`` and the deep-gap tier.
 
         (a) gap>=0: the 09:00 bar exits MARKET at bar.open = recorded open.
-        (b) gap<0: held until open+hold_minutes, then MARKET@close. The
-            profile default is 30 for standalone anchor_overnight and 0 for
-            combined (09:00 cash release for all_weather's 09:01 window —
-            see reports/anchor_hold_review/); the contract must hold for
-            whichever value the strategy was built with.
-        (c) 10:00 regular open shifts the hold expiry by the same offset.
+        (b) gap<0 (but above the deep-gap threshold when configured): held
+            until open+hold_minutes, then MARKET@close. The profile default is
+            30 for standalone anchor_overnight and 0 for combined (09:00 cash
+            release for all_weather's 09:01 window — see
+            reports/anchor_hold_review/); the contract must hold for whichever
+            value the strategy was built with.
+        (c) gap at/below ``deep_gap_exit_pct`` (standalone default -5.0):
+            immediate MARKET exit at the open, never held.
+        (d) 10:00 regular open shifts the hold expiry by the same offset.
         """
         hold = int(getattr(strategy.exit_policy, "hold_minutes", 30))
+        deep_gap = getattr(strategy.exit_policy, "deep_gap_exit_pct", None)
         hold_expiry = time(9, 0) if hold == 0 else time(9, 30)
         hold_expiry_late = time(10, 0) if hold == 0 else time(10, 30)
         # (a) gap>=0 immediate exit at the recorded open.
@@ -337,7 +341,55 @@ class OvernightStrategyVerifier:
             ),
         )
 
-        # (c) 10:00 open shifts the hold expiry by the same offset.
+        # (c) Deep-gap tier (must run before (d) shifts the market open to 10:00):
+        # open at -6.0% vs avg -> immediate exit when the threshold is
+        # configured at/above the gap; held otherwise.
+        def _is_gap_exit(sig: ExitSignal | None, px: float) -> bool:
+            return bool(
+                sig
+                and sig.order_type == OrderType.MARKET
+                and sig.exchange == "KRX"
+                and sig.reason == "KRX_OPEN_GAP_EXIT"
+                and sig.target_price == px
+            )
+
+        def _is_neg_hold_exit(sig: ExitSignal | None, px: float) -> bool:
+            return bool(
+                sig
+                and sig.order_type == OrderType.MARKET
+                and sig.exchange == "KRX"
+                and sig.reason == "KRX_OPEN_GAP_NEG_HOLD_EXIT"
+                and sig.target_price == px
+            )
+
+        pos_deep = Position(
+            "035420",
+            100,
+            50_000.0,
+            50_000.0,
+            entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+            metadata={"is_nxt_eligible": True},
+        )
+        sig_deep = strategy.exit_policy.evaluate_exit(
+            pos_deep,
+            bar=MinuteBar(
+                "035420",
+                datetime(2026, 11, 26, 9, 0, 0),
+                47_000.0,
+                47_200.0,
+                46_800.0,
+                47_100.0,
+                5000,
+            ),
+        )
+        # No tier configured: hold>0 holds the deep gap like any negative gap;
+        # hold==0 exits it immediately as NEG_HOLD at the open bar close.
+        if deep_gap is None:
+            deep_ok = sig_deep is None if hold > 0 else _is_neg_hold_exit(sig_deep, 47_100.0)
+        else:
+            deep_ok = _is_gap_exit(sig_deep, 47_000.0)
+
+        # (d) 10:00 open shifts the hold expiry by the same offset.
         strategy.on_day_open(
             date(2026, 1, 2),
             session=SessionSchedule(date(2026, 1, 2), market_open_time=time(10, 0)),
@@ -375,21 +427,13 @@ class OvernightStrategyVerifier:
             ),
         )
 
-        def _is_neg_hold_exit(sig: ExitSignal | None, px: float) -> bool:
-            return bool(
-                sig
-                and sig.order_type == OrderType.MARKET
-                and sig.exchange == "KRX"
-                and sig.reason == "KRX_OPEN_GAP_NEG_HOLD_EXIT"
-                and sig.target_price == px
-            )
-
         # hold>0: the open bar must NOT exit (held); hold==0: it exits at the
         # open bar's close (combined 09:00 cash-release default).
         dn_open_ok = (sig_dn_0900 is None) if hold > 0 else _is_neg_hold_exit(sig_dn_0900, 49_300.0)
         open1000_ok = (
             (sig_1000_open is None) if hold > 0 else _is_neg_hold_exit(sig_1000_open, 49_300.0)
         )
+
         ok = bool(
             sig_up
             and sig_up.order_type == OrderType.MARKET
@@ -400,6 +444,7 @@ class OvernightStrategyVerifier:
             and _is_neg_hold_exit(sig_dn_0930, 50_000.0)
             and open1000_ok
             and _is_neg_hold_exit(sig_1000_hold, 50_000.0)
+            and deep_ok
         )
         return ContractCheckResult(
             "Exit",

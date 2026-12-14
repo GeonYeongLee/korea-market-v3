@@ -118,6 +118,19 @@ def _resolve_anchor_hold_minutes(args: argparse.Namespace, profile: str) -> int:
     return 0 if profile == "combined" else 30
 
 
+def _resolve_anchor_deep_gap_pct(args: argparse.Namespace, profile: str) -> float | None:
+    """Deep-gap immediate-exit threshold (%): explicit CLI wins, else profile default.
+
+    Standalone defaults to -5.0 (tiered hold: gaps at/below -5% exit at the open,
+    shallower negative gaps hold) per reports/exit_design/ E1b. Combined passes
+    None because its hold is 0 anyway (every gap exits immediately).
+    """
+    explicit = getattr(args, "anchor_deep_gap_pct", None)
+    if explicit is not None:
+        return float(explicit)
+    return None if profile == "combined" else -5.0
+
+
 def build_anchor_overnight_strategy(
     args: argparse.Namespace,
     execution_mode: ExecutionMode,
@@ -132,11 +145,13 @@ def build_anchor_overnight_strategy(
             max_universe_size=2,
             min_turnover_krw=50_000_000_000.0,
             execution_mode=execution_mode,
+            leader_only=bool(getattr(args, "anchor_leader_only", False)),
         ),
         entry=AnchorCloseEntryV4(collar_cap_pct=0.010, fixed_notional_krw=5_000_000.0),
         exit_policy=AnchorOvernightExitV4(
             hold_minutes=_resolve_anchor_hold_minutes(args, profile),
             execution_mode=execution_mode,
+            deep_gap_exit_pct=_resolve_anchor_deep_gap_pct(args, profile),
         ),
         total_capital=float(getattr(args, "capital", 10_000_000.0)),
         max_daily_positions=base_slots,

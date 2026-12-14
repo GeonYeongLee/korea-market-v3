@@ -215,6 +215,24 @@ def main() -> None:
             "0 = exit at open regardless of gap sign)"
         ),
     )
+    bt_parser.add_argument(
+        "--anchor-deep-gap-pct",
+        type=float,
+        default=None,
+        help=(
+            "Anchor deep-gap immediate-exit threshold %% vs entry avg price "
+            "(default: standalone=-5.0 tiered hold, combined=None)"
+        ),
+    )
+    bt_parser.add_argument(
+        "--anchor-leader-only",
+        action="store_true",
+        default=False,
+        help=(
+            "Anchor H3 selection: skip the BREAKOUT bucket and route BULL/MILD "
+            "days to LEADER only (panel-best per reports/signal_mining/)"
+        ),
+    )
     # audit
     audit_parser = subparsers.add_parser(
         "audit", help="Run Universal Strategy Contract Suite audit (v4)"
@@ -291,6 +309,24 @@ def main() -> None:
             "(default: profile-aware — combined=0 for 09:00 cash release to "
             "all_weather's 09:01 window, anchor_overnight standalone=30; "
             "0 = exit at open regardless of gap sign)"
+        ),
+    )
+    live_parser.add_argument(
+        "--anchor-deep-gap-pct",
+        type=float,
+        default=None,
+        help=(
+            "Anchor deep-gap immediate-exit threshold %% vs entry avg price "
+            "(default: standalone=-5.0 tiered hold, combined=None)"
+        ),
+    )
+    live_parser.add_argument(
+        "--anchor-leader-only",
+        action="store_true",
+        default=False,
+        help=(
+            "Anchor H3 selection: skip the BREAKOUT bucket and route BULL/MILD "
+            "days to LEADER only (panel-best per reports/signal_mining/)"
         ),
     )
 
