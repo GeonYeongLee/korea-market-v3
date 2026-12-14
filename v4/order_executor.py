@@ -246,6 +246,8 @@ class OrderExecutor:
             trigger_price=signal.trigger_price,
             qty=qty,
             reason=signal.reason,
+            regime=signal.metadata.get("regime", ""),
+            tier=signal.metadata.get("tier", 0),
             strategy_id=signal.strategy_id or self.strategy.strategy_id,
         )
         if qty <= 0:
