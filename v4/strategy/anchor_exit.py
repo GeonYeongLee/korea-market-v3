@@ -43,17 +43,12 @@ class AnchorOvernightExitV4(IExitComponent):
     def __init__(
         self,
         hold_minutes: int = 30,
-        open_confirm_grace_minutes: int = 1,
-        open_exit_time: time = time(9, 0),
         execution_mode: ExecutionMode = "pessimistic",
     ) -> None:
         self.hold_minutes = int(hold_minutes)
-        self.open_confirm_grace_minutes = int(open_confirm_grace_minutes)
-        self.base_open_exit_time = open_exit_time
         self.execution_mode: ExecutionMode = execution_mode
         self.hard_timeout: time | None = None
         self._market_open_time: time = time(9, 0)
-        self._eff_open_exit_time: time = open_exit_time
         self._eff_hold_exit_time: time = self._hold_exit_time(time(9, 0))
         self._open_prices: dict[str, float] = {}
         self._submitted: set[str] = set()
@@ -68,8 +63,7 @@ class AnchorOvernightExitV4(IExitComponent):
         so a non-default hold length or a shifted session open stays causal.
         """
         base = (
-            datetime.combine(date(2026, 1, 1), time(9, 0))
-            + timedelta(minutes=self.hold_minutes)
+            datetime.combine(date(2026, 1, 1), time(9, 0)) + timedelta(minutes=self.hold_minutes)
         ).time()
         return shift_from_0900(base, market_open_time)
 
@@ -84,7 +78,6 @@ class AnchorOvernightExitV4(IExitComponent):
             self.execution_mode = execution_mode
         self._market_open_time = market_open_time
         self._eff_hold_exit_time = self._hold_exit_time(market_open_time)
-        self._eff_open_exit_time = shift_from_0900(self.base_open_exit_time, market_open_time)
         self._open_prices.clear()
         self._submitted.clear()
         self._attempts.clear()

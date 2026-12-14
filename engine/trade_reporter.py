@@ -48,6 +48,7 @@ def export_trades_to_csv(
 
     fieldnames = [
         "trade_id",
+        "strategy_id",
         "symbol",
         "name",
         "entry_dt",
@@ -71,6 +72,7 @@ def export_trades_to_csv(
             holding_min = round(t.holding_seconds / 60.0, 1)
             row = {
                 "trade_id": t.trade_id,
+                "strategy_id": t.strategy_id or "",
                 "symbol": t.symbol,
                 "name": symbol_map.get(t.symbol, t.symbol),
                 "entry_dt": t.entry_dt.strftime("%Y-%m-%d %H:%M"),

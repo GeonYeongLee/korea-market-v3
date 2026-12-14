@@ -204,6 +204,17 @@ def main() -> None:
         default=False,
         help="Pin 09:01~09:15 schedule & re-enable Bar0 bar SL (v3 parity)",
     )
+    bt_parser.add_argument(
+        "--anchor-hold-minutes",
+        type=int,
+        default=None,
+        help=(
+            "Anchor overnight gap<0 hold minutes from KRX open before market exit "
+            "(default: profile-aware — combined=0 for 09:00 cash release to "
+            "all_weather's 09:01 window, anchor_overnight standalone=30; "
+            "0 = exit at open regardless of gap sign)"
+        ),
+    )
     # audit
     audit_parser = subparsers.add_parser(
         "audit", help="Run Universal Strategy Contract Suite audit (v4)"
@@ -270,6 +281,17 @@ def main() -> None:
         type=float,
         default=0.0,
         help="Minimum condition poll cycle seconds (0 = auto from KIS API TPS)",
+    )
+    live_parser.add_argument(
+        "--anchor-hold-minutes",
+        type=int,
+        default=None,
+        help=(
+            "Anchor overnight gap<0 hold minutes from KRX open before market exit "
+            "(default: profile-aware — combined=0 for 09:00 cash release to "
+            "all_weather's 09:01 window, anchor_overnight standalone=30; "
+            "0 = exit at open regardless of gap sign)"
+        ),
     )
 
     # check-live

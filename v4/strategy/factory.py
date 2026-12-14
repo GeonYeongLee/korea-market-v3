@@ -103,9 +103,26 @@ def build_all_weather_strategy(
     )
 
 
+def _resolve_anchor_hold_minutes(args: argparse.Namespace, profile: str) -> int:
+    """Anchor gap<0 hold minutes: explicit CLI value wins, else profile default.
+
+    combined defaults to 0 (09:00 자금 확보): the shared account cash must be
+    free for all_weather's 09:01~09:03 entry window, and the combined A/B
+    (2025+2026, pessimistic+optimistic) showed hold=30's rebound edge
+    (+9.04M) is outweighed by all_weather opportunity cost (+10.87M).
+    Standalone anchor_overnight keeps 30. See reports/anchor_hold_review/.
+    """
+    explicit = getattr(args, "anchor_hold_minutes", None)
+    if explicit is not None:
+        return max(0, int(explicit))
+    return 0 if profile == "combined" else 30
+
+
 def build_anchor_overnight_strategy(
     args: argparse.Namespace,
-    execution_mode: ExecutionMode = "pessimistic",
+    execution_mode: ExecutionMode,
+    *,
+    profile: str,
 ) -> CompositeStrategyV4:
     # Anchor is unconditionally alpha1 Top-2 at a fixed 5,000,000 KRW per symbol;
     # the CLI --slots value is intentionally ignored for this profile.
@@ -117,7 +134,10 @@ def build_anchor_overnight_strategy(
             execution_mode=execution_mode,
         ),
         entry=AnchorCloseEntryV4(collar_cap_pct=0.010, fixed_notional_krw=5_000_000.0),
-        exit_policy=AnchorOvernightExitV4(execution_mode=execution_mode),
+        exit_policy=AnchorOvernightExitV4(
+            hold_minutes=_resolve_anchor_hold_minutes(args, profile),
+            execution_mode=execution_mode,
+        ),
         total_capital=float(getattr(args, "capital", 10_000_000.0)),
         max_daily_positions=base_slots,
         base_slots=base_slots,
@@ -139,11 +159,11 @@ def build_v4_strategies(
     if profile == "all_weather":
         return [build_all_weather_strategy(args, execution_mode)]
     if profile == "anchor_overnight":
-        return [build_anchor_overnight_strategy(args, execution_mode)]
+        return [build_anchor_overnight_strategy(args, execution_mode, profile=profile)]
     if profile == "combined":
         return [
             build_all_weather_strategy(args, execution_mode, hard_timeout_override=time(15, 15)),
-            build_anchor_overnight_strategy(args, execution_mode),
+            build_anchor_overnight_strategy(args, execution_mode, profile=profile),
         ]
     raise ValueError(f"Unknown strategy profile: {profile!r}")
 
