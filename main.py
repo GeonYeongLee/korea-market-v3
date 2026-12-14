@@ -120,6 +120,69 @@ def cmd_check_live(args: argparse.Namespace) -> None:
     sys.exit(0 if all_passed else 1)
 
 
+def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
+    """Shared anchor tuning flags for backtest/live subparsers."""
+    parser.add_argument(
+        "--anchor-hold-minutes",
+        type=int,
+        default=None,
+        help=(
+            "Anchor overnight gap<0 hold minutes from KRX open before market exit "
+            "(default: profile-aware — combined=0 for 09:00 cash release to "
+            "all_weather's 09:01 window, anchor_overnight standalone=30; "
+            "0 = exit at open regardless of gap sign)"
+        ),
+    )
+    parser.add_argument(
+        "--anchor-deep-gap-pct",
+        type=float,
+        default=None,
+        help=(
+            "Anchor deep-gap immediate-exit threshold %% vs entry avg price "
+            "(default: standalone=-5.0 tiered hold, combined=None)"
+        ),
+    )
+    parser.add_argument(
+        "--anchor-leader-only",
+        action="store_true",
+        default=False,
+        help=(
+            "Anchor H3 selection: skip the BREAKOUT bucket and route BULL/MILD "
+            "days to LEADER only (panel-best per reports/signal_mining/)"
+        ),
+    )
+    parser.add_argument(
+        "--anchor-max-change",
+        type=float,
+        default=28.0,
+        help="Anchor scanner daily change-% cap (default: 28.0, F1; legacy 22.0)",
+    )
+    parser.add_argument(
+        "--anchor-bo-min-top10",
+        type=float,
+        default=5.0,
+        help="Anchor BREAKOUT min change-%% for turnover rank<=10 (default: 5.0, F1; legacy 8.0)",
+    )
+    parser.add_argument(
+        "--anchor-bo-min-top20",
+        type=float,
+        default=8.0,
+        help="Anchor BREAKOUT min change-%% for turnover rank 11-20 (default: 8.0, F1; legacy 10.0)",
+    )
+    parser.add_argument(
+        "--anchor-min-body",
+        type=float,
+        default=5.5,
+        help="Anchor BREAKOUT min body_ret %% (default: 5.5)",
+    )
+    parser.add_argument(
+        "--anchor-regime-caps",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Anchor RT_A per-regime notional caps (default: on; --no-anchor-regime-caps = flat 5M)",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Korea Market v4 Systematic Trading CLI")
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
@@ -204,35 +267,7 @@ def main() -> None:
         default=False,
         help="Pin 09:01~09:15 schedule & re-enable Bar0 bar SL (v3 parity)",
     )
-    bt_parser.add_argument(
-        "--anchor-hold-minutes",
-        type=int,
-        default=None,
-        help=(
-            "Anchor overnight gap<0 hold minutes from KRX open before market exit "
-            "(default: profile-aware — combined=0 for 09:00 cash release to "
-            "all_weather's 09:01 window, anchor_overnight standalone=30; "
-            "0 = exit at open regardless of gap sign)"
-        ),
-    )
-    bt_parser.add_argument(
-        "--anchor-deep-gap-pct",
-        type=float,
-        default=None,
-        help=(
-            "Anchor deep-gap immediate-exit threshold %% vs entry avg price "
-            "(default: standalone=-5.0 tiered hold, combined=None)"
-        ),
-    )
-    bt_parser.add_argument(
-        "--anchor-leader-only",
-        action="store_true",
-        default=False,
-        help=(
-            "Anchor H3 selection: skip the BREAKOUT bucket and route BULL/MILD "
-            "days to LEADER only (panel-best per reports/signal_mining/)"
-        ),
-    )
+    _add_anchor_args(bt_parser)
     # audit
     audit_parser = subparsers.add_parser(
         "audit", help="Run Universal Strategy Contract Suite audit (v4)"
@@ -300,35 +335,7 @@ def main() -> None:
         default=0.0,
         help="Minimum condition poll cycle seconds (0 = auto from KIS API TPS)",
     )
-    live_parser.add_argument(
-        "--anchor-hold-minutes",
-        type=int,
-        default=None,
-        help=(
-            "Anchor overnight gap<0 hold minutes from KRX open before market exit "
-            "(default: profile-aware — combined=0 for 09:00 cash release to "
-            "all_weather's 09:01 window, anchor_overnight standalone=30; "
-            "0 = exit at open regardless of gap sign)"
-        ),
-    )
-    live_parser.add_argument(
-        "--anchor-deep-gap-pct",
-        type=float,
-        default=None,
-        help=(
-            "Anchor deep-gap immediate-exit threshold %% vs entry avg price "
-            "(default: standalone=-5.0 tiered hold, combined=None)"
-        ),
-    )
-    live_parser.add_argument(
-        "--anchor-leader-only",
-        action="store_true",
-        default=False,
-        help=(
-            "Anchor H3 selection: skip the BREAKOUT bucket and route BULL/MILD "
-            "days to LEADER only (panel-best per reports/signal_mining/)"
-        ),
-    )
+    _add_anchor_args(live_parser)
 
     # check-live
     check_parser = subparsers.add_parser("check-live", help="Run pre-flight live readiness checks")

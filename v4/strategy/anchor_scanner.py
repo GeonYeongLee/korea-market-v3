@@ -67,6 +67,18 @@ class _RegimePolicy:
     scorer: Callable[[ScreenerCandidate], float]
 
 
+# Per-regime notional caps (KRW) for the RT_A sizing variant; None disables
+# (flat fixed-notional). Applied via metadata["alloc_frac"] by the composite
+# planner with pro-rata scale-down when the day total exceeds capital.
+REGIME_NOTIONAL_CAP: dict[str, float] = {
+    "BREAKOUT": 7_000_000.0,
+    "PANIC": 6_000_000.0,
+    "BLEED_BO": 5_000_000.0,
+    "BULL_LEADER": 4_000_000.0,
+    "MILD_LEADER": 2_500_000.0,
+}
+
+
 class AnchorOvernightScannerV4(IScannerComponent):
     """Cross-sectional 15:20 regime-adaptive closing-auction scanner (zero 15:30 lookahead)."""
 
@@ -89,6 +101,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
         execution_mode: ExecutionMode = "pessimistic",
         *,
         leader_only: bool = False,
+        regime_caps: bool = False,
     ) -> None:
         self.base_start_time, self.base_end_time = start_time, end_time
         self.start_time, self.end_time = start_time, end_time
@@ -106,6 +119,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
         self.min_turnover_krw, self.min_ratio_60d = float(min_turnover_krw), float(min_ratio_60d)
         self.execution_mode: ExecutionMode = execution_mode
         self.leader_only = bool(leader_only)
+        self.regime_caps = bool(regime_caps)
 
         self._prev_closes: dict[str, float] = {}
         self._features: dict[str, SymbolFeatures] = {}
@@ -186,6 +200,10 @@ class AnchorOvernightScannerV4(IScannerComponent):
                 selected.append(c)
         for c in selected:
             c.metadata["regime"] = policy.name
+            if self.regime_caps:
+                cap = REGIME_NOTIONAL_CAP.get(policy.name)
+                if cap is not None and cap > 0.0:
+                    c.metadata["alloc_frac"] = cap / 10_000_000.0
         return selected
 
     def select_from_screener(self, candidates: list[ScreenerCandidate]) -> list[ScreenerCandidate]:

@@ -1160,8 +1160,8 @@ def test_anchor_regime_adaptive_bull_mild_bleed_panic() -> None:
             is_nxt_eligible=True,
         )
 
-    # 1. Bullish cross-section (median +7.0%): BREAKOUT bucket via alpha1.
-    # 000030 drops on ratio_60d=0.96 < 0.98; rank<=10 needs change >= +8%.
+    # 1. Bullish cross-section (median +7.0%): BREAKOUT bucket via alpha1 under
+    # the F1 defaults (top10 min +5%). 000030 drops on ratio_60d=0.96 < 0.98.
     strat.on_day_open(d1)
     baseline = [
         _cand("000010", 1, 8.0, body=9.0, r60=0.98, shadow=0.02),
@@ -1169,10 +1169,11 @@ def test_anchor_regime_adaptive_bull_mild_bleed_panic() -> None:
         _cand("000030", 3, 6.5, body=6.0, r60=0.96, shadow=0.06),
     ]
     sel_base = strat.scanner.select_from_screener(baseline)
-    assert [c.symbol for c in sel_base] == ["000010"]
+    assert [c.symbol for c in sel_base] == ["000010", "000020"]
     assert sel_base[0].metadata.get("regime") == "BREAKOUT"
     assert sel_base[0].score == compute_score_alpha1(1, 0.02, 0.98, 9.0)
-    assert "alloc_frac" not in sel_base[0].metadata  # sizing stays fixed-notional
+    # RT_A caps: BREAKOUT 7M/10M alloc_frac is stamped on selected candidates.
+    assert sel_base[0].metadata.get("alloc_frac") == 0.7
 
     # 2. No breakout qualifier + median >= 0 -> LEADER fallback (rank<=5,
     # close_loc>=0.70). 005930-like candidate: change +3%, body +1%, closes high.
@@ -1210,10 +1211,10 @@ def test_anchor_regime_adaptive_bull_mild_bleed_panic() -> None:
         _cand("000020", 4, 5.5, body=5.5, r60=0.90, shadow=0.30),
     ]
     sel_gated = strat.scanner.select_from_screener(gated)
-    assert [c.symbol for c in sel_gated] == ["000040", "000010"]
-    # Only 4 rank<=20 candidates -> median falls back to 0.0 (needs >=5) -> MILD.
-    assert sel_gated[0].metadata.get("regime") == "MILD_LEADER"
-    assert sel_gated[1].metadata.get("regime") == "MILD_LEADER"
+    # F1 top10 min +5%: 000010 (chg +6%) now qualifies BREAKOUT directly, so the
+    # LEADER fallback never engages; 000040 (body 5.4%) stays out entirely.
+    assert [c.symbol for c in sel_gated] == ["000010"]
+    assert sel_gated[0].metadata.get("regime") == "BREAKOUT"
 
     # 4. Upper-limit cap: +29.6% name never selected in any bucket.
     strat.on_day_open(d1)

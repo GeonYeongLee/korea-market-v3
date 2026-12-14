@@ -142,10 +142,16 @@ def build_anchor_overnight_strategy(
     base_slots = 2
     return CompositeStrategyV4(
         scanner=AnchorOvernightScannerV4(
+            max_rank=20,
             max_universe_size=2,
+            min_body_ret=float(getattr(args, "anchor_min_body", 5.5)),
+            top10_min_change=float(getattr(args, "anchor_bo_min_top10", 5.0)),
+            top20_min_change=float(getattr(args, "anchor_bo_min_top20", 8.0)),
+            max_change_pct=float(getattr(args, "anchor_max_change", 28.0)),
             min_turnover_krw=50_000_000_000.0,
             execution_mode=execution_mode,
             leader_only=bool(getattr(args, "anchor_leader_only", False)),
+            regime_caps=bool(getattr(args, "anchor_regime_caps", True)),
         ),
         entry=AnchorCloseEntryV4(collar_cap_pct=0.010, fixed_notional_krw=5_000_000.0),
         exit_policy=AnchorOvernightExitV4(
