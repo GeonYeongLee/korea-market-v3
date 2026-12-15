@@ -404,7 +404,7 @@ class KISRestClient:
     def get_orderbook(self, symbol: str, market_div: str = "J") -> dict[str, Any]:
         """주식호가 조회 (TR: FHKST01010200) — 주문 제출 직전 호가 잔량 스냅샷용."""
         self.limiter.acquire_sync()
-        url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/inquire-ccpn"
+        url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
         tr_id = "FHKST01010200"
         headers = self._get_headers(tr_id)
         params = {
@@ -414,7 +414,7 @@ class KISRestClient:
         resp = self._send_request("GET", url, headers=headers, params=params, timeout=5)
         resp.raise_for_status()
         data = resp.json()
-        return data.get("output") or {}
+        return data.get("output1") or {}
 
     def get_daily_bars(
         self, symbol: str, days: int = 90, market_div: str = "J"

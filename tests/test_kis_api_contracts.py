@@ -285,7 +285,7 @@ REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
         ),
         mock_payload={
             "rt_cd": "0",
-            "output": {
+            "output1": {
                 "askp1": "76000",
                 "askp_rsqn1": "120",
                 "bidp1": "75900",

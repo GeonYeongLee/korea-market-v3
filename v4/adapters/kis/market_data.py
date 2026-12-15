@@ -214,7 +214,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         return {}
 
     async def get_orderbook(self, symbol: str, as_of: datetime) -> OrderBookSnapshot | None:
-        """Fetch the live 10-level book via KIS `inquire-ccpn` (J division)."""
+        """Fetch the live 10-level book via KIS `inquire-asking-price-exp-ccn` (J division)."""
         client = self._rest_client
         if client is None:
             return None
@@ -227,15 +227,16 @@ class KisMarketDataAdapter(IMarketDataPort):
             return None
 
         def _level(prefix: str, i: int) -> tuple[float, float]:
+            # KIS book keys: askp1/askp_rsqn1, bidp1/bidp_rsqn1 (no extra suffix).
             try:
-                px = float(raw.get(f"{prefix}p{i}", 0.0) or 0.0)
-                qty = float(raw.get(f"{prefix}qlt{i}", 0.0) or 0.0)
+                px = float(raw.get(f"{prefix}{i}", 0.0) or 0.0)
+                qty = float(raw.get(f"{prefix}_rsqn{i}", 0.0) or 0.0)
             except (TypeError, ValueError):
                 return (0.0, 0.0)
             return (px, qty)
 
-        asks = tuple(lvl for i in range(1, 11) if (lvl := _level("askp", i)) and lvl[0] > 0.0)[:5]
-        bids = tuple(lvl for i in range(1, 11) if (lvl := _level("bidp", i))[0] > 0.0)[:5]
+        asks = tuple(lvl for i in range(1, 11) if (lvl := _level("askp", i)) and lvl[0] > 0.0)
+        bids = tuple(lvl for i in range(1, 11) if (lvl := _level("bidp", i))[0] > 0.0)
         if not asks and not bids:
             return None
         return OrderBookSnapshot(symbol=symbol, dt=as_of, asks=asks, bids=bids, source="kis_ccpn_J")

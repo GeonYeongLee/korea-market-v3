@@ -61,8 +61,9 @@ class OrderBookSnapshot:
     """Point-in-time order book at order submission (live-only telemetry).
 
     Backtest has no order book (1m OHLC only), so backtest adapters return
-    None and callers log nothing. `levels` holds up to 5 (price, qty) pairs
-    per side, best first.
+    None and callers log nothing. `asks`/`bids` hold up to 10 (price, qty)
+    pairs per side, best first, so residual capacity usable for sizing
+    (e.g. ask notional up to a limit price) can be computed live.
     """
 
     symbol: str
@@ -79,6 +80,23 @@ class OrderBookSnapshot:
             "bids": [[p, q] for p, q in self.bids],
             "source": self.source,
         }
+
+    def ask_notional_upto(self, limit_price: float) -> float:
+        """Max buy notional absorbable at ask levels <= limit_price.
+
+        This is the residual-book capacity: how much notional can be lifted
+        before pushing the price above the limit. Returns 0 when no ask
+        level is at or below the limit.
+        """
+        if limit_price <= 0:
+            return 0.0
+        return sum(px * qty for px, qty in self.asks if 0 < px <= limit_price)
+
+    def ask_qty_upto(self, limit_price: float) -> float:
+        """Max shares absorbable at ask levels <= limit_price."""
+        if limit_price <= 0:
+            return 0.0
+        return sum(qty for px, qty in self.asks if 0 < px <= limit_price)
 
 
 @runtime_checkable
