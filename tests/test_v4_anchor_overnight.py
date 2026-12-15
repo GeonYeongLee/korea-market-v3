@@ -345,8 +345,8 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
     Full 2-day E2E live-clock simulation:
     Day 1 15:20: 2 closing-auction BUYs (005930 NXT, 000660 non-NXT) -> 15:30 fills -> ledger saved.
     Day 2 restart at 07:55: ledger restores Day 1 entry_dt -> 08:00 pulse is inert (no premarket
-    intervention); 09:00 ticks record the KRX opens (005930 gap<0 held, 000660 gap>=0 immediate
-    MARKET exit); 09:30 pulse submits the held 005930 exit -> 09:01 all_weather breakout -> 15:15 timeout.
+    intervention); 08:50 pulse reserves both carried exits into the opening call
+    (KRX_OPEN_AUCTION_RESERVE_EXIT) -> 09:01 all_weather breakout -> 15:15 timeout.
     """
     ledger_path = tmp_path / "positions_ledger.json"
     d1, d2 = date(2026, 11, 25), date(2026, 11, 26)
@@ -584,7 +584,7 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
         ),  # premarket pulse: no intervention for either leg
         MinutePulseEvent(
             datetime(2026, 11, 26, 8, 50, 0)
-        ),  # still premarket: no planned exit either
+        ),  # opening-call window opens: both carried exits reserve here
         TickEvent(
             "005930",
             datetime(2026, 11, 26, 9, 0, 5),
@@ -595,7 +595,7 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
             krx_day_open=49_000.0,
             krx_day_low=49_000.0,
             tr_id="H0STCNT0",
-        ),  # KRX open 49,000 < avg 50,000 -> gap<0, held until 09:30
+        ),  # 005930 already reserved at 08:50; tick is MTM only
         TickEvent(
             "000660",
             datetime(2026, 11, 26, 9, 0, 6),
@@ -606,7 +606,7 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
             krx_day_open=100_500.0,
             krx_day_low=100_500.0,
             tr_id="H0STCNT0",
-        ),  # KRX open 100,500 >= avg 100,000 -> gap>=0, immediate MARKET exit on the tick
+        ),  # 000660 also reserved at 08:50; tick is MTM only
         MinutePulseEvent(datetime(2026, 11, 26, 9, 1, 0)),  # all_weather refreshes freed cash
         MinutePulseEvent(datetime(2026, 11, 26, 9, 2, 0)),  # all_weather condition hits 035420
         TickEvent(
@@ -622,7 +622,7 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
         ),
         MinutePulseEvent(
             datetime(2026, 11, 26, 9, 30, 0)
-        ),  # held 005930 gap<0 position exits at open+30m via planned pulse
+        ),  # no-op: both anchor legs already exited via the opening-call reservation
         MinutePulseEvent(
             datetime(2026, 11, 26, 15, 15, 0)
         ),  # all_weather hard_timeout=15:15 liquidation
@@ -654,8 +654,8 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
     ]
     trades2 = _run(PortfolioCoordinator(feed2, broker_day2, runners2).run(d2, d2))
     reasons = {t.symbol: (t.exit_reason, t.strategy_id) for t in trades2}
-    assert reasons["005930"] == ("KRX_OPEN_GAP_NEG_HOLD_EXIT", "anchor_overnight")
-    assert reasons["000660"] == ("KRX_OPEN_GAP_EXIT", "anchor_overnight")
+    assert reasons["005930"] == ("KRX_OPEN_AUCTION_RESERVE_EXIT", "anchor_overnight")
+    assert reasons["000660"] == ("KRX_OPEN_AUCTION_RESERVE_EXIT", "anchor_overnight")
     assert reasons["035420"] == ("HARD_TIMEOUT_1521", "all_weather")
 
 
@@ -1863,12 +1863,19 @@ def test_tick_path_gap_exit_submit_failure_retries_on_next_pulse() -> None:
     async def _noop(*_args, **_kwargs):
         return None
 
+    async def _cancel_noop(*_args, **_kwargs):
+        return False
+
     runner = SimpleNamespace(
         clock=SimpleNamespace(sync_time=lambda _dt: None, now=lambda: t_tick),
         broker=SimpleNamespace(on_tick=lambda _t: None, get_position=lambda _s: pos),
         strategy=strat,
         _market_open_time=time(9, 0),
-        executor=SimpleNamespace(drain_order_events=_noop, submit_exit_order=_reject_submit),
+        executor=SimpleNamespace(
+            drain_order_events=_noop,
+            submit_exit_order=_reject_submit,
+            cancel_pending_sells_for_transition=_cancel_noop,
+        ),
     )
     tick = TickEvent(
         "005930",

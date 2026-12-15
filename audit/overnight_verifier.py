@@ -245,14 +245,25 @@ class OvernightStrategyVerifier:
         planned_pre = strategy.exit_policy.planned_live_exit_actions(
             {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 0, 0)
         )
+        # 08:50 opening-call reservation is permitted history-blind exit only:
+        # it must fire at/after 08:50 and never before, for carried positions.
+        planned_reserve = strategy.exit_policy.planned_live_exit_actions(
+            {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 50, 0)
+        )
+        reserve_ok = bool(planned_reserve) and all(
+            s.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT" and s.is_auction for s, _ in planned_reserve
+        )
         ok = (
             all(s is None for s in sigs)
             and planned_pre == []
+            and reserve_ok
             and nxt_pos.take_profit_price == 0.0
             and non_nxt.take_profit_price == 0.0
         )
         msg = (
-            "Premarket (08:00-08:50) never intervenes for NXT or non-NXT; no TP price exists."
+            "Premarket price action (08:00-08:50) never intervenes for NXT or non-NXT; "
+            "no TP price exists. The 08:50 opening-call reservation is the sole "
+            "permitted pre-open planned action (fills at the auction print)."
             if ok
             else "Premarket intervention detected (08:00 TP guard contract failed)."
         )

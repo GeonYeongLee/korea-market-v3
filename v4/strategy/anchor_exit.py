@@ -21,17 +21,19 @@ from v4.models import (
 
 logger = logging.getLogger("korea_market.v4.strategy.anchor_exit")
 
-# Bar sources whose `open` is NOT the KRX regular-session auction open and
-# must never be recorded as it:
-# - `kis_ws_un`: built from `H0UNCNT0` (UN) ticks; its open is the first
-#   integrated/NXT trade price of the minute, not the KRX opening auction.
-# - `daily_close_auction_fallback`: synthetic 15:30 close bar in backtests.
+# Bar sources whose `open` is NOT the KRX auction open (UN first-trade price,
+# synthetic 15:30 fallback) and must never be recorded as it.
 _OPEN_BLOCKED_BAR_SOURCES = frozenset({"kis_ws_un", "daily_close_auction_fallback"})
 
 # Live submit retries: 3 rapid attempts, then one retry every 5 minutes
 # forever (never a permanent stuck state) with an ERROR log per retry window.
 _MAX_RAPID_ATTEMPTS = 3
 _RETRY_INTERVAL = timedelta(minutes=5)
+
+# KRX opening call accepts orders 08:50-09:00. Reserving the overnight exit in
+# that window fills at the opening auction print instead of racing the 09:00:00
+# pulse, which KIS can reject as outside trading hours (APBK0400, 2026-12-15).
+OPEN_AUCTION_RESERVE_TIME = time(8, 50)
 
 
 class AnchorOvernightExitV4(IExitComponent):
@@ -61,11 +63,7 @@ class AnchorOvernightExitV4(IExitComponent):
         self._exhaustion_logged: set[str] = set()
 
     def _hold_exit_time(self, market_open_time: time) -> time:
-        """Hold expiry = regular open + hold_minutes, shifted to the session open.
-
-        Computed dynamically from ``hold_minutes`` (never a literal clock time)
-        so a non-default hold length or a shifted session open stays causal.
-        """
+        """Hold expiry = regular open + hold_minutes, shifted to the session open."""
         base = (
             datetime.combine(date(2026, 1, 1), time(9, 0)) + timedelta(minutes=self.hold_minutes)
         ).time()
@@ -116,11 +114,8 @@ class AnchorOvernightExitV4(IExitComponent):
     ) -> None:
         """Re-opens the live exit for retry after a failed/partial submission.
 
-        The first ``_MAX_RAPID_ATTEMPTS`` failures retry on the next pulse.
-        After exhaustion the symbol stays submitted until the 5-minute
-        backoff elapses (checked in ``planned_live_exit_actions``), so a
-        broken broker/account/halted symbol can never strand the position
-        for the rest of the day (P1-3).
+        First failures retry on the next pulse; after exhaustion the symbol
+        waits out the 5-minute backoff (never permanently stranded, P1-3).
         """
         self._submitted.discard(symbol)
         if at is not None:
@@ -137,13 +132,7 @@ class AnchorOvernightExitV4(IExitComponent):
             )
 
     def _planned_action_due(self, sym: str, dt: datetime) -> bool:
-        """True when a planned exit for `sym` may fire at pulse `dt`.
-
-        Rapid retries (attempts < 3) fire on every pulse. Once exhausted,
-        the exit re-enters the loop at most once per ``_RETRY_INTERVAL``
-        (measured from the last failure timestamp, or from the first
-        such pulse when no timestamp was recorded) and logs an ERROR.
-        """
+        """True when a planned exit may fire: rapid retries, else 5-min backoff."""
         if sym in self._submitted:
             return False
         if self._attempts.get(sym, 0) < _MAX_RAPID_ATTEMPTS:
@@ -191,22 +180,39 @@ class AnchorOvernightExitV4(IExitComponent):
             strategy_id=position.strategy_id,
         )
 
+    def _planned_reserve_actions(
+        self, positions: dict[str, Position], dt: datetime
+    ) -> list[tuple[ExitSignal, bool]]:
+        """08:50 opening-call reservations (always exit; fills at auction print)."""
+        actions: list[tuple[ExitSignal, bool]] = []
+        reserve_t = shift_from_0900(OPEN_AUCTION_RESERVE_TIME, self._market_open_time)
+        if dt.time() < reserve_t:
+            return actions
+        for sym, pos in positions.items():
+            if not pos or pos.quantity <= 0 or not self._is_carried_overnight(pos, dt.date()):
+                continue
+            if not self._planned_action_due(sym, dt):
+                continue
+            self._submitted.add(sym)
+            self._attempts[sym] = self._attempts.get(sym, 0) + 1
+            target = pos.current_price if pos.current_price > 0.0 else pos.avg_price
+            sig = self._make_exit(pos, dt, target, "KRX_OPEN_AUCTION_RESERVE_EXIT")
+            sig.is_auction = True
+            actions.append((sig, True))
+        return actions
+
     def planned_live_exit_actions(
         self, positions: dict[str, Position], dt: datetime
     ) -> list[tuple[ExitSignal, bool]]:
-        """Schedules regular-open exits; premarket actions are always empty.
+        """Schedules regular-open exits (plus the 08:50 opening-call reserve).
 
-        Unconfirmed-open fail-safe: an open price that never gets recorded
-        must NOT force an early market exit at ``open_confirm_grace`` — the
-        grace window is only a recording-retry allowance. The fail-safe
-        fires only at/after ``_eff_hold_exit_time`` (regular open +
-        ``hold_minutes``); before that, unrecorded symbols simply wait, so
-        a late-recorded open price can still drive the normal gap decision.
+        The unconfirmed-open fail-safe waits for the full hold window so a
+        late-recorded open can still drive the normal gap decision.
         """
         actions: list[tuple[ExitSignal, bool]] = []
         t = dt.time()
         if t < self._market_open_time:
-            return actions
+            return self._planned_reserve_actions(positions, dt)
         for sym, pos in positions.items():
             if not pos or pos.quantity <= 0 or not self._is_carried_overnight(pos, dt.date()):
                 continue
@@ -224,6 +230,13 @@ class AnchorOvernightExitV4(IExitComponent):
             elif t >= self._eff_hold_exit_time:
                 # Fail-safe only after the full hold window: before that,
                 # wait (a late-recorded open still drives the gap decision).
+                # With hold=0 the expiry equals the open instant, where a
+                # market order fired at exactly 09:00:00 can be rejected as
+                # outside trading hours (APBK0400, 2026-12-15) -- the opening
+                # call reservation above owns that instant instead, so the
+                # fail-safe waits for the next pulse after the open.
+                if self.hold_minutes == 0 and t <= self._market_open_time:
+                    continue
                 reason = "KRX_OPEN_UNCONFIRMED_EXIT"
                 target = pos.current_price if pos.current_price > 0.0 else pos.avg_price
             else:

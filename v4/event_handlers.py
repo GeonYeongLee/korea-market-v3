@@ -352,6 +352,17 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
             rb = getattr(runner.strategy.exit_policy, "rollback_live_exit", None)
             if callable(rb):
                 rb(sym, at=tick.dt)
+            # A REST-rejected exit may still have been accepted by the
+            # exchange (APBK0400 at the open vs a later WS fill). Cancel any
+            # resting sell so the retry cannot double-sell, then resubmit
+            # the residual once if the position is still open.
+            await runner.executor.cancel_pending_sells_for_transition(sym)
+            await runner.executor.drain_order_events()
+            cur = runner.broker.get_position(sym)
+            if cur and cur.quantity > 0 and sym not in runner.strategy._pending_sell_symbols:
+                sig2 = runner.strategy.exit_policy.evaluate_exit(cur, tick=tick)
+                if sig2:
+                    await _submit_exit_signal(runner, sym, cur, sig2, tick.price, tick.dt)
         return
 
     if is_premarket_tick or runner.screener is not None or entry_blocked(runner, sym):
