@@ -583,8 +583,11 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
             datetime(2026, 11, 26, 8, 0, 0)
         ),  # premarket pulse: no intervention for either leg
         MinutePulseEvent(
-            datetime(2026, 11, 26, 8, 50, 0)
-        ),  # opening-call window opens: both carried exits reserve here
+            datetime(2026, 11, 26, 8, 52, 0)
+        ),  # before the 08:55 reservation window: still inert
+        MinutePulseEvent(
+            datetime(2026, 11, 26, 8, 55, 0)
+        ),  # opening-call reservation window: both carried exits reserve here
         TickEvent(
             "005930",
             datetime(2026, 11, 26, 9, 0, 5),
@@ -595,7 +598,7 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
             krx_day_open=49_000.0,
             krx_day_low=49_000.0,
             tr_id="H0STCNT0",
-        ),  # 005930 already reserved at 08:50; tick is MTM only
+        ),  # 005930 already reserved at 08:55; tick is MTM only
         TickEvent(
             "000660",
             datetime(2026, 11, 26, 9, 0, 6),
@@ -606,7 +609,7 @@ def test_two_day_combined_live_clock_e2e_simulation(tmp_path: Path) -> None:
             krx_day_open=100_500.0,
             krx_day_low=100_500.0,
             tr_id="H0STCNT0",
-        ),  # 000660 also reserved at 08:50; tick is MTM only
+        ),  # 000660 also reserved at 08:55; tick is MTM only
         MinutePulseEvent(datetime(2026, 11, 26, 9, 1, 0)),  # all_weather refreshes freed cash
         MinutePulseEvent(datetime(2026, 11, 26, 9, 2, 0)),  # all_weather condition hits 035420
         TickEvent(

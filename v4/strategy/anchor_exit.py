@@ -33,7 +33,7 @@ _RETRY_INTERVAL = timedelta(minutes=5)
 # KRX opening call accepts orders 08:50-09:00. Reserving the overnight exit in
 # that window fills at the opening auction print instead of racing the 09:00:00
 # pulse, which KIS can reject as outside trading hours (APBK0400, 2026-12-15).
-OPEN_AUCTION_RESERVE_TIME = time(8, 50)
+OPEN_AUCTION_RESERVE_TIME = time(8, 55)
 
 
 class AnchorOvernightExitV4(IExitComponent):
@@ -183,7 +183,7 @@ class AnchorOvernightExitV4(IExitComponent):
     def _planned_reserve_actions(
         self, positions: dict[str, Position], dt: datetime
     ) -> list[tuple[ExitSignal, bool]]:
-        """08:50 opening-call reservations (always exit; fills at auction print)."""
+        """Opening-call reservations (always exit; fills at auction print)."""
         actions: list[tuple[ExitSignal, bool]] = []
         reserve_t = shift_from_0900(OPEN_AUCTION_RESERVE_TIME, self._market_open_time)
         if dt.time() < reserve_t:

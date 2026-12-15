@@ -245,10 +245,10 @@ class OvernightStrategyVerifier:
         planned_pre = strategy.exit_policy.planned_live_exit_actions(
             {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 0, 0)
         )
-        # 08:50 opening-call reservation is permitted history-blind exit only:
-        # it must fire at/after 08:50 and never before, for carried positions.
+        # 08:55 opening-call reservation is permitted history-blind exit only:
+        # it must fire at/after 08:55 and never before, for carried positions.
         planned_reserve = strategy.exit_policy.planned_live_exit_actions(
-            {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 50, 0)
+            {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 55, 0)
         )
         reserve_ok = bool(planned_reserve) and all(
             s.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT" and s.is_auction for s, _ in planned_reserve
