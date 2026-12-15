@@ -33,6 +33,7 @@ class AllWeatherEntryV4(IEntryComponent):
         use_dynamic_breakout: bool = True,
         exhaustion_filter_ratio: float = 0.65,
         shift_to_market_open: bool = True,
+        bearish_entry_filter: bool = True,
     ) -> None:
         self.breakout_pct = breakout_pct
         self.collar_cap_pct = collar_cap_pct
@@ -44,6 +45,7 @@ class AllWeatherEntryV4(IEntryComponent):
         self.use_dynamic_breakout = use_dynamic_breakout
         self.exhaustion_filter_ratio = exhaustion_filter_ratio
         self.shift_to_market_open = shift_to_market_open
+        self.bearish_entry_filter = bearish_entry_filter
 
         self._day_open_prices: dict[str, float] = {}
         self._entered_symbols_today: set[str] = set()
@@ -116,6 +118,21 @@ class AllWeatherEntryV4(IEntryComponent):
             return None
         if tick is not None and tick.price > collar_cap_price:
             return None
+
+        # Bearish-current-bar hold (causal): defer THIS bar only -- the symbol
+        # is NOT added to _entered_symbols_today, so a later bullish
+        # re-breakout in the same window can still enter.
+        # Tick path reads only the current tick vs this bar's open (never
+        # bar.close). The bar-only path is reached ONLY from completed-bar
+        # callers (backtest BarClose / composite.on_bar), where close is
+        # already determined; the ghost-tamper audit calls tick-free with a
+        # synthetic in-flight bar, so it must stay close-invariant.
+        if self.bearish_entry_filter and bar is not None:
+            if tick is not None:
+                if tick.price < bar.open:
+                    return None
+            elif bar.source == "parquet" and bar.close < bar.open:
+                return None
 
         current_high = tick.price if tick is not None else bar.high
         if current_high < trigger_price:
