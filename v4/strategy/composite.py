@@ -88,13 +88,31 @@ class CompositeStrategyV4:
         return len(self._active_positions | self._pending_buy_symbols)
 
     @property
-    def is_daily_trading_completed(self) -> bool:
-        if (
+    def is_slot_full(self) -> bool:
+        """True while every concurrent slot is held (temporary; exits free slots)."""
+        return self._slots_in_use >= self.max_daily_positions
+
+    @property
+    def is_daily_trade_cap_reached(self) -> bool:
+        """True once the irreversible daily trade-count cap has been reached."""
+        return (
             self.max_trades_per_day is not None
             and self._daily_trade_count >= self.max_trades_per_day
-        ):
-            return True
-        return self._slots_in_use >= self.max_daily_positions
+        )
+
+    @property
+    def is_entry_capacity_exhausted(self) -> bool:
+        """True when no new entry may start now (slots full or daily cap reached)."""
+        return self.is_daily_trade_cap_reached or self.is_slot_full
+
+    @property
+    def is_daily_trading_completed(self) -> bool:
+        """True only when no further trades are allowed today.
+
+        Temporarily full slots do not complete the day: a filled position can
+        exit before the entry cutoff and its slot must be refillable.
+        """
+        return self.is_daily_trade_cap_reached
 
     def should_continue_day(self, t: time) -> bool:
         """Returns True while this strategy may still scan/enter/hold to session cutoff."""
@@ -132,7 +150,7 @@ class CompositeStrategyV4:
             else 1.0
         )
         for cand, raw_notional in zip(selected, raw_notionals, strict=True):
-            if self.is_daily_trading_completed:
+            if self.is_entry_capacity_exhausted:
                 break
             sig = self.entry.evaluate_screener_entry(cand, dt, slot_notional=raw_notional * scale)
             if sig is not None:
@@ -427,7 +445,7 @@ class CompositeStrategyV4:
             return
 
         if (
-            self.is_daily_trading_completed
+            self.is_entry_capacity_exhausted
             or self.current_slot_notional <= 0.0
             or bar.symbol in self._pending_buy_symbols
         ):

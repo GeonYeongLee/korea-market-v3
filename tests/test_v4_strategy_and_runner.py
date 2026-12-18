@@ -1104,17 +1104,25 @@ def test_slot_reuse_frees_slot_on_exit_until_daily_cap() -> None:
     strat.on_day_open(date(2026, 11, 26), cash=10_000_000.0)
     assert strat.is_daily_trading_completed is False
 
-    # Two concurrent entries fill the slots.
+    # Two concurrent entries fill the slots: entry capacity is exhausted,
+    # but the day is not completed while an exit can still free a slot.
     strat._daily_trade_count = 2
     strat._active_positions = {"005930", "000660"}
-    assert strat.is_daily_trading_completed is True
+    assert strat.is_slot_full is True
+    assert strat.is_entry_capacity_exhausted is True
+    assert strat.is_daily_trade_cap_reached is False
+    assert strat.is_daily_trading_completed is False
 
     # One exit frees a slot while under the daily cap.
     strat._active_positions.discard("000660")
+    assert strat.is_slot_full is False
+    assert strat.is_entry_capacity_exhausted is False
     assert strat.is_daily_trading_completed is False
 
-    # Daily cap reached -> blocked even with free concurrent slots.
+    # Daily cap reached -> completed even with free concurrent slots.
     strat._daily_trade_count = 4
+    assert strat.is_daily_trade_cap_reached is True
+    assert strat.is_entry_capacity_exhausted is True
     assert strat.is_daily_trading_completed is True
 
     # Cumulative count alone no longer completes the day: a slot freed by an
