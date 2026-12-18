@@ -116,16 +116,25 @@ class CompositeStrategyV4:
             else self.current_slot_notional
         )
         planned: list[tuple[ScreenerCandidate, EntrySignal]] = []
+        raw_notionals: list[float] = []
         for cand in selected:
-            if self.is_daily_trading_completed:
-                break
             alloc_frac = cand.metadata.get("alloc_frac")
             cand_notional = (
                 min(self.effective_capital, self.effective_capital * float(alloc_frac))
                 if (alloc_frac is not None and float(alloc_frac) > 0.0)
                 else slot_notional
             )
-            sig = self.entry.evaluate_screener_entry(cand, dt, slot_notional=cand_notional)
+            raw_notionals.append(cand_notional)
+        total_raw = sum(raw_notionals)
+        scale = (
+            self.effective_capital / total_raw
+            if (self.effective_capital > 0.0 and total_raw > self.effective_capital)
+            else 1.0
+        )
+        for cand, raw_notional in zip(selected, raw_notionals, strict=True):
+            if self.is_daily_trading_completed:
+                break
+            sig = self.entry.evaluate_screener_entry(cand, dt, slot_notional=raw_notional * scale)
             if sig is not None:
                 sig.strategy_id = self.strategy_id
                 planned.append((cand, sig))
@@ -163,10 +172,16 @@ class CompositeStrategyV4:
         return target_qty
 
     def build_entry_context(self, symbol: str) -> dict[str, Any]:
-        return {
+        ctx: dict[str, Any] = {
             "day_open": self.scanner.get_day_open(symbol),
             "prev_close": self.scanner.get_prev_close(symbol),
         }
+        ext = getattr(self.scanner, "get_entry_context", None)
+        if callable(ext):
+            extra = ext(symbol)
+            if isinstance(extra, dict):
+                ctx.update(extra)
+        return ctx
 
     @staticmethod
     def make_ref_bar_dict(bar: MinuteBar, signal: EntrySignal | None = None) -> dict[str, Any]:
@@ -175,6 +190,20 @@ class CompositeStrategyV4:
         if signal and "is_nxt_eligible" in signal.metadata:
             d["is_nxt_eligible"] = bool(signal.metadata["is_nxt_eligible"])
         return d
+
+    def is_same_bar_scan_inverted(
+        self, bar: MinuteBar, entry_sig: EntrySignal, *, first_qual_bar: bool
+    ) -> bool:
+        """True when a first-qualification bar only discovers the symbol above collar_cap."""
+        if not first_qual_bar or bar.open <= 0.0:
+            return False
+        min_surge = float(getattr(self.scanner, "min_body_pct", 0.0) or 0.0)
+        if min_surge <= 0.0:
+            return False
+        p_scan = self.market_rules.round_price(
+            bar.open * (1.0 + min_surge), side="BUY", round_mode="ceil"
+        )
+        return p_scan > entry_sig.collar_cap_price
 
     def refresh_effective_capital(self, available_cash: float | None) -> None:
         """
@@ -313,10 +342,12 @@ class CompositeStrategyV4:
             OrderStatus.CANCELLED,
         ):
             self._pending_sell_symbols.discard(event.symbol)
-            if event.status == OrderStatus.FILLED and (
-                current_position is None or current_position.quantity <= 0
-            ):
-                self._active_positions.discard(event.symbol)
+            if event.status == OrderStatus.FILLED:
+                rec_pnl = getattr(self.entry, "record_realized_pnl", None)
+                if callable(rec_pnl):
+                    rec_pnl(float(event.net_pnl))
+                if current_position is None or current_position.quantity <= 0:
+                    self._active_positions.discard(event.symbol)
         elif event.side == OrderSide.SELL and event.status == OrderStatus.PARTIALLY_FILLED:
             # Keep `_pending_sell_symbols` (the unfilled remainder is still a
             # live order — no duplicate submission), but re-open the exit
@@ -335,6 +366,15 @@ class CompositeStrategyV4:
                 position.metadata.setdefault("prior_atr20_pct", ref_bar["prior_atr20_pct"])
             if "is_nxt_eligible" in ref_bar:
                 position.metadata.setdefault("is_nxt_eligible", bool(ref_bar["is_nxt_eligible"]))
+        rb = ref_bar or position.metadata.get("ref_bar")
+        rb_dt = rb.get("dt") if isinstance(rb, dict) else None
+        if isinstance(rb_dt, datetime):
+            rb_min = rb_dt.replace(second=0, microsecond=0)
+            if (
+                position.entry_dt is None
+                or position.entry_dt.replace(second=0, microsecond=0) < rb_min
+            ):
+                position.entry_dt = rb_dt
         if self.strategy_id and not position.strategy_id:
             position.strategy_id = self.strategy_id
         if event.status == OrderStatus.FILLED:
@@ -392,9 +432,13 @@ class CompositeStrategyV4:
             or bar.symbol in self._pending_buy_symbols
         ):
             return
+        was_active = bar.symbol in self._active_candidates
+        bar_min = bar.dt.replace(second=0, microsecond=0)
         cands = self.scanner.on_bar(bar.date, bar)
         if cands:
             self._active_candidates.update(cands)
+            if bar.symbol in cands and not was_active:
+                self._candidate_bar_min.setdefault(bar.symbol, bar_min)
         if self.scanner.is_disqualified(bar.symbol) and (not cands or bar.symbol not in cands):
             self._active_candidates.discard(bar.symbol)
             return
@@ -405,9 +449,15 @@ class CompositeStrategyV4:
         )
         if not entry_sig:
             return
+        first_qual_bar = (not was_active) or (self._candidate_bar_min.get(bar.symbol) == bar_min)
+        if self.is_same_bar_scan_inverted(bar, entry_sig, first_qual_bar=first_qual_bar):
+            self.entry.rollback_entered_symbol(bar.symbol)
+            return
         bal = context.get_balance() if hasattr(context, "get_balance") else None
         qty = self.compute_order_quantity(
-            entry_sig.collar_cap_price, bal.cash if bal is not None else None
+            entry_sig.collar_cap_price,
+            bal.cash if bal is not None else None,
+            target_notional=entry_sig.metadata.get("slot_notional_override"),
         )
         if qty <= 0:
             self.entry.rollback_entered_symbol(bar.symbol)

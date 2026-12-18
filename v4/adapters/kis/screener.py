@@ -118,9 +118,9 @@ class KisScreenerAdapter(IScreenerPort):
             if d_open <= 0.0 or cp <= 0.0 or pc <= 0.0:
                 continue
 
-            # Regular-session (J) turnover drives the rerank; UN turnover only as fallback.
+            # Consolidated (UN) turnover drives rerank when available (matching parquet); J as fallback/floor.
             j_to = safe_float(quote.get("acml_tr_pbmn"))
-            turnover = j_to if j_to > 0.0 else un_to
+            turnover = max(un_to, j_to) if un_to > 0.0 else j_to
             rng = d_high - d_low
             u_shadow = (d_high - max(d_open, cp)) / rng if rng > 0.0 else 0.0
             l_shadow = (min(d_open, cp) - d_low) / rng if rng > 0.0 else 0.0

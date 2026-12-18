@@ -418,6 +418,26 @@ def reconcile_cancel_ccld(
     return None, None
 
 
+def _resolve_notice_dt(exec_time: Any, fallback_dt: datetime) -> datetime:
+    """Uses exchange HHMMSS when valid and within 5 minutes of `fallback_dt`."""
+    raw = str(exec_time or "").strip()
+    if len(raw) in (5, 6) and raw.isdigit():
+        hhmmss = raw.zfill(6)
+        if hhmmss != "000000":
+            try:
+                cand = fallback_dt.replace(
+                    hour=int(hhmmss[:2]),
+                    minute=int(hhmmss[2:4]),
+                    second=int(hhmmss[4:6]),
+                    microsecond=0,
+                )
+            except ValueError:
+                return fallback_dt
+            if abs((cand - fallback_dt).total_seconds()) <= 300.0:
+                return cand
+    return fallback_dt
+
+
 def apply_ws_execution_notice(
     broker: Any, notice: dict[str, Any], now_dt: datetime
 ) -> OrderEvent | None:
@@ -428,6 +448,7 @@ def apply_ws_execution_notice(
     qty, px = safe_int(notice.get("qty")), safe_float(notice.get("price"))
     if not sym or qty <= 0 or px <= 0.0:
         return None
+    exec_dt = _resolve_notice_dt(notice.get("exec_time"), now_dt)
     with broker._lock:
         if odno:
             broker._order_symbols.setdefault(odno, sym)
@@ -439,9 +460,9 @@ def apply_ws_execution_notice(
         delta = min(qty, max(0, req_qty - prev_cum)) if req_qty > 0 else qty
         if delta <= 0:
             return None
-        cum_q, cum_c, cum_t, cum_pnl = broker._record_fill_delta(odno, sym, delta, px, side, now_dt)
+        cum_q, cum_c, cum_t, cum_pnl = broker._record_fill_delta(odno, sym, delta, px, side, exec_dt)
         if req_qty <= 0 and odno and broker._inflight_submits.get((sym, side), 0) > 0:
-            broker._deferred_ws_fills[odno] = (sym, side, now_dt)
+            broker._deferred_ws_fills[odno] = (sym, side, exec_dt)
             return None
         pend = broker._pending_orders.get(odno)
         rem = (
@@ -471,7 +492,7 @@ def apply_ws_execution_notice(
         cum_comm=cum_c,
         cum_tax=cum_t,
         cum_pnl=cum_pnl,
-        dt=now_dt,
+        dt=exec_dt,
         msg=f"WS_EXECUTION_{status.value}",
         tag=tag,
     )

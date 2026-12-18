@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import TYPE_CHECKING
 
 from v4.candidate_gate import process_condition_candidates, run_screener_window
@@ -149,6 +149,8 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         runner.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
 
     if runner.is_live_tick_driven:
+        # Resolve authoritative KRX opens first so same-pulse planned exit checks see them immediately.
+        await _resolve_krx_opens_for_pulse(runner, ev)
         for sig, cancel_sells in runner.strategy.exit_policy.planned_live_exit_actions(
             runner.broker.get_positions(), ev.dt
         ):
@@ -178,8 +180,11 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         ):
             runner._post_open_reconciled = True
             await _sync_and_drain(runner)
+        close_dt = datetime.combine(ev.date, runner._market_close_time)
+        post_auction_t = (close_dt + timedelta(seconds=5)).time()
+        post_cancel_t = (close_dt + timedelta(minutes=1)).time()
         if (
-            ev.time >= time(15, 30, 5)
+            ev.time >= post_auction_t
             and not runner._post_auction_reconciled
             and (runner.strategy.allow_overnight or runner.broker.get_pending_orders())
         ):
@@ -189,15 +194,9 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
                 runner.position_store.save(
                     getattr(runner.broker, "inner", runner.broker).get_positions()
                 )
-        if ev.time >= time(15, 31) and runner.broker.get_pending_orders():
+        if ev.time >= post_cancel_t and runner.broker.get_pending_orders():
             await runner.broker.cancel_pending()
             await runner.executor.drain_order_events()
-        # NXT KRX-open resolution lives here (minute pulse), never inside
-        # the tick handler: ticks without a KRX open field only record
-        # what they carry, and the authoritative "J" quote is fetched at
-        # most once per symbol per minute (single-flight) so a quiet
-        # symbol still confirms and a tick flood can never block on REST.
-        await _resolve_krx_opens_for_pulse(runner, ev)
 
     scanner = runner.strategy.scanner
     if (
@@ -313,17 +312,20 @@ async def _resolve_krx_opens_for_pulse(runner: UnifiedTradingRunner, ev: MinuteP
             continue
         if sym in in_flight or attempts.get(sym) == pulse_min:
             continue
-        attempts[sym] = pulse_min
         in_flight.add(sym)
         try:
             krx_open = await get_open(sym, ev.dt)
         except Exception as exc:  # never propagate: pulse must survive REST errors
+            attempts[sym] = pulse_min
             logger.warning("get_krx_open_price(%s) failed: %s", sym, exc, exc_info=True)
             continue
         finally:
             in_flight.discard(sym)
         if krx_open is not None and krx_open > 0.0:
+            attempts[sym] = pulse_min
             note_open(sym, ev.dt, float(krx_open))
+        elif ev.dt.second >= 10 or pulse_min.time() > runner._market_open_time:
+            attempts[sym] = pulse_min
 
 
 async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
@@ -361,8 +363,12 @@ async def handle_tick(runner: UnifiedTradingRunner, tick: TickEvent) -> None:
             cur = runner.broker.get_position(sym)
             if cur and cur.quantity > 0 and sym not in runner.strategy._pending_sell_symbols:
                 sig2 = runner.strategy.exit_policy.evaluate_exit(cur, tick=tick)
-                if sig2:
-                    await _submit_exit_signal(runner, sym, cur, sig2, tick.price, tick.dt)
+                if (
+                    sig2
+                    and not await _submit_exit_signal(runner, sym, cur, sig2, tick.price, tick.dt)
+                    and callable(rb)
+                ):
+                    rb(sym, at=tick.dt)
         return
 
     if is_premarket_tick or runner.screener is not None or entry_blocked(runner, sym):
@@ -512,6 +518,8 @@ async def handle_bar_close(runner: UnifiedTradingRunner, ev: BarCloseEvent) -> N
     cands = runner.strategy.scanner.on_bar(bar.date, bar)
     if cands and sym in cands:
         runner.strategy._active_candidates.add(sym)
+        if not was_active:
+            runner.strategy._candidate_bar_min.setdefault(sym, bar_min)
         qualified_now = True
 
     allow_opt = (
@@ -529,6 +537,12 @@ async def handle_bar_close(runner: UnifiedTradingRunner, ev: BarCloseEvent) -> N
         entry_sig = runner.strategy.entry.evaluate_entry(
             sym, bar=bar, context_state=runner.strategy.build_entry_context(sym)
         )
+        first_qual_bar = (not was_active) or (runner.strategy._candidate_bar_min.get(sym) == bar_min)
+        if entry_sig and runner.strategy.is_same_bar_scan_inverted(
+            bar, entry_sig, first_qual_bar=first_qual_bar
+        ):
+            runner.strategy.entry.rollback_entered_symbol(sym)
+            entry_sig = None
         if entry_sig:
             filled_pos = await runner.executor.submit_entry_order(sym, bar, entry_sig)
             if filled_pos is not None and filled_pos.quantity > 0:

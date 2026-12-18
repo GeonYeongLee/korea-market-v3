@@ -779,15 +779,177 @@ def test_screener_window_retries_until_close_on_transient_failures() -> None:
         # 15:21 empty -> not latched
         await run_screener_window(runner, MinutePulseEvent(datetime(2026, 11, 30, 15, 21)))
         assert runner._screener_ran_today is False
-        # 15:22 all-rejected (body 5.26 < 5.5 gate) -> not latched
+        # 15:22 all-rejected (body 5.26 < 5.5 gate) on non-empty valid snapshot -> latched
         await run_screener_window(runner, MinutePulseEvent(datetime(2026, 11, 30, 15, 22)))
-        assert runner._screener_ran_today is False
-        # 15:29 window close empty -> latched at close only
-        await run_screener_window(runner, MinutePulseEvent(datetime(2026, 11, 30, 15, 29)))
         assert runner._screener_ran_today is True
+        # When caller guards with `not runner._screener_ran_today`, 15:29 is skipped.
+        assert runner._screener_attempts == 3
 
     asyncio.run(_run())
-    assert screener.calls == 4
+    assert screener.calls == 3
     empties = [e for e in audit.events if e["event"] == "SCREENER_EMPTY"]
-    assert len(empties) == 4
+    assert len(empties) == 3
     assert broker.submitted_requests == []  # nothing planned: day simply has no anchor buy
+
+
+def test_clock_skew_bar0_protected_via_exec_time_and_ref_bar_floor() -> None:
+    """Regression for 2026-12-15/16 live bug: lagged PC clock must not split Bar 0."""
+    from datetime import timedelta
+
+    from v4.adapters.kis.broker import KisLiveBrokerAdapter
+    from v4.adapters.kis.broker_state import apply_ws_execution_notice
+    from v4.event_handlers import handle_tick
+
+    # (a) apply_ws_execution_notice prefers exchange exec_time when within 5 min
+    client = MagicMock()
+    clock_lagged = FakeClock(datetime(2026, 12, 16, 9, 6, 57))
+    kis_broker = KisLiveBrokerAdapter(client=client, clock=clock_lagged, venue=KisVenueResolver(set()))
+    ev_fill = apply_ws_execution_notice(
+        kis_broker,
+        {
+            "order_no": "ORD_049480",
+            "symbol": "049480",
+            "side": "BUY",
+            "qty": 733,
+            "price": 2710.0,
+            "exec_time": "090700",
+        },
+        clock_lagged.now(),
+    )
+    assert ev_fill is not None and ev_fill.dt == datetime(2026, 12, 16, 9, 7, 0)
+    pos_kis = kis_broker.get_position("049480")
+    assert pos_kis is not None and pos_kis.entry_dt == datetime(2026, 12, 16, 9, 7, 0)
+
+    ev_stale = apply_ws_execution_notice(
+        kis_broker,
+        {
+            "order_no": "ORD_STALE",
+            "symbol": "005930",
+            "side": "BUY",
+            "qty": 10,
+            "price": 50000.0,
+            "exec_time": "110000",
+        },
+        clock_lagged.now(),
+    )
+    assert ev_stale is not None and ev_stale.dt == datetime(2026, 12, 16, 9, 6, 57)
+
+    # (b) Even if broker stamps lagged entry_dt (09:06:57) without exec_time,
+    # ref_bar["dt"] (09:07:00) keeps Bar 0 in Phase 1 on 09:07:xx ticks.
+    d = date(2026, 12, 16)
+    strat = make_v4_strategy(mode="pessimistic", max_pos=2)
+
+    class _LaggedFillBroker(FakeBroker):
+        async def submit_order(self, req: OrderRequest):
+            if req.side == OrderSide.BUY:
+                # Simulate a REST fill stamped with lagged PC wall clock (09:06:57)
+                req = OrderRequest(
+                    symbol=req.symbol,
+                    side=req.side,
+                    order_type=req.order_type,
+                    quantity=req.quantity,
+                    price=req.price,
+                    tag=req.tag,
+                    created_at=datetime(2026, 12, 16, 9, 6, 57),
+                    exchange=req.exchange,
+                    is_auction=req.is_auction,
+                    strategy_id=req.strategy_id,
+                    asset_class=req.asset_class,
+                )
+            return await super().submit_order(req)
+
+    broker = _LaggedFillBroker()
+    feat_049480 = SymbolFeatures(
+        "049480",
+        prior_atr20_pct=0.085,
+        prior_adto20=10_000_000_000.0,
+        prev_close=2590.0,
+    )
+    runner = UnifiedTradingRunner(
+        strat,
+        FakeClock(datetime(2026, 12, 16, 9, 6, 57)),
+        FakeMarketData(
+            {d: SessionSchedule(d)},
+            features={"049480": feat_049480},
+            prev_closes={"049480": 2590.0},
+        ),
+        FakeConditionSearch(),
+        FakeFeed([]),
+        broker,
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+    )
+
+    async def _run() -> None:
+        await runner._ensure_day_open(d)
+        strat.scanner.register_day_open("049480", 2610.0, prev_close=2590.0)
+        strat.entry.register_day_open("049480", 2610.0)
+        strat._active_candidates.add("049480")
+
+        t_entry = TickEvent(
+            symbol="049480",
+            dt=datetime(2026, 12, 16, 9, 7, 0),
+            price=2710.0,
+            volume=100,
+            turnover=271_000.0,
+            cum_turnover=900_000_000.0,
+            day_open=2610.0,
+            tr_id="H0STCNT0",
+        )
+        await handle_tick(runner, t_entry)
+        pos = broker.get_position("049480")
+        assert pos is not None and pos.phase == 1
+        assert pos.entry_dt is not None and pos.entry_dt.minute == 7
+        assert len([r for r in broker.submitted_requests if r.side == OrderSide.SELL]) == 0
+
+        # 0.2s later, still inside 09:07 minute, price dips 1 tick to 2705: must NOT LOCKED_SL
+        t_dip = TickEvent(
+            symbol="049480",
+            dt=datetime(2026, 12, 16, 9, 7, 0) + timedelta(seconds=1),
+            price=2705.0,
+            volume=50,
+            turnover=135_250.0,
+            cum_turnover=900_135_250.0,
+            day_open=2610.0,
+            tr_id="H0STCNT0",
+        )
+        await handle_tick(runner, t_dip)
+        pos_after = broker.get_position("049480")
+        assert pos_after is not None and pos_after.phase == 1
+        assert len([r for r in broker.submitted_requests if r.side == OrderSide.SELL]) == 0
+
+        # Bar 0 closes bullish at 09:07 (open=2710, close=2715 -> center_sl=2715); next minute 09:08 triggers LOCKED_SL
+        await handle_bar_close(
+            runner,
+            BarCloseEvent(
+                "049480",
+                datetime(2026, 12, 16, 9, 7, 0),
+                MinuteBar("049480", datetime(2026, 12, 16, 9, 7, 0), 2710.0, 2715.0, 2705.0, 2715.0, 500),
+            ),
+        )
+        t_next = TickEvent(
+            symbol="049480",
+            dt=datetime(2026, 12, 16, 9, 8, 0),
+            price=2705.0,
+            volume=10,
+            turnover=27_050.0,
+            day_open=2610.0,
+            tr_id="H0STCNT0",
+        )
+        await handle_tick(runner, t_next)
+        sells = [r for r in broker.submitted_requests if r.side == OrderSide.SELL]
+        assert len(sells) == 1 and sells[0].tag == "LOCKED_SL"
+
+    asyncio.run(_run())
+
+
+def test_bar_accumulator_flush_expired_compensates_fast_pc_clock() -> None:
+    """PC clock +3s ahead of KRX must not prematurely flush the forming bar at KRX :58s."""
+    acc = BarAccumulator()
+    t_krx = datetime(2026, 12, 16, 9, 6, 58)
+    t_wall = datetime(2026, 12, 16, 9, 7, 1)  # PC clock is 3s fast (delta = -3.0)
+    assert acc.on_tick(TickEvent("049480", t_krx, 2710.0, volume=10), wall_dt=t_wall) is None
+    assert acc.flush_expired(t_wall) == []
+    # At wall 09:07:03.2, effective exchange time is 09:07:00.2 -> flushes 09:06 bar
+    flushed = acc.flush_expired(datetime(2026, 12, 16, 9, 7, 3, 200_000))
+    assert len(flushed) == 1 and flushed[0].bar.dt == datetime(2026, 12, 16, 9, 6, 0)

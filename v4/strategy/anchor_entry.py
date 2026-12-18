@@ -5,7 +5,7 @@ Pure synchronous, zero I/O, KRX tick compliant, and zero 15:30 lookahead.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
@@ -59,6 +59,10 @@ class AnchorCloseEntryV4(IEntryComponent):
         if self._auction_disabled_today:
             self.start_time = time(23, 59)
             self.end_time = time(23, 59)
+        elif market_close_time > time(15, 30):
+            ref = datetime.combine(date(2000, 1, 1), market_close_time)
+            self.start_time = (ref - timedelta(minutes=10)).time()
+            self.end_time = (ref - timedelta(minutes=1)).time()
         else:
             self.start_time = self.base_start_time
             self.end_time = min(self.base_end_time, market_close_time)

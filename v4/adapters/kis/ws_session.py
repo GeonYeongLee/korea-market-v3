@@ -61,8 +61,9 @@ async def handle_ws_raw_message(feed: Any, raw: str) -> None:
 
     if tr_id in ("H0STCNT0", "H0UNCNT0"):
         cnt = int(cnt_str) if cnt_str.isdigit() else 1
-        for tick in parse_tick_records(tr_id, cnt, data_str, feed.clock.now()):
-            closed = feed._accumulator.on_tick(tick)
+        wall_now = feed.clock.now()
+        for tick in parse_tick_records(tr_id, cnt, data_str, wall_now):
+            closed = feed._accumulator.on_tick(tick, wall_dt=wall_now)
             if closed is not None:
                 await feed._queue.put(closed)
             await feed._queue.put(tick)

@@ -31,3 +31,15 @@
 * **결정**:
   * `docs/00_FAILURES_AND_LESSONS.md`를 단일 진실 공급원(SSOT)으로 운영하고, 모든 코드 작성 전 5대 체크리스트 점검을 강제한다.
 
+
+---
+
+## ADR-004: all_weather Bar0 실패형 컷 및 Bar0 틱 SL 기본 비활성화
+* **상태**: 승인됨 (Accepted) - 2026-12-17
+* **맥락**:
+  * 2026-12-03~12-16 비관적(pessimistic) 백테스트에서 all_weather 순손익이 실패형 컷(`BAR0_FAILED_STOP_CUT`) 적용 시 -200,891, 미적용 시 -1,238.
+  * Bar 0 Phase 1 틱 경로 `GRACE_EMERGENCY_SL`은 실전 전용이었고 백테스트(분봉)에는 대응물이 없어 실전/백테스트 괴리(Zero-Gap 위반)의 원인이었음.
+* **결정**:
+  * `AllWeatherExitV4.failed_cut_enabled` 기본값을 `False`로 변경 (`_ref_bar_failed` 코드는 유지).
+  * 키워드 전용 `enable_bar0_tick_sl: bool = False` 추가. Phase 1 틱 경로는 고점(high_water_mark)만 갱신하고 `None` 반환. 분봉 경로(`enable_bar0_bar_sl`)는 불변.
+  * 두 플래그 모두 생성자 인자로 복원 가능. anchor/vcp 청산은 변경 없음.

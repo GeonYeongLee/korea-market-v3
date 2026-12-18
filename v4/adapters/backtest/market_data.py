@@ -57,6 +57,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
 
         self._prev_closes_by_date: dict[str, dict[str, float]] = {}
         self._prev_60d_high_by_date: dict[str, dict[str, float]] = {}
+        self._prev_20d_high_by_date: dict[str, dict[str, float]] = {}
         self._daily_closes_by_date: dict[str, dict[str, float]] = {}
         self._last_feat_date: date | None = None
         self._last_feat_dict: dict[str, SymbolFeatures] | None = None
@@ -137,6 +138,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
             self._prev_closes_by_date,
             self._prev_60d_high_by_date,
             self._daily_closes_by_date,
+            self._prev_20d_high_by_date,
         )
         self._last_feat_date = None
         self._last_feat_dict = None
@@ -192,6 +194,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         dyn_feats = self.feature_provider.get_day_stock_features(d)
         prev_closes = self._prev_closes_by_date.get(d_str, {})
         prev_60d_highs = self._prev_60d_high_by_date.get(d_str, {})
+        prev_20d_highs = self._prev_20d_high_by_date.get(d_str, {})
         nxt = self.nxt_symbols
 
         out: dict[str, SymbolFeatures] = {}
@@ -204,6 +207,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
                 prev_close=prev_closes.get(sym, 0.0),
                 is_nxt_eligible=nxt_flag,
                 prev_60d_high=prev_60d_highs.get(sym, 0.0),
+                prev_20d_high=prev_20d_highs.get(sym, 0.0),
             )
         for sym, pc in prev_closes.items():
             if sym not in out:
@@ -215,6 +219,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
                     prev_close=pc,
                     is_nxt_eligible=nxt_flag,
                     prev_60d_high=prev_60d_highs.get(sym, 0.0),
+                    prev_20d_high=prev_20d_highs.get(sym, 0.0),
                 )
         self._last_feat_date = d
         self._last_feat_dict = out

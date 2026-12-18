@@ -239,9 +239,10 @@ class OrderExecutor:
         qty = self.strategy.compute_order_quantity(
             signal.collar_cap_price, avail_cash, target_notional=override_notional
         )
+        entry_dt = signal.dt or self.clock.now()
         self.audit_sink.emit(
             "ENTRY_SIGNAL",
-            self.clock.now(),
+            entry_dt,
             symbol=symbol,
             trigger_price=signal.trigger_price,
             qty=qty,
@@ -272,7 +273,7 @@ class OrderExecutor:
             quantity=qty,
             price=signal.collar_cap_price,
             tag=signal.reason,
-            created_at=self.clock.now(),
+            created_at=entry_dt,
             exchange=signal.exchange,
             is_auction=signal.is_auction,
             strategy_id=signal.strategy_id or self.strategy.strategy_id,
@@ -324,7 +325,7 @@ class OrderExecutor:
             and ret.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED)
             and ret.order_id not in self._terminal_order_ids
         ):
-            self._buy_submit_times[ret.order_id] = ret.submitted_at or self.clock.now()
+            self._buy_submit_times[ret.order_id] = self.clock.now()
             self._reserved_buy_notional[ret.order_id] = (
                 float(qty)
                 * float(signal.collar_cap_price)

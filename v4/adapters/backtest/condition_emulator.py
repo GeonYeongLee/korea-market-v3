@@ -6,10 +6,12 @@ isolation for `day_open`/`krx_day_low`, and `seq="0"` vs `seq="1"` surge semanti
 
 from __future__ import annotations
 
+import heapq
 import math
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
+from v4.adapters._symbol_filter import is_valid_krx_common_stock
 from v4.adapters.backtest._causal_state import CausalDayState
 from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex, resolve_data_dir
 from v4.interfaces import IConditionSearchPort, IMarketDataPort
@@ -31,6 +33,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         data_dir: str | None = None,
         day_store: CurrentDayStore | None = None,
         optimistic_prior_mae: bool = True,
+        top_turnover_n: int | None = None,
     ) -> None:
         self.market_data = market_data
         self.execution_mode: ExecutionMode = execution_mode
@@ -41,6 +44,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         self.data_dir = resolve_data_dir(data_dir)
         self.day_store = day_store or CurrentDayStore()
         self.optimistic_prior_mae = optimistic_prior_mae
+        self.top_turnover_n = int(top_turnover_n) if top_turnover_n is not None else None
 
         self._state = CausalDayState()
         self._meta_date: date | None = None
@@ -168,6 +172,8 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
         curr_syms = st.min_reg_syms.get(m_dt, set())
         cand_syms = curr_syms if seq == "0" else (curr_syms | st.min_reg_syms.get(prev_m_dt, set()))
+        if self.top_turnover_n is not None:
+            return self._poll_top_turnover(as_of, m_dt, seq)
         if not cand_syms:
             return []
 
@@ -231,6 +237,41 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
             )
 
         out.sort(key=lambda c: (-c.krx_cum_turnover, c.symbol))
+        return out
+
+    def _poll_top_turnover(
+        self, as_of: datetime, m_dt: datetime, seq: str
+    ) -> list[ConditionCandidate]:
+        st = self._state
+        ranked = heapq.nlargest(
+            self.top_turnover_n or 15,
+            (
+                (to_val, sym)
+                for sym, to_val in st.cum_turnover.items()
+                if to_val > 0.0
+                and st.day_open.get(sym, 0.0) > 0.0
+                and is_valid_krx_common_stock(sym)
+            ),
+            key=lambda x: (x[0], -int(x[1]) if x[1].isdigit() else 0),
+        )
+        out: list[ConditionCandidate] = []
+        for rank_idx, (_, sym) in enumerate(ranked, start=1):
+            day_open = st.day_open.get(sym, 0.0)
+            prev_close = self._prev_closes.get(sym, 0.0)
+            krx_day_low = st.krx_day_low.get(sym, 0.0)
+            prior_low = (
+                st.prior_low_before_min.get(sym, 0.0)
+                if st.last_reg_min.get(sym) == m_dt
+                else krx_day_low
+            )
+            bars = st.reg_bars_by_sym.get(sym, ())
+            curr_bar = bars[-1] if (bars and bars[-1].dt == m_dt) else None
+            cand = self._build_candidate(
+                sym, m_dt, as_of, seq, day_open, prev_close,
+                krx_day_low, prior_low, curr_bar, False, False,
+            )
+            cand.turnover_rank = rank_idx
+            out.append(cand)
         return out
 
     async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:

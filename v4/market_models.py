@@ -45,6 +45,7 @@ class SymbolFeatures:
     prev_close: float = 0.0
     is_nxt_eligible: bool | None = None
     prev_60d_high: float = 0.0
+    prev_20d_high: float = 0.0
 
 
 @dataclass(slots=True)
@@ -133,6 +134,7 @@ class ConditionCandidate:
     as_of: datetime | None = None
     chgrate: float = 0.0
     cttr: float = 0.0
+    turnover_rank: int = 0
 
 
 @dataclass(slots=True)

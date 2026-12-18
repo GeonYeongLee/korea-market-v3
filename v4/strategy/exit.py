@@ -55,7 +55,8 @@ class AllWeatherExitV4(IExitComponent):
         use_dynamic_targets: bool = True,
         enable_bar0_bar_sl: bool = True,
         *,
-        failed_cut_enabled: bool = True,
+        failed_cut_enabled: bool = False,
+        enable_bar0_tick_sl: bool = False,
         failed_cut_close_pos: float = 0.65,
         failed_cut_upper_wick_pct: float = 0.01945,
     ) -> None:
@@ -75,6 +76,7 @@ class AllWeatherExitV4(IExitComponent):
         self.use_dynamic_targets = use_dynamic_targets
         self.enable_bar0_bar_sl = enable_bar0_bar_sl
         self.failed_cut_enabled = failed_cut_enabled
+        self.enable_bar0_tick_sl = enable_bar0_tick_sl
         self.failed_cut_close_pos = failed_cut_close_pos
         self.failed_cut_upper_wick_pct = failed_cut_upper_wick_pct
 
@@ -298,10 +300,18 @@ class AllWeatherExitV4(IExitComponent):
             if (tick is not None or bar is not None)
             else None
         )
+        entry_min = (
+            position.entry_dt.replace(second=0, microsecond=0)
+            if position.entry_dt is not None
+            else None
+        )
+        rb = position.metadata.get("ref_bar")
+        rb_dt = rb.get("dt") if isinstance(rb, dict) else None
+        if isinstance(rb_dt, datetime):
+            rb_min = rb_dt.replace(second=0, microsecond=0)
+            entry_min = max(entry_min, rb_min) if entry_min is not None else rb_min
         is_subsequent = (
-            eval_minute is not None
-            and position.entry_dt is not None
-            and eval_minute > position.entry_dt.replace(second=0, microsecond=0)
+            eval_minute is not None and entry_min is not None and eval_minute > entry_min
         )
         if is_subsequent:
             last_dt = position.metadata.get("last_bar_dt")
@@ -329,6 +339,8 @@ class AllWeatherExitV4(IExitComponent):
                     return None
                 check_price = bar.low if bar.open > position.stop_loss_price else bar.close
                 return self._evaluate_stop_loss(position, check_price, current_dt)
+            if tick is not None and not self.enable_bar0_tick_sl:
+                return None
             return self._evaluate_stop_loss(position, current_low, current_dt)
 
         position.high_water_mark = max(position.high_water_mark, current_high)

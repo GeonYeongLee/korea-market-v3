@@ -245,13 +245,20 @@ class OvernightStrategyVerifier:
         planned_pre = strategy.exit_policy.planned_live_exit_actions(
             {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 0, 0)
         )
-        # 08:55 opening-call reservation is permitted history-blind exit only:
-        # it must fire at/after 08:55 and never before, for carried positions.
+        # 08:55 opening-call reservation is permitted history-blind exit only
+        # when hold_minutes == 0; when hold_minutes > 0 it must wait for 09:00 open.
+        hold = int(getattr(strategy.exit_policy, "hold_minutes", 0))
         planned_reserve = strategy.exit_policy.planned_live_exit_actions(
             {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 55, 0)
         )
-        reserve_ok = bool(planned_reserve) and all(
-            s.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT" and s.is_auction for s, _ in planned_reserve
+        reserve_ok = (
+            bool(planned_reserve)
+            and all(
+                s.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT" and s.is_auction
+                for s, _ in planned_reserve
+            )
+            if hold == 0
+            else planned_reserve == []
         )
         ok = (
             all(s is None for s in sigs)
@@ -355,11 +362,22 @@ class OvernightStrategyVerifier:
         # (c) Deep-gap tier (must run before (d) shifts the market open to 10:00):
         # open at -6.0% vs avg -> immediate exit when the threshold is
         # configured at/above the gap; held otherwise.
+        def _is_auction_exit(sig: ExitSignal | None, px: float) -> bool:
+            return bool(
+                sig
+                and sig.order_type == OrderType.MARKET
+                and sig.exchange == "KRX"
+                and sig.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
+                and sig.is_auction
+                and sig.target_price == px
+            )
+
         def _is_gap_exit(sig: ExitSignal | None, px: float) -> bool:
             return bool(
                 sig
                 and sig.order_type == OrderType.MARKET
                 and sig.exchange == "KRX"
+                and not sig.is_auction
                 and sig.reason == "KRX_OPEN_GAP_EXIT"
                 and sig.target_price == px
             )
@@ -393,12 +411,12 @@ class OvernightStrategyVerifier:
                 5000,
             ),
         )
-        # No tier configured: hold>0 holds the deep gap like any negative gap;
-        # hold==0 exits it immediately as NEG_HOLD at the open bar close.
-        if deep_gap is None:
-            deep_ok = sig_deep is None if hold > 0 else _is_neg_hold_exit(sig_deep, 47_100.0)
+        if hold == 0:
+            deep_ok = _is_auction_exit(sig_deep, 47_000.0)
+        elif deep_gap is None:
+            deep_ok = sig_deep is None
         else:
-            deep_ok = _is_gap_exit(sig_deep, 47_000.0)
+            deep_ok = _is_gap_exit(sig_deep, 47_100.0)
 
         # (d) 10:00 open shifts the hold expiry by the same offset.
         strategy.on_day_open(
@@ -438,25 +456,22 @@ class OvernightStrategyVerifier:
             ),
         )
 
-        # hold>0: the open bar must NOT exit (held); hold==0: it exits at the
-        # open bar's close (combined 09:00 cash-release default).
-        dn_open_ok = (sig_dn_0900 is None) if hold > 0 else _is_neg_hold_exit(sig_dn_0900, 49_300.0)
-        open1000_ok = (
-            (sig_1000_open is None) if hold > 0 else _is_neg_hold_exit(sig_1000_open, 49_300.0)
-        )
-
-        ok = bool(
-            sig_up
-            and sig_up.order_type == OrderType.MARKET
-            and sig_up.exchange == "KRX"
-            and sig_up.reason == "KRX_OPEN_GAP_EXIT"
-            and sig_up.target_price == 50_500.0
-            and dn_open_ok
-            and _is_neg_hold_exit(sig_dn_0930, 50_000.0)
-            and open1000_ok
-            and _is_neg_hold_exit(sig_1000_hold, 50_000.0)
-            and deep_ok
-        )
+        if hold == 0:
+            ok = bool(
+                _is_auction_exit(sig_up, 50_500.0)
+                and _is_auction_exit(sig_dn_0900, 49_200.0)
+                and _is_auction_exit(sig_1000_open, 49_200.0)
+                and deep_ok
+            )
+        else:
+            ok = bool(
+                _is_gap_exit(sig_up, 50_400.0)
+                and sig_dn_0900 is None
+                and _is_neg_hold_exit(sig_dn_0930, 50_000.0)
+                and sig_1000_open is None
+                and _is_neg_hold_exit(sig_1000_hold, 50_000.0)
+                and deep_ok
+            )
         return ContractCheckResult(
             "Exit",
             "Next-Day KRX Open Gap Exit (09:00/10:00)",

@@ -296,14 +296,14 @@ def test_production_composite_strategies_audit_pass():
     assert strat_pess.scanner.min_cum_turnover == 1_000_000_000.0
     report_pess = auditor.audit(strat_pess)
     assert report_pess.passed is True, [r for r in report_pess.results if not r.passed]
-    assert report_pess.total_checks == 14
-    assert report_pess.passed_checks == 14
+    assert report_pess.total_checks == 15
+    assert report_pess.passed_checks == 15
 
     strat_opt = build_v4_strategy(default_args, execution_mode="optimistic")
     report_opt = auditor.audit(strat_opt)
     assert report_opt.passed is True, [r for r in report_opt.results if not r.passed]
-    assert report_opt.total_checks == 14
-    assert report_opt.passed_checks == 14
+    assert report_opt.total_checks == 15
+    assert report_opt.passed_checks == 15
 
 
 # ============================================================================
@@ -381,3 +381,55 @@ def test_universal_auditor_flags_flawed_composite_strategy():
     assert report.passed is False
     failed_checks = [r for r in report.results if not r.passed]
     assert len(failed_checks) >= 3
+
+
+class BuggyParquetCloseEntry(IEntryComponent):
+    """Buggy Entry that peeks bar.close ONLY when bar.source == 'parquet'."""
+
+    name = "buggy_parquet_close_entry"
+
+    def on_day_open(
+        self,
+        current_date: date,
+        features: dict[str, SymbolFeatures] | None = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+    ) -> None:
+        pass
+
+    def evaluate_entry(
+        self,
+        symbol: str,
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
+        if bar is None or bar.high < 52000.0:
+            return None
+        if bar.source == "parquet" and bar.close < bar.open:
+            return None
+        return EntrySignal(symbol, bar.dt, trigger_price=52000.0, collar_cap_price=52200.0)
+
+
+def test_entry_verifier_catches_parquet_only_close_lookahead():
+    res = EntryContractVerifier().verify_ghost_bar_lookahead_zero(BuggyParquetCloseEntry())
+    assert res.passed is False
+    assert "parquet" in res.message
+
+
+def test_universal_auditor_catches_same_bar_scan_inversion():
+    class _BuggyInvertedComposite(CompositeStrategyV4):
+        def is_same_bar_scan_inverted(
+            self, bar: MinuteBar, entry_sig: EntrySignal, *, first_qual_bar: bool
+        ) -> bool:
+            return False
+
+    default_args = argparse.Namespace(
+        scanner="all_weather", entry="all_weather", exit="all_weather", dynamic=True, capital=10_000_000.0
+    )
+    prod = build_v4_strategy(default_args, execution_mode="pessimistic")
+    flawed = _BuggyInvertedComposite(scanner=prod.scanner, entry=prod.entry, exit_policy=prod.exit_policy)
+    report = UniversalStrategyAuditor().audit(flawed)
+    assert report.passed is False
+    inv_checks = [r for r in report.results if r.name == "Same-Bar Scan-Entry Causality"]
+    assert len(inv_checks) == 1 and inv_checks[0].passed is False

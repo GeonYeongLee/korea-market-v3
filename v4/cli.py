@@ -26,6 +26,7 @@ from v4.adapters.backtest import (
     parse_date_arg,
     resolve_data_dir,
 )
+from v4.adapters.backtest.tick_feed import BacktestTickFeed
 from v4.audit_sink import JsonlAuditSink, NullAuditSink
 from v4.interfaces import IAuditSink, IBrokerPort
 from v4.models import ExecutionMode
@@ -48,10 +49,19 @@ def build_v4_coordinator(
     capital = float(getattr(args, "capital", 10_000_000.0))
     strict_parity = bool(getattr(args, "strict_v3_parity", False))
     strategies = build_v4_strategies(args, execution_mode)
+    use_tick_feed = getattr(args, "feed", "bar") == "tick"
+    if use_tick_feed and [s.strategy_id for s in strategies] != ["all_weather"]:
+        raise ValueError(
+            "--feed tick currently supports --strategy all_weather only "
+            "(anchor close-auction/open-exit paths keep the bar feed)"
+        )
     clock = BacktestClock()
-    broker = BacktestBrokerAdapter(initial_capital=capital, execution_mode=execution_mode)
+    broker = BacktestBrokerAdapter(
+        initial_capital=capital, execution_mode=execution_mode, touch_limit_fills=use_tick_feed
+    )
 
     aw = next((s for s in strategies if not s.allow_overnight), strategies[0])
+    has_vcp = any(s.strategy_id == "vcp_intraday" for s in strategies)
     cond = BacktestConditionSearchAdapter(
         market_data=market_data,
         execution_mode=execution_mode,
@@ -62,6 +72,7 @@ def build_v4_coordinator(
         data_dir=data_dir,
         day_store=day_store,
         optimistic_prior_mae=not strict_parity,
+        top_turnover_n=15 if has_vcp else None,
     )
     has_overnight = any(s.allow_overnight for s in strategies)
     has_intraday = any(not s.allow_overnight for s in strategies)
@@ -72,7 +83,12 @@ def build_v4_coordinator(
     )
 
     coord_ref: list[PortfolioCoordinator] = []
-    feed = BacktestRealtimeFeed(
+    feed_kwargs = {}
+    feed_cls: type[BacktestRealtimeFeed] = BacktestRealtimeFeed
+    if use_tick_feed:
+        feed_cls = BacktestTickFeed
+        feed_kwargs = {"execution_mode": execution_mode}
+    feed = feed_cls(
         data_dir=data_dir,
         start_date=getattr(args, "start", None),
         end_date=getattr(args, "end", None),
@@ -82,11 +98,12 @@ def build_v4_coordinator(
         should_continue_day_fn=lambda dt: (
             coord_ref[0].should_continue_day(dt) if coord_ref else True
         ),
-        scan_cutoff_time=time(9, 20),
+        scan_cutoff_time=time(14, 25) if has_vcp else time(9, 20),
         shift_scan_cutoff=not strict_parity,
         enable_premarket=any(s.enable_premarket for s in strategies),
         preserve_protected_across_days=has_overnight,
-        close_price_fallback_fn=market_data.get_daily_close if has_overnight else None,
+        close_price_fallback_fn=None,
+        **feed_kwargs,
     )
 
     runners = [
@@ -103,6 +120,7 @@ def build_v4_coordinator(
             execution_mode=execution_mode,
             audit_sink=audit_sink,
             screener=screener if strat.allow_overnight else None,
+            is_live_tick_driven=use_tick_feed,
         )
         for idx, strat in enumerate(strategies)
     ]
@@ -221,6 +239,11 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Console | None = None) ->
     data_dir = resolve_data_dir(getattr(args, "data_dir", None))
     capital = float(getattr(args, "capital", 10_000_000.0))
     from v4.cli_report import render_dual_report, render_init_banner, render_single_report
+    from v4.strategy.factory import resolve_strategy_name
+
+    if getattr(args, "feed", "bar") == "tick" and resolve_strategy_name(args) != "all_weather":
+        out.print("[red]--feed tick supports --strategy all_weather only.[/red]")
+        raise SystemExit(2)
 
     render_init_banner(out, args, data_dir, capital)
     shared_store = CurrentDayStore()

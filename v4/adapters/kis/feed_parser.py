@@ -151,7 +151,7 @@ def parse_execution_notice(
     if len(fields) >= 14:
         if fields[13].strip() != "2":  # "2" = 체결 통보
             return None
-        return {
+        res: dict[str, Any] = {
             "account_no": fields[1].strip(),
             "order_no": fields[2].strip(),
             "symbol": sym,
@@ -159,6 +159,17 @@ def parse_execution_notice(
             "qty": _si(fields[9]),
             "price": _sf(fields[10]),
         }
+        raw_t = fields[11].strip()
+        if len(raw_t) in (5, 6) and raw_t.isdigit():
+            hhmmss = raw_t.zfill(6)
+            if (
+                hhmmss != "000000"
+                and 0 <= int(hhmmss[:2]) < 24
+                and 0 <= int(hhmmss[2:4]) < 60
+                and 0 <= int(hhmmss[4:6]) < 60
+            ):
+                res["exec_time"] = hhmmss
+        return res
     return {
         "account_no": fields[0].strip() if len(fields) > 0 else "",
         "order_no": fields[1].strip() if len(fields) > 1 else "",

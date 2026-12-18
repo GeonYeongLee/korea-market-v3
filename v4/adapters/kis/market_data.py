@@ -29,9 +29,9 @@ from v4.models import SessionSchedule, SymbolFeatures
 logger = logging.getLogger("korea_market.v4.adapters.kis.market_data")
 
 LATE_OPEN_CALENDAR: dict[date, tuple[time, time]] = {
-    date(2025, 11, 13): (time(10, 0), time(15, 30)),
+    date(2025, 11, 13): (time(10, 0), time(16, 30)),
     date(2026, 1, 2): (time(10, 0), time(15, 30)),
-    date(2026, 11, 19): (time(10, 0), time(15, 30)),
+    date(2026, 11, 19): (time(10, 0), time(16, 30)),
 }
 
 
@@ -102,6 +102,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         self._stale_warned: set[tuple[date, date]] = set()
         self._features_loaded: bool = False
         self._prev_60d_highs: dict[str, float] = {}
+        self._prev_20d_highs: dict[str, float] = {}
 
     def _check_parquet_staleness(self, d: date) -> bool:
         """Returns True if daily parquet max date is older than expected prior weekday; logs WARNING."""
@@ -146,13 +147,16 @@ class KisMarketDataAdapter(IMarketDataPort):
                     if parsed_dates:
                         self._parquet_max_date = max(parsed_dates)
                     if "symbol" in df.columns and "high" in df.columns:
-                        df_h = (
-                            df.sort_values(["symbol", "date"])
-                            .groupby("symbol", sort=False)["high"]
-                            .apply(lambda s: float(s.tail(60).max()))
-                        )
+                        grp_h = df.sort_values(["symbol", "date"]).groupby("symbol", sort=False)["high"]
                         self._prev_60d_highs = {
-                            str(k): float(v) for k, v in df_h.items() if float(v) > 0.0
+                            str(k): float(v)
+                            for k, v in grp_h.apply(lambda s: float(s.tail(60).max())).items()
+                            if float(v) > 0.0
+                        }
+                        self._prev_20d_highs = {
+                            str(k): float(v)
+                            for k, v in grp_h.apply(lambda s: float(s.tail(20).max())).items()
+                            if float(v) > 0.0
                         }
             except Exception as exc:
                 logger.warning(
@@ -198,6 +202,7 @@ class KisMarketDataAdapter(IMarketDataPort):
                 prev_close=0.0,
                 is_nxt_eligible=(sym in nxt) if nxt is not None else None,
                 prev_60d_high=self._prev_60d_highs.get(sym, 0.0) if include_h60 else 0.0,
+                prev_20d_high=self._prev_20d_highs.get(sym, 0.0) if include_h60 else 0.0,
             )
             for sym, f in dyn_feats.items()
         }

@@ -57,7 +57,7 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
             krx_day_low=49_900.0,
             prior_krx_day_low=49_900.0,
             krx_cum_turnover=1_500_000_000.0,
-            bar_open=52_000.0,
+            bar_open=50_500.0,
             bar_high=54_500.0,
             curr_bar_surge_ok=True,
             seq="0",
@@ -68,7 +68,7 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
     bar0 = MinuteBar(
         "005930",
         dt_pulse,
-        52_000.0,
+        50_500.0,
         54_500.0,
         51_800.0,
         54_200.0,
@@ -104,27 +104,67 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
         and trades[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
     )
 
-    def run_bar0(bar: MinuteBar, krx_low: float, mode: str, enable_bar_sl: bool = True):
+    def run_bar0(
+        bar: MinuteBar,
+        krx_low: float,
+        mode: str,
+        enable_bar_sl: bool = True,
+        prior_qual: bool = False,
+    ):
         st = _make_strategy(mode)
         st.exit_policy.enable_bar0_bar_sl = enable_bar_sl
         c = FakeConditionSearch()
-        c.polls[dt_pulse] = [
-            ConditionCandidate(
+        dt_prior = datetime(2026, 11, 26, 9, 1, 0)
+        events: list = []
+        if prior_qual:
+            bar_prior = MinuteBar(
                 "005930",
-                day_open=50_000.0,
-                krx_day_low=krx_low,
-                prior_krx_day_low=49_900.0,
-                krx_cum_turnover=1_500_000_000.0,
-                bar_open=bar.open,
-                bar_high=bar.high,
-                curr_bar_surge_ok=True,
-                seq="0",
-                as_of=dt_pulse,
+                dt_prior,
+                50_000.0,
+                52_000.0,
+                49_900.0,
+                51_800.0,
+                10_000,
+                500_000_000.0,
+                cum_turnover=1_200_000_000.0,
             )
-        ]
+            c.polls[dt_prior] = [
+                ConditionCandidate(
+                    "005930",
+                    day_open=50_000.0,
+                    krx_day_low=49_900.0,
+                    prior_krx_day_low=49_900.0,
+                    krx_cum_turnover=1_200_000_000.0,
+                    bar_open=bar_prior.open,
+                    bar_high=bar_prior.high,
+                    curr_bar_surge_ok=True,
+                    seq="0",
+                    as_of=dt_prior,
+                )
+            ]
+            events.extend(
+                [MinutePulseEvent(dt_prior), BarCloseEvent("005930", dt_prior, bar_prior)]
+            )
+        else:
+            c.polls[dt_pulse] = [
+                ConditionCandidate(
+                    "005930",
+                    day_open=50_000.0,
+                    krx_day_low=krx_low,
+                    prior_krx_day_low=49_900.0,
+                    krx_cum_turnover=1_500_000_000.0,
+                    bar_open=bar.open,
+                    bar_high=bar.high,
+                    curr_bar_surge_ok=True,
+                    seq="0",
+                    as_of=dt_pulse,
+                )
+            ]
+            events.append(MinutePulseEvent(dt_pulse))
+        events.append(BarCloseEvent("005930", dt_pulse, bar))
         return _run_coro(
             make_v4_runner(
-                [MinutePulseEvent(dt_pulse), BarCloseEvent("005930", dt_pulse, bar)],
+                events,
                 cond=c,
                 market_data=FakeMarketData(prev_closes={"005930": 49_000.0}),
                 strategy=st,
@@ -185,11 +225,12 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
         500_000_000.0,
         cum_turnover=1_500_000_000.0,
     )
-    for b_sl, k_low in [(bar_sl_open_hi, 50_000.0), (bar_sl_close_lo, 49_500.0)]:
-        tp, to = run_bar0(b_sl, k_low, "pessimistic"), run_bar0(b_sl, k_low, "optimistic")
+    for b_sl, k_low, pq in [(bar_sl_open_hi, 50_000.0, True), (bar_sl_close_lo, 49_500.0, False)]:
+        tp = run_bar0(b_sl, k_low, "pessimistic", prior_qual=pq)
+        to = run_bar0(b_sl, k_low, "optimistic", prior_qual=pq)
         assert len(tp) == 1 and tp[0].exit_reason == "GRACE_EMERGENCY_SL"
         assert len(to) == 1 and to[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
-    t_dis = run_bar0(bar_sl_open_hi, 50_000.0, "pessimistic", enable_bar_sl=False)
+    t_dis = run_bar0(bar_sl_open_hi, 50_000.0, "pessimistic", enable_bar_sl=False, prior_qual=True)
     assert len(t_dis) == 1 and t_dis[0].exit_reason == "EOD_FAILSAFE_LIQUIDATION"
     st_tick = _make_strategy("pessimistic")
     st_tick.exit_policy.enable_bar0_bar_sl = False
@@ -198,7 +239,16 @@ def test_same_minute_bar0_entry_no_tp_leak_and_phase1_sl() -> None:
     sig_tick = st_tick.exit_policy.evaluate_exit(
         pos_tick, tick=TickEvent("005930", dt_pulse, 51_500.0, 1)
     )
-    assert sig_tick is not None and sig_tick.reason == "GRACE_EMERGENCY_SL"
+    assert sig_tick is None  # default: Bar0 tick SL disabled
+    st_tick2 = _make_strategy("pessimistic")
+    st_tick2.exit_policy.enable_bar0_bar_sl = False
+    st_tick2.exit_policy.enable_bar0_tick_sl = True
+    pos_tick2 = Position("005930", 10, 52_600.0, 52_600.0, entry_dt=dt_pulse)
+    st_tick2.exit_policy.on_position_opened(pos_tick2)
+    sig_tick2 = st_tick2.exit_policy.evaluate_exit(
+        pos_tick2, tick=TickEvent("005930", dt_pulse, 51_500.0, 1)
+    )
+    assert sig_tick2 is not None and sig_tick2.reason == "GRACE_EMERGENCY_SL"
 
 
 def test_live_bar0_rollover_no_sl_retrigger() -> None:
@@ -326,7 +376,7 @@ def test_minute_pulse_1521_non_nxt_zero_tick_liquidation() -> None:
     bar0 = MinuteBar(
         "006400",
         dt_entry,
-        52_000.0,
+        50_500.0,
         54_000.0,
         51_800.0,
         52_500.0,
@@ -341,7 +391,7 @@ def test_minute_pulse_1521_non_nxt_zero_tick_liquidation() -> None:
             day_open=50_000.0,
             krx_day_low=49_900.0,
             krx_cum_turnover=1_500_000_000.0,
-            bar_open=52_000.0,
+            bar_open=50_500.0,
             bar_high=54_000.0,
             curr_bar_surge_ok=True,
             seq="0",
@@ -507,7 +557,7 @@ def test_phase2_min_open_sl_dynamic_features_premarket_and_pure_dip() -> None:
             day_open=50_000.0,
             krx_day_low=49_900.0,
             krx_cum_turnover=900_000_000.0,
-            bar_open=51_200.0,
+            bar_open=50_000.0,
             bar_high=53_000.0,
             seq="0",
             as_of=dt0,
@@ -516,7 +566,7 @@ def test_phase2_min_open_sl_dynamic_features_premarket_and_pure_dip() -> None:
     bar0 = MinuteBar(
         "005930",
         dt0,
-        51_200.0,
+        50_000.0,
         53_000.0,
         51_100.0,
         52_000.0,
@@ -838,6 +888,7 @@ def test_zero_cash_executor_race_exception_and_cancel_reconcile() -> None:
     assert "005930" not in st1._pending_sell_symbols
 
     st3, b3 = _make_strategy(), FakeBroker()
+    st3.exit_policy.enable_bar0_tick_sl = True  # test exercises the Phase 1 tick SL path
     r3 = UnifiedTradingRunner(
         st3,
         FakeClock(),
@@ -940,7 +991,8 @@ def test_factory_bar0_bar_sl_default_off_only_v3_parity_reenables() -> None:
     assert parity_strat.exit_policy.enable_bar0_bar_sl is True
 
     # Failed-Bar0 cut is built in (no factory flag): swept thresholds pinned.
-    assert default_strat.exit_policy.failed_cut_enabled is True
+    assert default_strat.exit_policy.failed_cut_enabled is False
+    assert default_strat.exit_policy.enable_bar0_tick_sl is False
     assert default_strat.exit_policy.failed_cut_close_pos == pytest.approx(0.65)
     assert default_strat.exit_policy.failed_cut_upper_wick_pct == pytest.approx(0.01945)
 
@@ -975,7 +1027,7 @@ def test_bar0_failed_cut_fires_on_failed_shape_and_respects_toggle() -> None:
     bar_next = MinuteBar("005930", dt1, 52_100.0, 52_400.0, 52_000.0, 52_200.0, 5_000)
 
     # Failed shape: spike to 54,000 then close near the low (close_pos ~0.21, uw ~3.1%)
-    ex = AllWeatherExitV4(execution_mode="pessimistic")
+    ex = AllWeatherExitV4(execution_mode="pessimistic", failed_cut_enabled=True)
     pos = make_pos(ex, (52_000.0, 54_000.0, 51_000.0, 51_600.0))
     sig = ex.evaluate_exit(pos, bar_next)
     assert sig is not None and sig.reason == "BAR0_FAILED_STOP_CUT"
@@ -989,11 +1041,11 @@ def test_bar0_failed_cut_fires_on_failed_shape_and_respects_toggle() -> None:
     sig2 = ex2.evaluate_exit(pos2, bar_next)
     assert sig2 is None or sig2.reason != "BAR0_FAILED_CUT"
 
-    # Toggle off -> failed shape is NOT cut
-    ex3 = AllWeatherExitV4(execution_mode="pessimistic", failed_cut_enabled=False)
+    # Default (off) -> failed shape is NOT cut
+    ex3 = AllWeatherExitV4(execution_mode="pessimistic")
     pos3 = make_pos(ex3, (52_000.0, 54_000.0, 51_000.0, 51_600.0))
     sig3 = ex3.evaluate_exit(pos3, bar_next)
-    assert sig3 is None or sig3.reason != "BAR0_FAILED_CUT"
+    assert sig3 is None or sig3.reason != "BAR0_FAILED_STOP_CUT"
 
     # Missing ref_bar -> never cuts
     ex4 = AllWeatherExitV4(execution_mode="pessimistic")
@@ -1070,3 +1122,64 @@ def test_slot_reuse_frees_slot_on_exit_until_daily_cap() -> None:
     strat._daily_trade_count = 2
     strat._active_positions = {"005930"}
     assert strat.is_daily_trading_completed is False
+
+
+def test_same_bar_scan_inversion_blocked_and_next_bar_pullback_allowed() -> None:
+    """Reproduces 2026-12-15 136540: first-qual bar with p_scan > collar_cap must NOT fill;
+    later pullback bar remains eligible."""
+    dt1 = datetime(2026, 12, 15, 9, 1, 0)
+    dt2 = datetime(2026, 12, 15, 9, 4, 0)
+    feat = SymbolFeatures(
+        "136540", prior_atr20_pct=0.08125, prior_adto20=10_000_000_000.0, prev_close=19_900.0
+    )
+    # day_open=20_000 -> trig=20_650, collar_cap=20_750.
+    # At 09:01, open=20_250 -> p_scan=ceil(20_250*1.035)=21_000 > 20_750 (inverted!)
+    bar1 = MinuteBar(
+        "136540",
+        dt1,
+        20_250.0,
+        21_050.0,
+        20_250.0,
+        20_900.0,
+        78_000,
+        1_600_000_000.0,
+        cum_turnover=4_200_000_000.0,
+    )
+    bar2 = MinuteBar(
+        "136540",
+        dt2,
+        20_650.0,
+        21_350.0,
+        20_650.0,
+        21_000.0,
+        46_000,
+        950_000_000.0,
+        cum_turnover=5_150_000_000.0,
+    )
+    cond = FakeConditionSearch()
+    cond.polls[dt1] = [
+        ConditionCandidate(
+            "136540",
+            day_open=20_000.0,
+            krx_day_low=19_970.0,
+            krx_cum_turnover=4_200_000_000.0,
+            bar_open=20_250.0,
+            bar_high=21_050.0,
+            curr_bar_surge_ok=True,
+            seq="0",
+            as_of=dt1,
+        )
+    ]
+    trades = _run_coro(
+        make_v4_runner(
+            [
+                MinutePulseEvent(dt1),
+                BarCloseEvent("136540", dt1, bar1),
+                BarCloseEvent("136540", dt2, bar2),
+            ],
+            cond=cond,
+            market_data=FakeMarketData(features={"136540": feat}, prev_closes={"136540": 19_900.0}),
+        ).run()
+    )
+    assert len(trades) == 1
+    assert trades[0].entry_dt == dt2

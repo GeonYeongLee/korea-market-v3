@@ -2,7 +2,7 @@
 
 > **"전략이 바뀔 때마다 단위 테스트를 매번 새로 작성해야 하는가? 아니다.**  
 > **우리는 '개별 전략의 내부 로직'을 테스트하는 것이 아니라, 전략이 시장 및 거래소와 맺은 '불변의 계약(Contract)'을 검증한다.**  
-> **Design by Contract(DbC)와 Metamorphic Fuzzing을 결합하여, 단 0줄의 테스트 코드 작성 없이도 모든 신규 전략의 Lookahead 0%, KRX 호가 규격, 래칫 SL 단조성, 모호봉 비관적 방어 등 14대 안전 불변량을 수학적으로 입증한다."**
+> **Design by Contract(DbC)와 Metamorphic Fuzzing을 결합하여, 단 0줄의 테스트 코드 작성 없이도 모든 신규 전략의 Lookahead 0%, KRX 호가 규격, 래칫 SL 단조성, 모호봉 비관적 방어 등 15대 안전 불변량을 수학적으로 입증한다."**
 
 ---
 
@@ -17,7 +17,7 @@
 ### ② 해결책: Design by Contract & Metamorphic Fuzzing
 Korea Market v3는 **"부품이 바뀌어도 금융 시장의 물리 법칙(호가 단위, 시계열 인과성, 자본 한도)은 절대 변하지 않는다"**는 대원칙에 기반합니다.
 - **IScanner, IEntryRule, IExitPolicy**를 어떤 방식으로 구현하든,
-- 조립된 **`CompositeStrategy`**는 반드시 충족해야만 하는 **14대 계약 불변량(Invariants)**이 존재합니다.
+- 조립된 **`CompositeStrategy`**는 반드시 충족해야만 하는 **15대 계약 불변량(Invariants)**이 존재합니다.
 - `audit/` 패키지는 신규 전략에 변이(Metamorphic), 퍼징(Fuzzing), 극단치 주입(Fault Injection)을 가해 불변 계약 위반 여부를 자동으로 감사(Audit)합니다.
 
 ```mermaid
@@ -88,7 +88,7 @@ audit/
 진입 규칙(`IEntryRule`)이 실전 체결 불가능한 가짜 신호를 내지 않는지 검증합니다.
 
 1. **Bar 0 Ghost Tamper (미완성 봉 고스트 변이 차단)**:
-   - **사상 최악의 백테스트 왜곡 방지**: 09:02 봉이 진행 중일 때 고가를 뚫어 진입 신호가 떴다면, 해당 봉의 마감 종가(`close`)가 폭락(-3%)하든 폭등(+5%)하든 진입 트리거 가격(`trigger_price`)과 호가 캡(`collar_cap_price`)은 **단 1원도 변동되어서는 안 됩니다**.
+   - **사상 최악의 백테스트 왜곡 방지**: 09:02 봉이 진행 중일 때 고가를 뚫어 진입 신호가 떴다면, 해당 봉의 마감 종가(`close`)가 폭락(-3%)하든 폭등(+5%)하든(모든 `bar.source`, `"parquet"` 포함) 진입 트리거 가격(`trigger_price`)과 호가 캡(`collar_cap_price`)은 **단 1원도 변동되어서는 안 됩니다**.
    - 미완성 봉의 마감 종가를 참조하여 진입을 뒤늦게 철회하거나 가격을 조작하는 Lookahead 결함을 원천 적발합니다.
 2. **KRX 7-Tier Tick Conformance (KRX 7단계 법정 호가 전수 검증)**:
    - 국내 주식시장의 7대 호가 가격대(2,000원 미만부터 50만 원 이상까지) 전 구간을 주입합니다.
@@ -128,10 +128,12 @@ audit/
    - 증권사나 브로커에서 증거금 부족, 상한가 도달 등으로 매수 주문이 거부(`ORDER_REJECTED`)되거나 취소된 경우, 당일 거래 횟수 카운터(`_daily_trade_count`)와 대기 기준봉 메타데이터가 즉각 롤백되어 다음 매매 기회를 정상 복구하는지 검증합니다.
 3. **Reference Bar Preservation (진입 기준봉 원본 보존)**:
    - 진입 시점(Bar 0)의 분봉 시/고/저/종가 원본이 포지션 메타데이터(`metadata["ref_bar"]`)에 1원도 훼손되지 않고 온전히 박제되어, 익봉(Phase 2)의 동적 손절가 계산에 정확히 전달되는지 검증합니다.
+4. **Same-Bar Scan-Entry Causality (동봉 포착-진입 역전 차단)**:
+   - 스캐너가 최초 포착한 분봉에서 포착가(`bar.open × (1 + min_body_pct)`)가 이미 진입 `collar_cap_price`를 초과할 때, 동일 분봉에 소급 체결하지 않고 후속 분봉 눌림 진입은 정상 허용하는지 검증합니다.
 
 ---
 
-## 3. 14대 계약 불변량 전수 요약
+## 3. 15대 계약 불변량 전수 요약
 
 | # | 카테고리 | 불변량 명칭 (Invariant Contract) | 핵심 검증 내용 | 위반 시 실전 계좌 피해 |
 |:---:|:---|:---|:---|:---|
@@ -149,6 +151,7 @@ audit/
 | **12** | **Lifecycle** | **Daily Slot Locking** | 당일 최대 포지션 도달 시 추가 진입 차단 | 과도한 동시 포지션으로 리스크 통제 실패 |
 | **13** | **Lifecycle** | **Rejection Slot Rollback** | 주문 거부/취소 시 거래 횟수 및 기준봉 복구 | 주문 실패 시 당일 전체 매매가 먹통되는 결함 |
 | **14** | **Lifecycle** | **Reference Bar Preservation** | Bar 0 OHLC 원본이 포지션 메타에 보존 | Phase 2 동적 손절가 계산 왜곡 |
+| **15** | **Lifecycle** | **Same-Bar Scan-Entry Causality** | 최초 포착 봉 `p_scan > collar_cap` 당봉 체결 차단 | 미래참조 타임머신 진입으로 가짜 알파 생성 |
 
 ---
 

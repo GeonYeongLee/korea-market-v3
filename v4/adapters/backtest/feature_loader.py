@@ -98,17 +98,45 @@ def populate_prev_closes(
         prev_closes_by_date.setdefault(d_str, {})[sym] = pc
 
 
+def _populate_rolling_high_map(
+    df: pd.DataFrame,
+    grp: pd.core.groupby.generic.DataFrameGroupBy,
+    window: int,
+    min_periods: int,
+    out_map: dict[str, dict[str, float]] | None,
+) -> None:
+    """Computes strictly causal `.shift(1)` rolling high into `out_map[date_str][symbol]`."""
+    if out_map is None:
+        return
+    out_map.clear()
+    col = f"_prev_{window}d_high"
+    roll = grp["high"].rolling(window, min_periods=min_periods).max().reset_index(level=0, drop=True)
+    shifted = roll.groupby(df["symbol"], sort=False).shift(1)
+    tmp = df[["date_str", "symbol"]].assign(**{col: shifted}).dropna(subset=[col])
+    for d_str, sym, val in zip(
+        tmp["date_str"].tolist(),
+        tmp["symbol"].astype(str).tolist(),
+        tmp[col].tolist(),
+        strict=True,
+    ):
+        if np.isfinite(val) and val > 0.0:
+            out_map.setdefault(d_str, {})[sym] = float(val)
+
+
 def populate_features_and_prev_closes(
     df: pd.DataFrame,
     feature_provider: DynamicFeatureProvider,
     prev_closes_by_date: dict[str, dict[str, float]],
     prev_60d_high_by_date: dict[str, dict[str, float]] | None = None,
     daily_closes_by_date: dict[str, dict[str, float]] | None = None,
+    prev_20d_high_by_date: dict[str, dict[str, float]] | None = None,
 ) -> None:
-    """Computes strictly causal t-1 ATR20% / ADTO20 / 60d-high features and prev_closes from daily bars."""
+    """Computes strictly causal t-1 ATR20% / ADTO20 / 20d&60d-high features and prev_closes."""
     prev_closes_by_date.clear()
     if prev_60d_high_by_date is not None:
         prev_60d_high_by_date.clear()
+    if prev_20d_high_by_date is not None:
+        prev_20d_high_by_date.clear()
     if daily_closes_by_date is not None:
         daily_closes_by_date.clear()
     feature_provider._stock_features_by_date.clear()
@@ -149,18 +177,8 @@ def populate_features_and_prev_closes(
         [np.inf, -np.inf], np.nan
     )
     df["prior_adto20"] = grp["adto20"].shift(1)
-    if prev_60d_high_by_date is not None:
-        roll60 = grp["high"].rolling(60, min_periods=1).max().reset_index(level=0, drop=True)
-        df["prev_60d_high"] = roll60.groupby(df["symbol"], sort=False).shift(1)
-        valid_h = df.dropna(subset=["prev_60d_high"])
-        for d_str, sym, h60 in zip(
-            valid_h["date_str"].tolist(),
-            valid_h["symbol"].astype(str).tolist(),
-            valid_h["prev_60d_high"].tolist(),
-            strict=True,
-        ):
-            if np.isfinite(h60) and h60 > 0.0:
-                prev_60d_high_by_date.setdefault(d_str, {})[sym] = float(h60)
+    _populate_rolling_high_map(df, grp, 60, 1, prev_60d_high_by_date)
+    _populate_rolling_high_map(df, grp, 20, 5, prev_20d_high_by_date)
     clean = df.dropna(subset=["prior_atr20_pct", "prior_adto20"])
 
     by_date = feature_provider._stock_features_by_date

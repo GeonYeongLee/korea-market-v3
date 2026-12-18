@@ -6,8 +6,8 @@ cd /d "%~dp0"
 echo ======================================================================
 echo  [WARNING: REAL CASH LIVE TRADING]
 echo  Orders will be executed on real brokerage account with REAL MONEY!
-echo  Strategy: Korea Market v4 Unified All-Weather Strategy
-echo  Capital: 10,000,000 KRW (Fixed Single Notional, 15:21 EOD Liquidated)
+echo  Strategy: Korea Market v4 Anchor Overnight (08:55 Open Auction Exit)
+echo  Capital: 10,000,000 KRW (Regime-Capped Overnight, Closing Call Entry)
 echo ======================================================================
 echo.
 set /p CONFIRM="Are you sure you want to start REAL CASH trading? (Type YES to proceed): "
@@ -27,5 +27,5 @@ if %errorlevel% neq 0 (
     )
 )
 
-%PYTHON_CMD% main.py live --yes %*
+%PYTHON_CMD% main.py live --strategy anchor_overnight --yes %*
 pause

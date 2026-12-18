@@ -16,6 +16,7 @@ from audit.entry_verifier import EntryContractVerifier
 from audit.exit_verifier import ExitContractVerifier
 from audit.overnight_verifier import OvernightStrategyVerifier
 from audit.scanner_verifier import ContractCheckResult, ScannerContractVerifier
+from audit.vcp_verifier import VcpIntradayVerifier
 from v4.models import MinuteBar, OrderEvent, OrderSide, OrderStatus
 from v4.strategy.composite import CompositeStrategyV4
 
@@ -217,6 +218,55 @@ class UniversalStrategyAuditor:
                 )
             )
 
+        # 4. Same-Bar Scan-Entry Causality (no discovery above collar_cap + retroactive fill)
+        min_surge = float(getattr(strategy.scanner, "min_body_pct", 0.0) or 0.0)
+        if min_surge <= 0.0:
+            results.append(
+                ContractCheckResult(
+                    category="Lifecycle",
+                    name="Same-Bar Scan-Entry Causality",
+                    passed=True,
+                    message="Scanner has no intra-bar surge threshold; scan-entry inversion N/A.",
+                )
+            )
+        else:
+            inv_ctx = _AuditContext(initial_capital=10_000_000.0)
+            inv_ctx.register_event_listener(lambda ev: strategy.on_order_event(inv_ctx, ev))
+            strategy.on_day_open(inv_ctx, today)
+            if hasattr(strategy.scanner, "_day_prev_closes"):
+                strategy.scanner._day_prev_closes["005930"] = 49000.0
+            if hasattr(strategy.scanner, "register_day_open"):
+                strategy.scanner.register_day_open("005930", 50000.0, prev_close=49000.0)
+            if hasattr(strategy.entry, "register_day_open"):
+                strategy.entry.register_day_open("005930", 50000.0)
+            bar_inv = MinuteBar(
+                "005930", datetime(2024, 10, 21, 9, 2),
+                51500.0, 53500.0, 51400.0, 53200.0, 10000, 500_000_000.0, cum_turnover=1_500_000_000.0,
+            )
+            inv_ctx.on_bar(bar_inv)
+            strategy.on_bar(inv_ctx, bar_inv)
+            blocked_inv = inv_ctx.get_position("005930") is None and strategy._daily_trade_count == 0
+            bar_next = MinuteBar(
+                "005930", datetime(2024, 10, 21, 9, 3),
+                52200.0, 52600.0, 52100.0, 52500.0, 10000, 500_000_000.0, cum_turnover=2_000_000_000.0,
+            )
+            inv_ctx.on_bar(bar_next)
+            strategy.on_bar(inv_ctx, bar_next)
+            next_ok = inv_ctx.get_position("005930") is not None
+            passed_causality = blocked_inv and next_ok
+            results.append(
+                ContractCheckResult(
+                    category="Lifecycle",
+                    name="Same-Bar Scan-Entry Causality",
+                    passed=passed_causality,
+                    message=(
+                        "Same-bar scan-above-collar fill blocked; subsequent bar causal entry preserved."
+                        if passed_causality
+                        else f"Scan-entry causality violated (blocked_inv={blocked_inv}, next_ok={next_ok})."
+                    ),
+                )
+            )
+
         return results
 
     def audit(self, strategy: CompositeStrategyV4) -> AuditReport:
@@ -230,6 +280,9 @@ class UniversalStrategyAuditor:
 
         if getattr(strategy, "allow_overnight", False):
             report.results.extend(OvernightStrategyVerifier().run_all_checks(strategy))
+            return report
+        if getattr(strategy, "strategy_id", "") == "vcp_intraday":
+            report.results.extend(VcpIntradayVerifier().run_all_checks(strategy))
             return report
 
         # Stage 1: Scanner Contracts

@@ -47,7 +47,10 @@ class BacktestBrokerAdapter(IBrokerPort):
         auction_slippage_rate: float = 0.0,
         execution_mode: ExecutionMode = "pessimistic",
         market_rules: IMarketRules | None = None,
+        touch_limit_fills: bool = False,
     ) -> None:
+        # Tick-driven backtests only: non-marketable LIMIT orders rest and fill on touch.
+        self.touch_limit_fills = bool(touch_limit_fills)
         self.initial_capital = float(initial_capital)
         self.cash = float(initial_capital)
         self.commission_rate = float(commission_rate)
@@ -114,6 +117,56 @@ class BacktestBrokerAdapter(IBrokerPort):
         self.latest_prices[tick.symbol] = tick.price
         self.current_dt = tick.dt
         update_position_mtm(self.positions, tick.symbol, tick.price)
+        if self.touch_limit_fills and self._pending_reqs:
+            self._fill_touched_limits(tick)
+
+    def _rest_touch_order(
+        self, oid: str, req: OrderRequest, ev_dt: datetime, res_cost: float
+    ) -> OrderEvent:
+        ev = OrderEvent(
+            order_id=oid,
+            symbol=req.symbol,
+            side=req.side,
+            status=OrderStatus.PENDING,
+            unfilled_quantity=req.quantity,
+            requested_price=float(req.price or 0.0),
+            requested_quantity=req.quantity,
+            dt=ev_dt,
+            submitted_at=ev_dt,
+            client_order_id=req.client_order_id,
+            message="PENDING_LIMIT_TOUCH",
+            tag=req.tag,
+            strategy_id=req.strategy_id,
+        )
+        self.pending_orders[oid] = ev
+        self._pending_reqs[oid] = (req, res_cost)
+        self._reserved_cash += res_cost
+        self._emit_event(ev)
+        return ev
+
+    def _fill_touched_limits(self, tick: TickEvent) -> None:
+        """Touch = fill: resting BUY fills when tick <= limit, SELL when tick >= limit."""
+        for oid, (req, res_cost) in list(self._pending_reqs.items()):
+            if req.symbol != tick.symbol or req.is_auction or not req.price:
+                continue
+            limit_px = float(req.price)
+            hit = tick.price <= limit_px if req.side == OrderSide.BUY else tick.price >= limit_px
+            if not hit:
+                continue
+            self._pending_reqs.pop(oid, None)
+            pend = self.pending_orders.pop(oid, None)
+            self._reserved_cash = (
+                0.0 if not self._pending_reqs else max(0.0, self._reserved_cash - res_cost)
+            )
+            sub_at = pend.submitted_at if pend and pend.submitted_at else tick.dt
+            if req.side == OrderSide.BUY:
+                self._fill_buy(oid, req, limit_px, tick.dt, sub_at, "FILLED_LIMIT_TOUCH")
+                continue
+            pos = self.positions.get(req.symbol)
+            if pos is None or pos.quantity <= 0:
+                self._reject(oid, req, tick.dt, "REJECTED_NO_POSITION")
+                continue
+            self._execute_sell(oid, req, pos, limit_px, tick.dt, sub_at, "FILLED_LIMIT_TOUCH")
 
     def on_bar(self, bar: MinuteBar) -> None:
         self.latest_prices[bar.symbol] = bar.close
@@ -262,7 +315,28 @@ class BacktestBrokerAdapter(IBrokerPort):
         if base_price <= 0.0 or req.quantity <= 0:
             return self._reject(oid, req, ev_dt, "REJECTED_ZERO_PRICE")
 
+        touch_px = (
+            float(req.price)
+            if (
+                self.touch_limit_fills
+                and req.order_type == OrderType.LIMIT
+                and not req.is_auction
+                and req.price is not None
+                and req.price > 0.0
+            )
+            else 0.0
+        )
+        last_px = self.latest_prices.get(req.symbol, 0.0)
+
         if req.side == OrderSide.BUY:
+            if touch_px > 0.0 and last_px > touch_px:
+                comm, _ = self.market_rules.compute_fees(
+                    OrderSide.BUY, touch_px, req.quantity, venue=req.exchange or ""
+                )
+                res_cost = self.market_rules.notional_value(touch_px, req.quantity) + comm
+                if (self.cash - self._reserved_cash) < res_cost:
+                    return self._reject(oid, req, ev_dt, "REJECTED_INSUFFICIENT_FUNDS")
+                return self._rest_touch_order(oid, req, ev_dt, res_cost)
             exec_price = self.market_rules.round_price(
                 base_price * (1.0 + self.slippage_rate), side="BUY", round_mode="ceil"
             )
@@ -271,11 +345,28 @@ class BacktestBrokerAdapter(IBrokerPort):
         pos = self.positions.get(req.symbol)
         if pos is None or pos.quantity <= 0:
             return self._reject(oid, req, ev_dt, "REJECTED_NO_POSITION")
+        if touch_px > 0.0:
+            if 0.0 < last_px < touch_px:
+                return self._rest_touch_order(oid, req, ev_dt, 0.0)
+            # Marketable limit sell: fills at the limit itself (no slippage on a limit).
+            return self._execute_sell(oid, req, pos, touch_px, ev_dt, ev_dt, "FILLED")
         zero_slip = req.is_auction or (req.exchange == "NXT" and req.order_type == OrderType.LIMIT)
         eff_slip = self.auction_slippage_rate if zero_slip else self.slippage_rate
         exec_price = self.market_rules.round_price(
             base_price * (1.0 - eff_slip), side="SELL", round_mode="floor"
         )
+        return self._execute_sell(oid, req, pos, exec_price, ev_dt, ev_dt, "FILLED")
+
+    def _execute_sell(
+        self,
+        oid: str,
+        req: OrderRequest,
+        pos: Position,
+        exec_price: float,
+        ev_dt: datetime,
+        submitted_at: datetime,
+        message: str,
+    ) -> OrderEvent:
         fill_qty = min(req.quantity, pos.quantity)
         sell_comm, sell_tax = self.market_rules.compute_fees(
             OrderSide.SELL, exec_price, fill_qty, venue=req.exchange or ""
@@ -318,12 +409,12 @@ class BacktestBrokerAdapter(IBrokerPort):
             requested_price=float(req.price or 0.0),
             requested_quantity=req.quantity,
             dt=ev_dt,
-            submitted_at=ev_dt,
+            submitted_at=submitted_at,
             commission=commission,
             tax=tax,
             net_pnl=net_pnl,
             client_order_id=req.client_order_id,
-            message="FILLED",
+            message=message,
             tag=req.tag,
             strategy_id=req.strategy_id,
         )

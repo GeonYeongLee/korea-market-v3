@@ -128,9 +128,7 @@ def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Anchor overnight gap<0 hold minutes from KRX open before market exit "
-            "(default: profile-aware — combined=0 for 09:00 cash release to "
-            "all_weather's 09:01 window, anchor_overnight standalone=30; "
-            "0 = exit at open regardless of gap sign)"
+            "(default: 0 = KRX 08:55 opening-call auction exit regardless of gap sign)"
         ),
     )
     parser.add_argument(
@@ -139,7 +137,7 @@ def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Anchor deep-gap immediate-exit threshold %% vs entry avg price "
-            "(default: standalone=-5.0 tiered hold, combined=None)"
+            "(default: None, unified with hold=0 auction exit)"
         ),
     )
     parser.add_argument(
@@ -193,7 +191,7 @@ def main() -> None:
     )
     bt_parser.add_argument(
         "--strategy",
-        choices=["all_weather", "anchor_overnight", "combined"],
+        choices=["all_weather", "anchor_overnight", "vcp_intraday", "combined", "combined_vcp"],
         default=None,
         help="Strategy profile",
     )
@@ -219,6 +217,12 @@ def main() -> None:
         choices=["pessimistic", "optimistic", "dual"],
         default="pessimistic",
         help="Ambiguity mode (default: pessimistic)",
+    )
+    bt_parser.add_argument(
+        "--feed",
+        choices=["bar", "tick"],
+        default="bar",
+        help="Feed model: 'bar' (default, 1m bars) or 'tick' (synthetic ticks; all_weather only)",
     )
     bt_parser.add_argument(
         "--slots", type=int, default=None, help="Fixed daily slots (overrides dynamic slots)"
@@ -274,7 +278,7 @@ def main() -> None:
     )
     audit_parser.add_argument(
         "--strategy",
-        choices=["all_weather", "anchor_overnight", "combined"],
+        choices=["all_weather", "anchor_overnight", "vcp_intraday", "combined", "combined_vcp"],
         default=None,
         help="Strategy profile",
     )
@@ -306,7 +310,7 @@ def main() -> None:
     )
     live_parser.add_argument(
         "--strategy",
-        choices=["all_weather", "anchor_overnight", "combined"],
+        choices=["all_weather", "anchor_overnight", "vcp_intraday", "combined", "combined_vcp"],
         default=None,
         help="Strategy profile",
     )

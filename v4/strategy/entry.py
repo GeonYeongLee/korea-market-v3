@@ -122,17 +122,16 @@ class AllWeatherEntryV4(IEntryComponent):
         # Bearish-current-bar hold (causal): defer THIS bar only -- the symbol
         # is NOT added to _entered_symbols_today, so a later bullish
         # re-breakout in the same window can still enter.
-        # Tick path reads only the current tick vs this bar's open (never
-        # bar.close). The bar-only path is reached ONLY from completed-bar
-        # callers (backtest BarClose / composite.on_bar), where close is
-        # already determined; the ghost-tamper audit calls tick-free with a
-        # synthetic in-flight bar, so it must stay close-invariant.
-        if self.bearish_entry_filter and bar is not None:
-            if tick is not None:
-                if tick.price < bar.open:
-                    return None
-            elif bar.source == "parquet" and bar.close < bar.open:
-                return None
+        # Bar 0 Causal Integrity: bar.close is NEVER read on any bar source
+        # ("", "parquet", "kis_ws_j", etc.); only live ticks compare tick.price
+        # against the forming bar's open.
+        if (
+            self.bearish_entry_filter
+            and bar is not None
+            and tick is not None
+            and tick.price < bar.open
+        ):
+            return None
 
         current_high = tick.price if tick is not None else bar.high
         if current_high < trigger_price:

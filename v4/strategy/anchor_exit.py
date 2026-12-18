@@ -183,20 +183,19 @@ class AnchorOvernightExitV4(IExitComponent):
     def _planned_reserve_actions(
         self, positions: dict[str, Position], dt: datetime
     ) -> list[tuple[ExitSignal, bool]]:
-        """Opening-call reservations (always exit; fills at auction print)."""
-        actions: list[tuple[ExitSignal, bool]] = []
+        """Opening-call reservations (hold_minutes==0 only; fills at auction print)."""
         reserve_t = shift_from_0900(OPEN_AUCTION_RESERVE_TIME, self._market_open_time)
-        if dt.time() < reserve_t:
-            return actions
+        if self.hold_minutes != 0 or dt.time() < reserve_t:
+            return []
+        actions: list[tuple[ExitSignal, bool]] = []
         for sym, pos in positions.items():
-            if not pos or pos.quantity <= 0 or not self._is_carried_overnight(pos, dt.date()):
-                continue
-            if not self._planned_action_due(sym, dt):
+            due = bool(pos and pos.quantity > 0 and self._is_carried_overnight(pos, dt.date()))
+            if not due or not self._planned_action_due(sym, dt):
                 continue
             self._submitted.add(sym)
             self._attempts[sym] = self._attempts.get(sym, 0) + 1
-            target = pos.current_price if pos.current_price > 0.0 else pos.avg_price
-            sig = self._make_exit(pos, dt, target, "KRX_OPEN_AUCTION_RESERVE_EXIT")
+            px = pos.current_price if pos.current_price > 0.0 else pos.avg_price
+            sig = self._make_exit(pos, dt, px, "KRX_OPEN_AUCTION_RESERVE_EXIT")
             sig.is_auction = True
             actions.append((sig, True))
         return actions
@@ -261,39 +260,41 @@ class AnchorOvernightExitV4(IExitComponent):
         if eval_time < self._market_open_time:
             return None
         if bar is not None:
-            # The confirmed KRX open is recorded ONLY from a traded regular
-            # bar (volume > 0) whose source can carry the auction open
-            # (parquet / J-bar / REST). A zero-volume bar's `open` is a
-            # vendor placeholder (usually the previous close) and an UN
-            # (`kis_ws_un`) bar's `open` is the first integrated trade —
-            # neither may lock the gap sign (P0-2 / P0-1); live instead
-            # waits for the J-quote minute pulse.
+            # Confirmed KRX open requires traded regular bar (volume > 0) with auction-capable source (P0-1/P0-2).
             if bar.volume <= 0 or bar.source in _OPEN_BLOCKED_BAR_SOURCES:
                 return None
             open_px = self.note_regular_open_price(bar.symbol, bar.dt, bar.open)
             if open_px is None:
                 return None
+            if self.hold_minutes == 0:
+                sig = self._make_exit(position, eval_dt, open_px, "KRX_OPEN_AUCTION_RESERVE_EXIT")
+                sig.is_auction = True
+                return sig
             if self._is_immediate_exit_gap(self.gap_pct_for(position, open_px)):
-                return self._make_exit(position, eval_dt, open_px, "KRX_OPEN_GAP_EXIT")
+                return self._make_exit(position, eval_dt, bar.close, "KRX_OPEN_GAP_EXIT")
             if eval_time < self._eff_hold_exit_time:
                 return None
             return self._make_exit(position, eval_dt, bar.close, "KRX_OPEN_GAP_NEG_HOLD_EXIT")
         if tick is None:
             return None
-        # NXT ticks carry no KRX open (`krx_day_open`/`day_open` == 0): never
-        # record the tick price as the KRX open (it would mis-sign the gap).
-        # Wait for the authoritative J quote recorded by the tick handler
-        # (or a later bar); the hold-expiry fail-safe still fires meanwhile.
+        # NXT ticks lack KRX open; wait for authoritative J quote or traded bar.
         recorded_open = self._open_prices.get(tick.symbol)
         if tick.krx_day_open <= 0.0 and tick.day_open <= 0.0 and recorded_open is None:
             return None
         open_px = self.note_regular_open_price(
             tick.symbol, tick.dt, tick.krx_day_open or tick.day_open or recorded_open or 0.0
         )
-        if open_px is None:
+        if open_px is None or not self._planned_action_due(position.symbol, eval_dt):
             return None
-        if self._is_immediate_exit_gap(self.gap_pct_for(position, open_px)):
-            return self._make_exit(position, eval_dt, open_px, "KRX_OPEN_GAP_EXIT")
-        if eval_time >= self._eff_hold_exit_time:
-            return self._make_exit(position, eval_dt, tick.price, "KRX_OPEN_GAP_NEG_HOLD_EXIT")
-        return None
+        sig: ExitSignal | None = None
+        if self.hold_minutes == 0:
+            sig = self._make_exit(position, eval_dt, open_px, "KRX_OPEN_AUCTION_RESERVE_EXIT")
+            sig.is_auction = True
+        elif self._is_immediate_exit_gap(self.gap_pct_for(position, open_px)):
+            sig = self._make_exit(position, eval_dt, open_px, "KRX_OPEN_GAP_EXIT")
+        elif eval_time >= self._eff_hold_exit_time:
+            sig = self._make_exit(position, eval_dt, tick.price, "KRX_OPEN_GAP_NEG_HOLD_EXIT")
+        if sig is not None:
+            self._submitted.add(position.symbol)
+            self._attempts[position.symbol] = self._attempts.get(position.symbol, 0) + 1
+        return sig

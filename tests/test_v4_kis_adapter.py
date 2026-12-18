@@ -473,7 +473,7 @@ def test_market_data_session_schedule_staleness_and_missing_features(tmp_path, c
 
     assert reg_sched == SessionSchedule(date(2026, 11, 30), time(9, 0), time(15, 30))
     assert late_sched == SessionSchedule(date(2026, 1, 2), time(10, 0), time(15, 30))
-    assert csat_sched == SessionSchedule(date(2026, 11, 19), time(10, 0), time(15, 30))
+    assert csat_sched == SessionSchedule(date(2026, 11, 19), time(10, 0), time(16, 30))
     assert adapter._check_parquet_staleness(date(2026, 11, 30)) is True
     # Live prev_close always comes from KIS inquire-price('J') stck_sdpr, never daily_bars_2y.parquet
     assert prev_closes == {} and all(f.prev_close == 0.0 for f in feats.values())

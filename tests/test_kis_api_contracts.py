@@ -670,6 +670,27 @@ def test_ws_control_frames_tick_power_and_aes_cni_decryption() -> None:
         "price": 75000.0,
     }
 
+    fill_with_time = "^".join(
+        [
+            "cust",
+            "6781872601",
+            "0001235",
+            "0",
+            "02",
+            "0",
+            "0",
+            "A049480",
+            "049480",
+            "733",
+            "2710",
+            "090700",
+            "0",
+            "2",
+        ]
+    )
+    parsed_timed = parse_execution_notice("1", _enc(fill_with_time), key, iv)
+    assert parsed_timed is not None and parsed_timed["exec_time"] == "090700"
+
     ack_only = "^".join(
         [
             "cust",

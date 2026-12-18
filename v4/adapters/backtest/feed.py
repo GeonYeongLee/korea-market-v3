@@ -103,6 +103,13 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
     def active_symbols(self) -> list[str]:
         return list(self._subscriptions.keys())
 
+    def _events_for_bar(
+        self, day_idx: object, idx: int, cur_dt: datetime, bar: MinuteBar, is_pm_row: bool
+    ) -> list[MarketEvent]:
+        """Events emitted for one subscribed symbol-minute (hook for the tick feed subclass)."""
+        del day_idx, idx, is_pm_row
+        return [BarCloseEvent(symbol=bar.symbol, dt=cur_dt, bar=bar)]
+
     async def stream_events(
         self, start_date: date | None = None, end_date: date | None = None
     ) -> AsyncIterator[MarketEvent]:
@@ -195,7 +202,8 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
                         b = day_idx.bar(idx)
                         if not is_pm_row and b.close > 0.0:
                             last_reg_close[sym] = b.close
-                        yield BarCloseEvent(symbol=sym, dt=cur_dt, bar=b)
+                        for out_ev in self._events_for_bar(day_idx, idx, cur_dt, b, is_pm_row):
+                            yield out_ev
                     if (
                         is_end
                         and cur_t >= time(15, 29)

@@ -5,6 +5,7 @@ Builds 1-minute bars from live ticks and flushes quiet bars at `M+1:00.1`.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
@@ -32,6 +33,11 @@ class BarAccumulator:
     def __init__(self, market_open_time: time = time(9, 0)) -> None:
         self.market_open_time = market_open_time
         self._bars: dict[str, _FormingBarState] = {}
+        self._recent_offsets: deque[float] = deque(maxlen=20)
+
+    @property
+    def clock_offset_sec(self) -> float:
+        return max(self._recent_offsets) if self._recent_offsets else 0.0
 
     def _to_event(self, st: _FormingBarState) -> BarCloseEvent:
         bar = MinuteBar(
@@ -50,8 +56,12 @@ class BarAccumulator:
         )
         return BarCloseEvent(symbol=st.symbol, dt=st.bar_dt, bar=bar)
 
-    def on_tick(self, tick: TickEvent) -> BarCloseEvent | None:
+    def on_tick(self, tick: TickEvent, wall_dt: datetime | None = None) -> BarCloseEvent | None:
         """Updates forming bar for `tick.symbol`; returns `BarCloseEvent` on minute rollover."""
+        if wall_dt is not None:
+            delta = (tick.dt - wall_dt).total_seconds()
+            if abs(delta) <= 60.0:
+                self._recent_offsets.append(delta)
         tick_min = tick.dt.replace(second=0, microsecond=0)
         st = self._bars.get(tick.symbol)
         closed: BarCloseEvent | None = None
@@ -90,13 +100,14 @@ class BarAccumulator:
 
     def flush_expired(self, now_dt: datetime) -> list[BarCloseEvent]:
         """Flushes any forming bar whose minute `M` has reached `M+1:00.1`."""
-        cur_min = now_dt.replace(second=0, microsecond=0)
+        eff_now = now_dt + timedelta(seconds=self.clock_offset_sec) if self._recent_offsets else now_dt
+        cur_min = eff_now.replace(second=0, microsecond=0)
         closed: list[BarCloseEvent] = []
         for sym in list(self._bars.keys()):
             st = self._bars[sym]
             if (
                 st.bar_dt < cur_min
-                and (now_dt - (st.bar_dt + timedelta(minutes=1))).total_seconds() >= 0.1
+                and (eff_now - (st.bar_dt + timedelta(minutes=1))).total_seconds() >= 0.1
             ):
                 closed.append(self._to_event(self._bars.pop(sym)))
         return closed

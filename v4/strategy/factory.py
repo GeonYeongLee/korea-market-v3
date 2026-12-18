@@ -18,6 +18,9 @@ from v4.strategy.composite import CompositeStrategyV4
 from v4.strategy.entry import AllWeatherEntryV4
 from v4.strategy.exit import AllWeatherExitV4
 from v4.strategy.scanner import AllWeatherScannerV4
+from v4.strategy.vcp_entry import VcpIntradayEntryV4
+from v4.strategy.vcp_exit import VcpIntradayExitV4
+from v4.strategy.vcp_scanner import VcpIntradayScannerV4
 
 
 def resolve_strategy_name(args: argparse.Namespace) -> str:
@@ -104,31 +107,29 @@ def build_all_weather_strategy(
 
 
 def _resolve_anchor_hold_minutes(args: argparse.Namespace, profile: str) -> int:
-    """Anchor gap<0 hold minutes: explicit CLI value wins, else profile default.
+    """Anchor gap<0 hold minutes: explicit CLI value wins, else unified 0 (08:55 KRX open auction).
 
-    combined defaults to 0 (09:00 자금 확보): the shared account cash must be
-    free for all_weather's 09:01~09:03 entry window, and the combined A/B
-    (2025+2026, pessimistic+optimistic) showed hold=30's rebound edge
-    (+9.04M) is outweighed by all_weather opportunity cost (+10.87M).
-    Standalone anchor_overnight keeps 30. See reports/anchor_hold_review/.
+    2-year causal A/B (541 trades) confirmed hold=0 (KRX open auction exit) dominates
+    hold=30 on PnL (+17.71M vs +15.92M / +9.71M), PF (1.82 vs 1.57), and MDD (9.36% vs 17.39%).
     """
+    _ = profile
     explicit = getattr(args, "anchor_hold_minutes", None)
     if explicit is not None:
         return max(0, int(explicit))
-    return 0 if profile == "combined" else 30
+    return 0
 
 
 def _resolve_anchor_deep_gap_pct(args: argparse.Namespace, profile: str) -> float | None:
-    """Deep-gap immediate-exit threshold (%): explicit CLI wins, else profile default.
+    """Deep-gap immediate-exit threshold (%): explicit CLI wins, else unified None.
 
-    Standalone defaults to -5.0 (tiered hold: gaps at/below -5% exit at the open,
-    shallower negative gaps hold) per reports/exit_design/ E1b. Combined passes
-    None because its hold is 0 anyway (every gap exits immediately).
+    Unified with hold=0 default (all overnight positions exit cleanly at the KRX
+    opening call auction without intraday gap discrimination).
     """
+    _ = profile
     explicit = getattr(args, "anchor_deep_gap_pct", None)
     if explicit is not None:
         return float(explicit)
-    return None if profile == "combined" else -5.0
+    return None
 
 
 def build_anchor_overnight_strategy(
@@ -172,18 +173,53 @@ def build_anchor_overnight_strategy(
     )
 
 
+def build_vcp_intraday_strategy(
+    args: argparse.Namespace,
+    execution_mode: ExecutionMode = "pessimistic",
+) -> CompositeStrategyV4:
+    """Builds 2-slot VCP Intraday strategy (AM_VCP20 + VCP60_R15) with R7_20 recovery guard."""
+    capital = float(getattr(args, "capital", 10_000_000.0))
+    scanner = VcpIntradayScannerV4(execution_mode=execution_mode)
+    entry = VcpIntradayEntryV4(slot_notional=capital / 2.0, initial_capital=capital)
+    scanner.set_slot_check_fn(lambda: entry.blocked_slots)
+    exit_policy = VcpIntradayExitV4(execution_mode=execution_mode)
+    return CompositeStrategyV4(
+        scanner=scanner,
+        entry=entry,
+        exit_policy=exit_policy,
+        total_capital=capital,
+        max_daily_positions=2,
+        base_slots=2,
+        dynamic_slots=False,
+        max_trades_per_day=2,
+        execution_mode=execution_mode,
+        name="Composite_vcp_intraday_v4",
+        strategy_id="vcp_intraday",
+        allow_overnight=False,
+        enable_premarket=False,
+        market_rules=KrxEquityMarketRules(),
+    )
+
+
 def build_v4_strategies(
     args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic"
 ) -> list[CompositeStrategyV4]:
-    """Assembles one or more `CompositeStrategyV4` instances (`all_weather`, `anchor_overnight`, `combined`)."""
+    """Assembles `CompositeStrategyV4` instances (`all_weather`, `anchor_overnight`, `vcp_intraday`, `combined`, `combined_vcp`)."""
     profile = resolve_strategy_name(args)
     if profile == "all_weather":
         return [build_all_weather_strategy(args, execution_mode)]
     if profile == "anchor_overnight":
         return [build_anchor_overnight_strategy(args, execution_mode, profile=profile)]
+    if profile == "vcp_intraday":
+        return [build_vcp_intraday_strategy(args, execution_mode)]
     if profile == "combined":
         return [
             build_all_weather_strategy(args, execution_mode, hard_timeout_override=time(15, 15)),
+            build_anchor_overnight_strategy(args, execution_mode, profile=profile),
+        ]
+    if profile == "combined_vcp":
+        return [
+            build_vcp_intraday_strategy(args, execution_mode),
             build_anchor_overnight_strategy(args, execution_mode, profile=profile),
         ]
     raise ValueError(f"Unknown strategy profile: {profile!r}")

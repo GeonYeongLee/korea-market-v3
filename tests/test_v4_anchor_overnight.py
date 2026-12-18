@@ -734,7 +734,9 @@ def test_nxt_tick_krx_open_from_j_quote_not_tick_price_pollution() -> None:
             return None if self._attempts == 1 else 49_000.0
 
     d2 = date(2026, 11, 26)
-    args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
+    args = argparse.Namespace(
+        strategy="anchor_overnight", capital=10_000_000.0, slots=2, anchor_hold_minutes=30
+    )
     strat = build_v4_strategies(args, "pessimistic")[0]
     strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
     exit_policy = strat.exit_policy
@@ -1650,7 +1652,7 @@ def test_zero_volume_and_un_source_open_bars_do_not_lock_gap() -> None:
             "005930", datetime(2026, 11, 26, 9, 1), 51_000.0, 51_200.0, 50_900.0, 51_100.0, 100
         ),
     )
-    assert sig is not None and sig.reason == "KRX_OPEN_GAP_EXIT" and sig.target_price == 51_000.0
+    assert sig is not None and sig.reason == "KRX_OPEN_GAP_EXIT" and sig.target_price == 51_100.0
     assert ep.recorded_open_price("005930") == 51_000.0
 
     # Symbol B (reverse): traded open below avg stays a hold (gap<0), and a
@@ -1703,7 +1705,7 @@ def test_deep_gap_tier_exits_at_open_below_threshold() -> None:
         ),
     )
     assert sig_deep is not None and sig_deep.reason == "KRX_OPEN_GAP_EXIT"
-    assert sig_deep.target_price == 47_000.0
+    assert sig_deep.target_price == 47_100.0
 
     # Shallow gap -1.6%: held at 09:00, exits at the 09:30 bar close.
     p_shallow = _pos("005930")
@@ -1843,7 +1845,9 @@ def test_tick_path_gap_exit_submit_failure_retries_on_next_pulse() -> None:
     from v4.event_handlers import handle_tick
 
     d2 = date(2026, 11, 26)
-    args = argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2)
+    args = argparse.Namespace(
+        strategy="anchor_overnight", capital=10_000_000.0, slots=2, anchor_hold_minutes=30
+    )
     strat = build_v4_strategies(args, "pessimistic")[0]
     strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
     exit_policy = strat.exit_policy
@@ -1899,3 +1903,212 @@ def test_tick_path_gap_exit_submit_failure_retries_on_next_pulse() -> None:
     assert exit_policy._last_failed_at.get("005930") == t_tick
     acts = exit_policy.planned_live_exit_actions({"005930": pos}, datetime(2026, 11, 26, 9, 1))
     assert len(acts) == 1 and acts[0][0].reason == "KRX_OPEN_GAP_EXIT"
+
+
+def test_unified_default_hold_zero_and_auction_parity() -> None:
+    """CRITICAL-1 & Step 1: anchor_overnight and combined share hold_minutes=0 / deep_gap=None defaults."""
+    for profile in ("anchor_overnight", "combined"):
+        strats = build_v4_strategies(
+            argparse.Namespace(strategy=profile, capital=10_000_000.0, slots=2), "pessimistic"
+        )
+        anchor = next(s for s in strats if s.strategy_id == "anchor_overnight")
+        ep = anchor.exit_policy
+        assert isinstance(ep, AnchorOvernightExitV4)
+        assert ep.hold_minutes == 0
+        assert ep.deep_gap_exit_pct is None
+
+    d2 = date(2026, 11, 26)
+    pos = Position(
+        "005930",
+        100,
+        50_000.0,
+        50_000.0,
+        entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+        strategy_id="anchor_overnight",
+    )
+    ep0 = AnchorOvernightExitV4(hold_minutes=0, deep_gap_exit_pct=None)
+    ep0.on_day_open(d2, execution_mode="pessimistic")
+    sig_dn = ep0.evaluate_exit(
+        pos, bar=MinuteBar("005930", datetime(2026, 11, 26, 9, 0), 49_000.0, 49_300.0, 48_900.0, 49_200.0, 100)
+    )
+    assert sig_dn is not None
+    assert sig_dn.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
+    assert sig_dn.is_auction is True and sig_dn.target_price == 49_000.0
+
+    ep30 = AnchorOvernightExitV4(hold_minutes=30, deep_gap_exit_pct=-5.0)
+    ep30.on_day_open(d2, execution_mode="pessimistic")
+    assert ep30.planned_live_exit_actions({"005930": pos}, datetime(2026, 11, 26, 8, 55)) == []
+    sig_up = ep30.evaluate_exit(
+        pos, bar=MinuteBar("005930", datetime(2026, 11, 26, 9, 0), 50_500.0, 50_800.0, 50_400.0, 50_700.0, 100)
+    )
+    assert sig_up is not None and sig_up.reason == "KRX_OPEN_GAP_EXIT"
+    assert sig_up.is_auction is False and sig_up.target_price == 50_700.0
+
+
+def test_tick_path_guards_against_duplicate_submission() -> None:
+    """CRITICAL-2: evaluate_exit tick path honors _planned_action_due and sets _submitted."""
+    ep = AnchorOvernightExitV4(hold_minutes=0)
+    ep.on_day_open(date(2026, 11, 26), execution_mode="pessimistic")
+    pos = Position(
+        "005930",
+        10,
+        50_000.0,
+        50_000.0,
+        entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+        strategy_id="anchor_overnight",
+    )
+    tick = TickEvent(
+        "005930",
+        datetime(2026, 11, 26, 9, 0, 2),
+        price=50_500.0,
+        volume=10,
+        day_open=50_500.0,
+        krx_day_open=50_500.0,
+        tr_id="H0STCNT0",
+    )
+    sig1 = ep.evaluate_exit(pos, tick=tick)
+    sig2 = ep.evaluate_exit(pos, tick=tick)
+    assert sig1 is not None and sig1.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT" and sig1.is_auction is True
+    assert "005930" in ep._submitted
+    assert sig2 is None
+
+
+def test_pulse_resolves_krx_open_before_exit_and_retries_0900_subseconds() -> None:
+    """CRITICAL-2: 09:00 <10s retries when J open is None; 09:01 resolves open before exit check."""
+    from types import SimpleNamespace
+
+    from v4.event_handlers import handle_minute_pulse
+
+    d2 = date(2026, 11, 26)
+    args = argparse.Namespace(
+        strategy="anchor_overnight", capital=10_000_000.0, slots=2, anchor_hold_minutes=30
+    )
+    strat = build_v4_strategies(args, "pessimistic")[0]
+    strat.on_day_open(d2, session=SessionSchedule(d2, market_open_time=time(9, 0)))
+    broker = BacktestBrokerAdapter(initial_capital=10_000_000.0, execution_mode="pessimistic")
+    broker.positions["005930"] = Position(
+        "005930",
+        10,
+        50_000.0,
+        50_500.0,
+        entry_dt=datetime(2026, 11, 25, 15, 30, 0),
+        strategy_id="anchor_overnight",
+        metadata={"is_nxt_eligible": True},
+    )
+    broker.latest_prices["005930"] = 50_500.0
+
+    responses = iter([None, 50_500.0])
+
+    cond = SimpleNamespace(
+        scan=list,
+        on_tick=lambda _t: None,
+        get_krx_open_price=lambda _sym, _dt: asyncio.sleep(0, result=next(responses)),
+    )
+
+    class _Mdata:
+        async def get_daily_close(self, sym: str, d: date):
+            return None
+
+        async def get_symbol_features(self, d: date):
+            return {}
+
+    runner = UnifiedTradingRunner(
+        strat,
+        SimpleNamespace(now=lambda: datetime(2026, 11, 26, 9, 0, 1), sync_time=lambda _dt: None),
+        _Mdata(),
+        cond,
+        SimpleNamespace(
+            start=lambda: None,
+            stop=lambda: None,
+            subscribe=lambda _s: None,
+            unsubscribe=lambda _s: None,
+            active_symbols=set,
+        ),
+        ScopedBrokerAdapter(broker, strat.strategy_id, drive_mtm=True),
+        DailyRiskGuard(max_daily_loss=10_000_000.0, max_consecutive_losses=999),
+        is_live_tick_driven=True,
+    )
+    runner._market_open_time = time(9, 0)
+    _run(handle_minute_pulse(runner, MinutePulseEvent(datetime(2026, 11, 26, 9, 0, 1))))
+    assert "005930" not in runner._krx_open_attempts
+    _run(handle_minute_pulse(runner, MinutePulseEvent(datetime(2026, 11, 26, 9, 0, 5))))
+    trades = broker.get_completed_trades()
+    assert len(trades) == 1 and trades[0].exit_reason == "KRX_OPEN_GAP_EXIT"
+
+
+def test_screener_prefers_un_turnover_and_pro_rata_scales_alloc_frac() -> None:
+    """CRITICAL-4 & MODERATE-1: UN consolidated turnover drives rerank; total notional is capped."""
+    from types import SimpleNamespace
+
+    class _FakeClient:
+        def get_volume_rank(self, *_args, **_kwargs):
+            return [
+                {"mksc_shrn_iscd": "005930", "hts_kor_isnm": "삼성전자", "acml_tr_pbmn": "300000000000", "stck_prpr": "50000"},
+                {"mksc_shrn_iscd": "000660", "hts_kor_isnm": "SK하이닉스", "acml_tr_pbmn": "200000000000", "stck_prpr": "100000"},
+            ]
+
+        def get_current_price(self, sym: str, market: str = "J"):
+            j_to = "120000000000" if sym == "005930" else "180000000000"
+            return {
+                "stck_oprc": "49000",
+                "stck_hgpr": "51000",
+                "stck_lwpr": "48500",
+                "stck_prpr": "50500",
+                "stck_sdpr": "48000",
+                "acml_tr_pbmn": j_to,
+            }
+
+        def get_daily_bars(self, sym: str, days: int = 90, market: str = "J"):
+            return [{"stck_bsop_date": "20261125", "stck_hgpr": "50000"}]
+
+    md = SimpleNamespace(
+        venue=KisVenueResolver(nxt_symbols={"005930", "000660"}),
+        get_symbol_features=lambda _d: asyncio.sleep(0, result={}),
+    )
+    screener = KisScreenerAdapter(_FakeClient(), md)  # type: ignore[arg-type]
+    cands = _run(screener.scan_universe(as_of=datetime(2026, 11, 26, 15, 20), max_candidates=2))
+    assert [c.symbol for c in cands] == ["005930", "000660"]
+    assert cands[0].turnover == 300_000_000_000.0
+
+    strats = build_v4_strategies(
+        argparse.Namespace(strategy="anchor_overnight", capital=10_000_000.0, slots=2), "pessimistic"
+    )
+    strat = strats[0]
+    dt = datetime(2026, 11, 26, 15, 20)
+    strat.on_day_open(dt.date(), session=SessionSchedule(dt.date()))
+    c1 = ScreenerCandidate(
+        "005930", as_of=dt, turnover=300e9, turnover_rank=1, day_open=100_000.0,
+        day_high=106_000.0, day_low=99_500.0, current_price=105_800.0, prev_close=98_000.0,
+        change_pct=7.96, body_ret=5.8, upper_shadow=0.03, ratio_60d=1.01, is_nxt_eligible=True,
+    )
+    c2 = ScreenerCandidate(
+        "000660", as_of=dt, turnover=250e9, turnover_rank=2, day_open=100_000.0,
+        day_high=106_000.0, day_low=99_500.0, current_price=105_700.0, prev_close=98_000.0,
+        change_pct=7.86, body_ret=5.7, upper_shadow=0.04, ratio_60d=1.02, is_nxt_eligible=True,
+    )
+    planned = strat.plan_screener_entries([c1, c2], dt)
+    assert len(planned) == 2
+    total_order_notional = sum(sig.target_notional for _, sig in planned)
+    assert total_order_notional <= strat.effective_capital + 1e-6
+
+
+def test_csat_1630_session_and_closing_window_shift() -> None:
+    """MODERATE-4: CSAT 10:00~16:30 close is reflected in calendar, loader, scanner, and entry."""
+    from v4.adapters.backtest.parquet_loader import _resolve_session_bounds
+    from v4.adapters.kis.market_data import LATE_OPEN_CALENDAR
+    from v4.strategy.anchor_entry import AnchorCloseEntryV4
+    from v4.strategy.anchor_scanner import AnchorOvernightScannerV4
+
+    assert LATE_OPEN_CALENDAR[date(2025, 11, 13)] == (time(10, 0), time(16, 30))
+    assert LATE_OPEN_CALENDAR[date(2026, 11, 19)] == (time(10, 0), time(16, 30))
+    assert LATE_OPEN_CALENDAR[date(2026, 1, 2)] == (time(10, 0), time(15, 30))
+
+    m_open, m_close = _resolve_session_bounds([time(10, 0), time(15, 30), time(16, 30)], None)
+    assert (m_open, m_close) == (time(10, 0), time(16, 30))
+
+    scanner = AnchorOvernightScannerV4()
+    entry = AnchorCloseEntryV4()
+    scanner.on_day_open(date(2026, 11, 19), market_close_time=time(16, 30))
+    entry.on_day_open(date(2026, 11, 19), market_close_time=time(16, 30))
+    assert (scanner.start_time, scanner.end_time) == (time(16, 20), time(16, 29))
+    assert (entry.start_time, entry.end_time) == (time(16, 20), time(16, 29))

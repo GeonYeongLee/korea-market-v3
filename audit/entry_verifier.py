@@ -26,6 +26,7 @@ class EntryContractVerifier:
         close_p: float,
         minute: int = 2,
         d: date = date(2024, 10, 21),
+        source: str = "",
     ) -> MinuteBar:
         return MinuteBar(
             symbol=symbol,
@@ -37,6 +38,7 @@ class EntryContractVerifier:
             volume=10000,
             turnover=500_000_000.0,
             cum_turnover=1_500_000_000.0,
+            source=source,
         )
 
     def verify_ghost_bar_lookahead_zero(self, entry: IEntryComponent) -> ContractCheckResult:
@@ -44,50 +46,51 @@ class EntryContractVerifier:
         Ghost-Bar Tamper Detection:
         At the moment of entry breakout (Bar 0), the bar's future close is unknown in reality.
         Altering bar.close (e.g. from high breakout to heavy drop) MUST NOT alter the
-        signal issuance, trigger price, or collar cap price.
+        signal issuance, trigger price, or collar cap price across any bar source.
         """
         d = date(2024, 10, 21)
 
-        # Baseline: High breakout (+5%), close finishes near high (+4.8%)
-        entry.on_day_open(d)
-        bar_bull = self._create_bar(
-            "005930", open_p=50000.0, high_p=52500.0, low_p=49800.0, close_p=52400.0
-        )
-        sig_baseline = entry.evaluate_entry("005930", bar_bull)
-
-        if sig_baseline is None:
-            return ContractCheckResult(
-                category="Entry",
-                name="Bar 0 Ghost Tamper (Lookahead 0%)",
-                passed=False,
-                message="Setup failed: EntryRule did not fire on standard +5.0% breakout bar.",
+        for src in ("", "parquet", "kis_ws_j"):
+            # Baseline: High breakout (+5%), close finishes near high (+4.8%)
+            entry.on_day_open(d)
+            bar_bull = self._create_bar(
+                "005930", open_p=50000.0, high_p=52500.0, low_p=49800.0, close_p=52400.0, source=src
             )
+            sig_baseline = entry.evaluate_entry("005930", bar_bull)
 
-        # Ghost Tampered: Same breakout high, but future close finishes in a crash (-3.0%)
-        entry.on_day_open(d)
-        bar_tampered = self._create_bar(
-            "005930", open_p=50000.0, high_p=52500.0, low_p=48500.0, close_p=48500.0
-        )
-        sig_tampered = entry.evaluate_entry("005930", bar_tampered)
+            if sig_baseline is None:
+                return ContractCheckResult(
+                    category="Entry",
+                    name="Bar 0 Ghost Tamper (Lookahead 0%)",
+                    passed=False,
+                    message=f"Setup failed: EntryRule did not fire on standard +5.0% breakout bar (source={src!r}).",
+                )
 
-        if sig_tampered is None:
-            return ContractCheckResult(
-                category="Entry",
-                name="Bar 0 Ghost Tamper (Lookahead 0%)",
-                passed=False,
-                message="Lookahead Detected: Entry was withheld because in-flight bar.close dumped before candle close.",
+            # Ghost Tampered: Same breakout high, but future close finishes in a crash (-3.0%)
+            entry.on_day_open(d)
+            bar_tampered = self._create_bar(
+                "005930", open_p=50000.0, high_p=52500.0, low_p=48500.0, close_p=48500.0, source=src
             )
+            sig_tampered = entry.evaluate_entry("005930", bar_tampered)
 
-        if (
-            sig_tampered.trigger_price != sig_baseline.trigger_price
-            or sig_tampered.collar_cap_price != sig_baseline.collar_cap_price
-        ):
-            return ContractCheckResult(
-                category="Entry",
-                name="Bar 0 Ghost Tamper (Lookahead 0%)",
-                passed=False,
-                message=f"Lookahead price drift: Baseline trigger={sig_baseline.trigger_price} vs Tampered={sig_tampered.trigger_price}",
-            )
+            if sig_tampered is None:
+                return ContractCheckResult(
+                    category="Entry",
+                    name="Bar 0 Ghost Tamper (Lookahead 0%)",
+                    passed=False,
+                    message=f"Lookahead Detected: Entry was withheld because in-flight bar.close dumped before candle close (source={src!r}).",
+                )
+
+            if (
+                sig_tampered.trigger_price != sig_baseline.trigger_price
+                or sig_tampered.collar_cap_price != sig_baseline.collar_cap_price
+            ):
+                return ContractCheckResult(
+                    category="Entry",
+                    name="Bar 0 Ghost Tamper (Lookahead 0%)",
+                    passed=False,
+                    message=f"Lookahead price drift (source={src!r}): Baseline trigger={sig_baseline.trigger_price} vs Tampered={sig_tampered.trigger_price}",
+                )
 
         return ContractCheckResult(
             category="Entry",

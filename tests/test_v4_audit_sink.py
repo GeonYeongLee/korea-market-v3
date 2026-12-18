@@ -29,7 +29,7 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
             krx_day_low=49_900.0,
             prior_krx_day_low=49_900.0,
             krx_cum_turnover=1_500_000_000.0,
-            bar_open=52_000.0,
+            bar_open=50_500.0,
             bar_high=54_500.0,
             curr_bar_surge_ok=True,
             seq="0",
@@ -79,7 +79,7 @@ def test_jsonl_audit_sink_records_full_runner_lifecycle(tmp_path: Path) -> None:
     bar0 = MinuteBar(
         "005930",
         dt_pulse,
-        52_000.0,
+        50_500.0,
         54_500.0,
         51_800.0,
         54_200.0,

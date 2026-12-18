@@ -287,7 +287,7 @@ def test_full_run_with_fakes_completes_and_persists(tmp_path) -> None:
         tmp_path, datetime(2026, 12, 7, 8, 0, 0), krx_open_price=49_000.0
     )
 
-    asyncio.run(run_v4_live_async(_make_args(nowait=True), adapters=adapters))
+    asyncio.run(run_v4_live_async(_make_args(nowait=True, anchor_hold_minutes=30), adapters=adapters))
 
     assert feed.started is True and feed.stopped is True
     # SELL fill auto-unsubscribes the idle symbol (executor cleanup).
@@ -319,7 +319,7 @@ def test_full_run_waits_until_preopen_with_advancing_clock(tmp_path) -> None:
     # nowait=False -> _resolve_wake_target_time returns market open (09:00,
     # enable_premarket=False even for carried NXT) and _wait_until_preopen
     # sleeps until 08:55, driven by AdvancingClock.sleep.
-    asyncio.run(run_v4_live_async(_make_args(nowait=False), adapters=adapters))
+    asyncio.run(run_v4_live_async(_make_args(nowait=False, anchor_hold_minutes=30), adapters=adapters))
 
     assert clock.now() >= datetime(2026, 12, 7, 8, 55, 0)
     assert clock.slept_total > 0
@@ -422,10 +422,21 @@ def test_cmd_v4_live_with_yes_runs_injected_adapters(tmp_path, monkeypatch) -> N
     import v4.live_cli as live_cli
 
     monkeypatch.setattr(live_cli, "build_live_adapters", lambda a, s: adapters)
-    cmd_v4_live(_make_args(yes=True, nowait=True))
+    cmd_v4_live(_make_args(yes=True, nowait=True, anchor_hold_minutes=30))
     assert len(broker.completed_trades) == 1
     assert broker.completed_trades[0].exit_reason == "KRX_OPEN_GAP_EXIT"
     assert store.saved
+
+
+def test_full_run_default_hold_zero_exits_at_open_auction(tmp_path) -> None:
+    """Unified default (hold_minutes=0) reserves KRX opening auction regardless of gap sign."""
+    broker, _feed, _store, _clock, adapters = _adapters_with_open_gap_events(
+        tmp_path, datetime(2026, 12, 7, 8, 55, 0), krx_open_price=49_000.0
+    )
+    asyncio.run(run_v4_live_async(_make_args(nowait=True), adapters=adapters))
+    assert len(broker.completed_trades) == 1
+    assert broker.completed_trades[0].exit_reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
+    assert broker.submitted_requests[0].is_auction is True
 
 
 # ---------------------------------------------------------------------------

@@ -120,6 +120,43 @@ def _is_symbol_ineligible(
     )
 
 
+def _update_scanner_ranks(
+    strategy: CompositeStrategyV4, candidates: list[ConditionCandidate]
+) -> None:
+    rank_fn = getattr(strategy.scanner, "update_turnover_ranks", None)
+    if callable(rank_fn):
+        ranks = {c.symbol: c.turnover_rank for c in candidates if getattr(c, "turnover_rank", 0) > 0}
+        if ranks:
+            rank_fn(ranks)
+
+
+def _seed_vcp_scanner_if_supported(
+    strategy: CompositeStrategyV4,
+    sym: str,
+    recent_bars: list[MinuteBar] | None,
+    snapshot: IntradaySnapshot | None,
+) -> None:
+    seed_fn = getattr(strategy.scanner, "seed_symbol_history", None)
+    if callable(seed_fn):
+        seed_fn(sym, recent_bars or [], snapshot)
+
+
+def _emit_poll_once(
+    audit_sink: IAuditSink | None,
+    strategy: CompositeStrategyV4,
+    as_of: datetime,
+    eval_min: datetime,
+    seq: str,
+    candidates: list[ConditionCandidate],
+) -> None:
+    if audit_sink is None:
+        return
+    poll_sig = (eval_min, seq, tuple(c.symbol for c in candidates))
+    if getattr(strategy, "_last_audit_poll_sig", None) != poll_sig:
+        strategy._last_audit_poll_sig = poll_sig
+        audit_sink.emit("CANDIDATE_POLL", as_of, seq=seq, count=len(candidates), symbols=list(poll_sig[2]))
+
+
 async def process_condition_candidates(
     strategy: CompositeStrategyV4,
     condition_search: IConditionSearchPort,
@@ -141,15 +178,10 @@ async def process_condition_candidates(
     candidates = await condition_search.poll_candidates(as_of, seq=seq)
     if not candidates or _is_poll_aborted(strategy, should_abort):
         return
+    _update_scanner_ranks(strategy, candidates)
 
     eval_min = as_of.replace(second=0, microsecond=0)
-    if audit_sink is not None:
-        poll_sig = (eval_min, seq, tuple(c.symbol for c in candidates))
-        if getattr(strategy, "_last_audit_poll_sig", None) != poll_sig:
-            strategy._last_audit_poll_sig = poll_sig
-            audit_sink.emit(
-                "CANDIDATE_POLL", as_of, seq=seq, count=len(candidates), symbols=list(poll_sig[2])
-            )
+    _emit_poll_once(audit_sink, strategy, as_of, eval_min, seq, candidates)
 
     for cand in candidates:
         if _is_poll_aborted(strategy, should_abort):
@@ -180,6 +212,7 @@ async def process_condition_candidates(
             or cand.krx_cum_turnover <= 0.0
             or not has_prev_close
             or (cand.krx_cum_turnover < eff_min_to and pre_is_nxt is not False)
+            or callable(getattr(strategy.scanner, "seed_symbol_history", None))
         )
         if need_snapshot:
             snapshot = await condition_search.get_intraday_snapshot(sym, as_of)
@@ -230,7 +263,10 @@ async def process_condition_candidates(
             and strategy.execution_mode != "optimistic"
         )
         if not fast_pass and not turnover_certain_fail:
-            recent_bars = await condition_search.get_recent_minute_bars(sym, as_of, limit=30)
+            hist_limit = int(getattr(strategy.scanner, "seed_history_limit", 30) or 30)
+            recent_bars = await condition_search.get_recent_minute_bars(
+                sym, as_of, limit=hist_limit
+            )
             if _is_poll_aborted(strategy, should_abort):
                 return
             if _is_symbol_ineligible(strategy, sym):
@@ -291,6 +327,7 @@ async def process_condition_candidates(
                 strategy.entry.register_day_open(sym, day_open)
             strategy._active_candidates.add(sym)
             strategy._candidate_bar_min[sym] = eval_min
+            _seed_vcp_scanner_if_supported(strategy, sym, recent_bars, snapshot)
             _seed_forming_or_mid_promoted(strategy, sym, eval_min, cand, snapshot, recent_bars)
         else:
             reason = strategy.scanner.get_reject_reason(sym) or "REJECTED"
@@ -369,7 +406,7 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
     planned = runner.strategy.plan_screener_entries(raw_candidates, ev.dt)
     if not planned:
         runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=len(raw_candidates))
-        if window_closed:
+        if raw_candidates or window_closed:
             runner._screener_ran_today = True
         return
     runner._screener_ran_today = True
