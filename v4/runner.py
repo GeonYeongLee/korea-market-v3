@@ -120,7 +120,7 @@ class UnifiedTradingRunner:
     def _should_abort_condition_poll(self) -> bool:
         if not self._running or not self._day_ready or self._current_date is None:
             return True
-        if self.strategy.is_daily_trading_completed or self.risk_guard.is_circuit_broken:
+        if self.strategy.is_entry_capacity_exhausted or self.risk_guard.is_circuit_broken:
             return True
         return self.clock.now().time() > self.strategy.cutoff_time
 
@@ -131,6 +131,9 @@ class UnifiedTradingRunner:
             await self.clock.sleep(0.1)
         while self._running:
             now_dt = self.clock.now()
+            # Only the cutoff or the irreversible daily trade cap ends this
+            # loop. Temporarily full slots merely pause polling (via
+            # can_poll_conditions) so a later exit can refill its slot.
             if now_dt.time() > self.strategy.cutoff_time or (
                 self.strategy.is_daily_trading_completed and not self.strategy._pending_buy_symbols
             ):

@@ -362,7 +362,7 @@ def test_condition_poll_loop_resumes_after_pending_buy_cancelled() -> None:
                 )
             )
             await runner_ref[0].executor.drain_order_events()
-            assert strat.is_daily_trading_completed and "111111" in strat._pending_buy_symbols
+            assert strat.is_entry_capacity_exhausted and "111111" in strat._pending_buy_symbols
             await asyncio.sleep(0.04)
             cond.polls[t0] = [cand_222]
             await broker.cancel_pending("111111")
@@ -389,6 +389,151 @@ def test_condition_poll_loop_resumes_after_pending_buy_cancelled() -> None:
         and "222222" in feed.unsubscribed
         and len(cond.poll_calls) >= 1
     )
+
+
+def test_condition_poll_loop_resumes_after_filled_slot_exits() -> None:
+    """Slot refill: poll loop survives 2 filled slots and polls again after an exit."""
+    t0 = datetime(2026, 11, 30, 9, 5, 0)
+    strat = make_v4_strategy(mode="pessimistic", max_pos=2, max_trades_per_day=4)
+    broker, cond = FakeBroker(), FakeConditionSearch()
+    cond.polls[t0] = []
+    md = FakeMarketData(
+        features={"333333": SymbolFeatures("333333", 0.05, 5e9, is_nxt_eligible=False)},
+        prev_closes={"333333": 10000.0},
+    )
+
+    class _RealSleepClock(FakeClock):
+        async def sleep(self, seconds: float) -> None:
+            await asyncio.sleep(min(seconds, 0.01))
+
+    cand_333 = ConditionCandidate(
+        "333333",
+        "REFILL_CAND",
+        day_open=10200.0,
+        krx_day_low=10150.0,
+        krx_cum_turnover=5e9,
+        current_price=10500.0,
+        prev_close=10000.0,
+        is_nxt_eligible=False,
+        curr_bar_surge_ok=True,
+        seq="1",
+        as_of=t0,
+    )
+    poll_calls_while_full: list[int] = []
+
+    class _ScenarioFeed(FakeFeed):
+        async def stream_events(self, start_date=None, end_date=None) -> AsyncIterator[MarketEvent]:
+            yield MinutePulseEvent(dt=t0, is_minute_boundary=True)
+            # Both slots filled by executed positions (no pending buys).
+            strat._daily_trade_count = 2
+            strat._active_positions.update({"111111", "222222"})
+            assert strat.is_slot_full and not strat.is_daily_trading_completed
+            await asyncio.sleep(0.04)
+            poll_calls_while_full.append(len(cond.poll_calls))
+            # One position exits, freeing a slot before the cutoff.
+            cond.polls[t0] = [cand_333]
+            strat._active_positions.discard("222222")
+            yield MinutePulseEvent(dt=t0, is_minute_boundary=False)
+            await asyncio.sleep(0.05)
+
+    feed = _ScenarioFeed([])
+    runner = UnifiedTradingRunner(
+        strat,
+        _RealSleepClock(t0),
+        md,
+        cond,
+        feed,
+        broker,
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+        condition_poll_interval_sec=0.01,
+    )
+    asyncio.run(runner.run(start_date=t0.date(), end_date=t0.date()))
+    assert poll_calls_while_full and len(cond.poll_calls) > poll_calls_while_full[0]
+    assert "333333" in strat._active_candidates
+
+
+def test_minute_pulse_keeps_and_restores_candidates_across_full_slots() -> None:
+    """Full slots must not strand a qualified candidate; eviction is repaired."""
+    t0 = datetime(2026, 11, 30, 9, 5, 0)
+    t1 = datetime(2026, 11, 30, 9, 6, 0)
+    strat = make_v4_strategy(mode="pessimistic", max_pos=2, max_trades_per_day=4)
+    feed = FakeFeed([])
+    runner = UnifiedTradingRunner(
+        strat,
+        FakeClock(t0),
+        FakeMarketData(),
+        FakeConditionSearch(),
+        feed,
+        FakeBroker(),
+        DailyRiskGuard(),
+        is_live_tick_driven=True,
+        condition_poll_interval_sec=1.0,
+    )
+
+    async def _run() -> None:
+        await runner._ensure_day_open(t0.date())
+        for sym in ("111111", "222222", "333333"):
+            await feed.subscribe(sym)
+        strat._daily_trade_count = 2
+        strat._active_positions.update({"111111", "222222"})
+        strat._active_candidates.add("333333")
+        assert strat.is_slot_full and not strat.is_daily_trading_completed
+
+        # Pulse while both slots are full: candidate stays subscribed.
+        await handle_minute_pulse(runner, MinutePulseEvent(dt=t0, is_minute_boundary=True))
+        assert "333333" in feed.active_symbols()
+        assert "333333" not in feed.unsubscribed
+
+        # Simulate a WS eviction, then one slot frees: next pulse resubscribes.
+        await feed.unsubscribe("333333")
+        strat._active_positions.discard("222222")
+        await handle_minute_pulse(runner, MinutePulseEvent(dt=t1, is_minute_boundary=True))
+        assert "333333" in feed.active_symbols()
+        assert "333333" in strat._active_candidates
+
+    asyncio.run(_run())
+
+
+def test_candidate_gate_resubscribes_active_candidate_missing_from_feed() -> None:
+    """An active-but-unsubscribed candidate is resubscribed, not skipped forever."""
+    t0 = datetime(2026, 11, 30, 9, 6, 0)
+    strat = make_v4_strategy(mode="pessimistic", max_pos=2, max_trades_per_day=4)
+    strat.on_day_open(
+        t0.date(),
+        features={"333333": SymbolFeatures("333333", 0.05, 5e9, is_nxt_eligible=False)},
+        prev_closes={"333333": 10000.0},
+        cash=10_000_000.0,
+    )
+    strat._daily_trade_count = 2
+    strat._active_positions.add("111111")  # one slot free after an exit
+    strat._active_candidates.add("333333")
+    cond, feed = FakeConditionSearch(), FakeFeed([])
+    cond.polls[t0] = [
+        ConditionCandidate(
+            "333333",
+            "EVICTED_CAND",
+            day_open=10200.0,
+            krx_day_low=10150.0,
+            krx_cum_turnover=5e9,
+            current_price=10500.0,
+            prev_close=10000.0,
+            is_nxt_eligible=False,
+            curr_bar_surge_ok=False,
+            seq="1",
+            as_of=t0,
+        )
+    ]
+
+    asyncio.run(
+        process_condition_candidates(
+            strat, cond, feed, {}, {"333333": 10000.0}, t0, "1"
+        )
+    )
+    assert "333333" in feed.active_symbols()
+    assert "333333" in strat._active_candidates
+    # Resubscription must not force same-bar re-qualification REST calls.
+    assert cond.snapshot_calls == [] and cond.recent_bar_calls == []
 
 
 def test_candidate_gate_snapshot_skip_defer_and_prev_close_caching() -> None:
@@ -699,7 +844,7 @@ def test_minute_pulse_preserves_candidates_while_buy_pending() -> None:
         strat._daily_trade_count = 1
         strat._pending_buy_symbols.add("111111")
         strat._active_candidates.add("222222")
-        assert strat.is_daily_trading_completed
+        assert strat.is_entry_capacity_exhausted
 
         await handle_minute_pulse(runner, MinutePulseEvent(dt=t0, is_minute_boundary=True))
         assert "222222" in feed.active_symbols()

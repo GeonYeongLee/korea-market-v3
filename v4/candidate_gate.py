@@ -105,14 +105,26 @@ def _is_poll_aborted(
     strategy: CompositeStrategyV4,
     should_abort: Callable[[], bool] | None,
 ) -> bool:
-    return strategy.is_daily_trading_completed or bool(should_abort is not None and should_abort())
+    return strategy.is_entry_capacity_exhausted or bool(
+        should_abort is not None and should_abort()
+    )
 
 
 def _is_symbol_ineligible(
-    strategy: CompositeStrategyV4, sym: str, *, ignore_disqualified: bool = False
+    strategy: CompositeStrategyV4,
+    sym: str,
+    *,
+    feed: IRealtimeFeedPort | None = None,
+    ignore_disqualified: bool = False,
 ) -> bool:
+    # An active candidate that lost its feed subscription (e.g. WS eviction)
+    # must remain eligible so the gate can resubscribe it; only a subscribed
+    # active candidate is a duplicate.
+    active_candidate_duplicate = sym in strategy._active_candidates and (
+        feed is None or sym in feed.active_symbols()
+    )
     return (
-        sym in strategy._active_candidates
+        active_candidate_duplicate
         or sym in strategy._active_positions
         or sym in strategy._pending_buy_symbols
         or strategy.is_locked_out(sym)
@@ -187,10 +199,35 @@ async def process_condition_candidates(
         if _is_poll_aborted(strategy, should_abort):
             return
         sym = cand.symbol
-        if _is_symbol_ineligible(strategy, sym):
+        if _is_symbol_ineligible(strategy, sym, feed=feed):
             continue
 
         pre_is_nxt = resolve_is_nxt(sym, cand, None, features)
+        if sym in strategy._active_candidates:
+            # Previously qualified candidate whose subscription was lost
+            # (WS eviction / idle cleanup). Restore the subscription without
+            # forcing it through same-bar re-qualification, which would fail
+            # once its surge minute has passed. Entry evaluation on ticks /
+            # bars still applies every trigger, collar and disqualifier.
+            if await feed.subscribe(sym, is_nxt=pre_is_nxt):
+                day_open = strategy.scanner.get_day_open(sym) or cand.day_open
+                if day_open > 0.0:
+                    strategy.entry.register_day_open(sym, day_open)
+                _emit_gate(
+                    audit_sink,
+                    as_of,
+                    sym,
+                    seq=cand.seq or seq,
+                    passed=True,
+                    reason="RESUBSCRIBED",
+                    day_open=day_open,
+                    krx_day_low=cand.krx_day_low,
+                    cum_turnover=cand.krx_cum_turnover,
+                    eff_min_to=strategy.scanner.effective_min_turnover(sym),
+                    is_nxt=pre_is_nxt,
+                    strategy=strategy,
+                )
+            continue
         if cand.prev_close <= 0.0 and prev_closes.get(sym, 0.0) > 0.0:
             strategy.scanner.register_day_open(sym, 0.0, prev_close=prev_closes[sym])
         has_prev_close = (
@@ -222,7 +259,7 @@ async def process_condition_candidates(
                 has_prev_close = True
             if _is_poll_aborted(strategy, should_abort):
                 return
-            if _is_symbol_ineligible(strategy, sym):
+            if _is_symbol_ineligible(strategy, sym, feed=feed):
                 continue
 
         is_nxt = resolve_is_nxt(sym, cand, snapshot, features)
@@ -269,7 +306,7 @@ async def process_condition_candidates(
             )
             if _is_poll_aborted(strategy, should_abort):
                 return
-            if _is_symbol_ineligible(strategy, sym):
+            if _is_symbol_ineligible(strategy, sym, feed=feed):
                 continue
 
         passed_eval = strategy.scanner.evaluate_candidate(
@@ -298,7 +335,7 @@ async def process_condition_candidates(
                 continue
             aborted = _is_poll_aborted(strategy, should_abort)
             if aborted or _is_symbol_ineligible(
-                strategy, sym, ignore_disqualified=was_disqualified
+                strategy, sym, feed=feed, ignore_disqualified=was_disqualified
             ):
                 if (
                     sym not in strategy._active_positions
@@ -411,7 +448,7 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         return
     runner._screener_ran_today = True
     for cand, sig in planned:
-        if runner.strategy.is_daily_trading_completed or runner.risk_guard.is_circuit_broken:
+        if runner.strategy.is_entry_capacity_exhausted or runner.risk_guard.is_circuit_broken:
             break
         existing = runner.broker.get_position(cand.symbol)
         if cand.symbol in runner.strategy._pending_buy_symbols or (

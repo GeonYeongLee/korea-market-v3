@@ -39,7 +39,7 @@ def can_poll_conditions(runner: UnifiedTradingRunner, dt: datetime) -> bool:
     """Returns True if HTS condition search polling is allowed at `dt`."""
     return (
         runner.screener is None
-        and not runner.strategy.is_daily_trading_completed
+        and not runner.strategy.is_entry_capacity_exhausted
         and runner.strategy.max_daily_positions > 0
         and not runner.risk_guard.is_circuit_broken
         and runner.strategy.scanner.start_time <= dt.time() <= runner.strategy.scanner.end_time
@@ -49,7 +49,7 @@ def can_poll_conditions(runner: UnifiedTradingRunner, dt: datetime) -> bool:
 def entry_blocked(runner: UnifiedTradingRunner, symbol: str) -> bool:
     """Returns True if new entries for `symbol` are currently blocked."""
     return (
-        runner.strategy.is_daily_trading_completed
+        runner.strategy.is_entry_capacity_exhausted
         or runner.strategy.current_slot_notional <= 0.0
         or symbol in runner.strategy._pending_buy_symbols
         or runner.strategy.is_locked_out(symbol)
@@ -70,6 +70,29 @@ async def unsubscribe_if_idle(runner: UnifiedTradingRunner, symbol: str) -> None
         and symbol in runner.feed.active_symbols()
     ):
         await runner.feed.unsubscribe(symbol)
+
+
+async def resubscribe_active_candidates(runner: UnifiedTradingRunner) -> None:
+    """Restores feed subscriptions for qualified candidates that lost theirs.
+
+    Slots being temporarily full must not strand candidates: while full we
+    keep existing subscriptions, and once a slot frees (or after a WS
+    eviction) any active candidate missing from the feed is resubscribed so
+    tick/bar entry evaluation can resume.
+    """
+    strategy = runner.strategy
+    if strategy.is_entry_capacity_exhausted or runner.risk_guard.is_circuit_broken:
+        return
+    subscribed = set(runner.feed.active_symbols())
+    for sym in sorted(strategy._active_candidates - subscribed):
+        if (
+            sym in strategy._active_positions
+            or sym in strategy._pending_buy_symbols
+            or strategy.is_locked_out(sym)
+            or strategy.scanner.is_disqualified(sym)
+        ):
+            continue
+        await runner.feed.subscribe(sym)
 
 
 async def prepare_exit_position(
@@ -203,7 +226,7 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         runner.screener is not None
         and not runner._screener_ran_today
         and scanner.start_time <= ev.time <= scanner.end_time
-        and not runner.strategy.is_daily_trading_completed
+        and not runner.strategy.is_entry_capacity_exhausted
         and not runner.risk_guard.is_circuit_broken
     ):
         await run_screener_window(runner, ev)
@@ -230,6 +253,10 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         for sym in list(runner.feed.active_symbols()):
             await unsubscribe_if_idle(runner, sym)
         return
+
+    # Temporarily full slots keep candidate subscriptions alive; a slot that
+    # freed since the last pulse gets its waiting candidates resubscribed.
+    await resubscribe_active_candidates(runner)
 
     if getattr(runner, "condition_poll_interval_sec", None) is None and can_poll_conditions(
         runner, ev.dt
