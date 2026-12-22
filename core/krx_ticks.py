@@ -74,13 +74,13 @@ def round_to_krx_tick(
     raise ValueError(f"Invalid round_mode: {round_mode}. Must be 'floor', 'ceil', or 'round'.")
 
 
-def add_krx_ticks(price: float, ticks: int, side: str = "BUY") -> int:
-    """Adds or subtracts a specific number of KRX ticks from a given price."""
+def step_krx_tick(price: float, ticks: int, side: str = "BUY") -> int:
+    """Steps a price by `ticks` KRX increments, handling tier boundaries accurately."""
     curr = round_to_krx_tick(price, side=side)
     for _ in range(abs(ticks)):
-        step = get_krx_tick_size(curr)
         if ticks > 0:
-            curr += step
+            curr += get_krx_tick_size(curr)
         else:
-            curr = max(1, curr - step)
+            # Below a tier boundary (e.g. 5,000 -> 4,995), the lower tier governs the step.
+            curr = max(1, curr - get_krx_tick_size(curr - 1))
     return curr

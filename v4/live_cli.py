@@ -1,6 +1,6 @@
 """
 REAL-Live CLI Orchestrator for Korea Market v4.
-Supports `all_weather`, `anchor_overnight`, and `combined` relay execution with
+Supports Anchor Overnight execution with
 durable overnight position persistence (`JsonPositionStore`), 07:55/08:55 smart pre-open
 wake, and 15:31 closing-auction settlement window.
 """

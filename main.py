@@ -1,28 +1,23 @@
 """
 Korea Market v4: Unified Modular Systematic Trading Platform.
-CLI Entry point for pure 1-minute bar backtesting, contract verification audit, live trading, and data packing.
+CLI Entry point for synthetic tick backtesting, contract verification audit, live trading, and data packing.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
-
-# Ensure UTF-8 output on Windows console
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except (OSError, ValueError, AttributeError):
-        pass
-
-import argparse
 
 from rich.console import Console
 from rich.panel import Panel
 
 from audit.universal_auditor import UniversalStrategyAuditor
 from core.logging import setup_logger
+from core.utils import configure_utf8_stdio
+from v4.strategy.factory import STRATEGY_PROFILES
+
+configure_utf8_stdio()
 
 console = Console()
 logger = setup_logger()
@@ -94,19 +89,6 @@ def cmd_review_failures() -> None:
 
 def cmd_live(args: argparse.Namespace) -> None:
     """Runs unified v4 live real cash trading on KIS REAL (requires --yes)."""
-    if not args.yes:
-        console.print(
-            Panel(
-                "[bold red]🚨 Safety Guard: Live real cash trading requires the '--yes' confirmation flag.[/bold red]\n"
-                "Execution aborted to prevent accidental real-money orders.\n\n"
-                "To confirm live real trading, run:\n"
-                "  [bold yellow]python main.py live --yes[/bold yellow]",
-                title="[bold red]Live Trading Refused[/bold red]",
-                border_style="red",
-            )
-        )
-        sys.exit(1)
-
     from v4.live_cli import cmd_v4_live
 
     cmd_v4_live(args, console=console)
@@ -153,7 +135,7 @@ def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
         "--anchor-max-change",
         type=float,
         default=28.0,
-        help="Anchor scanner daily change-% cap (default: 28.0, F1; legacy 22.0)",
+        help="Anchor scanner daily change-%% cap (default: 28.0, F1; legacy 22.0)",
     )
     parser.add_argument(
         "--anchor-bo-min-top10",
@@ -181,23 +163,17 @@ def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Korea Market v4 Systematic Trading CLI")
-    subparsers = parser.add_subparsers(dest="command", help="Command to execute")
-
-    # backtest
-    bt_parser = subparsers.add_parser(
-        "backtest", help="Run unified v4 deterministic pure 1-minute bar backtest"
-    )
-    bt_parser.add_argument(
+def _add_strategy_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
         "--strategy",
-        choices=["all_weather", "anchor_overnight", "vcp_intraday", "combined", "combined_vcp"],
-        default=None,
-        help="Strategy profile",
+        choices=STRATEGY_PROFILES,
+        default="anchor_overnight",
+        help="Strategy profile (default: anchor_overnight)",
     )
-    bt_parser.add_argument("--scanner", default="all_weather", help="Scanner module name")
-    bt_parser.add_argument("--entry", default="all_weather", help="Entry module name")
-    bt_parser.add_argument("--exit", default="all_weather", help="Exit module name")
+
+
+def _add_backtest_args(bt_parser: argparse.ArgumentParser) -> None:
+    _add_strategy_arg(bt_parser)
     bt_parser.add_argument(
         "--start",
         default="2026-01-02",
@@ -220,43 +196,15 @@ def main() -> None:
     )
     bt_parser.add_argument(
         "--feed",
-        choices=["bar", "tick"],
-        default="bar",
-        help="Feed model: 'bar' (default, 1m bars) or 'tick' (synthetic ticks; all_weather only)",
-    )
-    bt_parser.add_argument(
-        "--slots", type=int, default=None, help="Fixed daily slots (overrides dynamic slots)"
+        choices=["tick"],
+        default="tick",
+        help="Synthetic ticks reconstructed from minute data (only supported feed)",
     )
     bt_parser.add_argument(
         "--data-dir", default=None, help="Custom path to daily 1-min parquet data directory"
     )
     bt_parser.add_argument(
-        "--min-gap", type=float, default=0.00, help="Min morning gap (default: 0.00 = 0.0%%)"
-    )
-    bt_parser.add_argument(
-        "--max-gap",
-        type=float,
-        default=None,
-        help="Max morning gap override (default: strategy default)",
-    )
-    bt_parser.add_argument(
-        "--max-mae",
-        type=float,
-        default=None,
-        help="Max pre-breakout drop override (default: strategy default)",
-    )
-    bt_parser.add_argument(
         "--export-csv", default=None, help="Custom output path for trade details CSV"
-    )
-    bt_parser.add_argument(
-        "--dynamic",
-        dest="dynamic",
-        action="store_true",
-        default=True,
-        help="Adaptive variables (default: True)",
-    )
-    bt_parser.add_argument(
-        "--fixed", dest="dynamic", action="store_false", help="Fixed fallback constants"
     )
     bt_parser.add_argument("--no-export", action="store_true", help="Disable automatic CSV export")
     bt_parser.add_argument(
@@ -265,32 +213,27 @@ def main() -> None:
         default=False,
         help="Emit structured JSONL audit log for reconciliation",
     )
-    bt_parser.add_argument(
-        "--strict-v3-parity",
-        action="store_true",
-        default=False,
-        help="Pin 09:01~09:15 schedule & re-enable Bar0 bar SL (v3 parity)",
-    )
     _add_anchor_args(bt_parser)
+    bt_parser.add_argument(
+        "--anchor-skip-bull-leader", action="store_true", help="Skip BULL_LEADER entries in replay"
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Korea Market v4 Systematic Trading CLI")
+    subparsers = parser.add_subparsers(dest="command", help="Command to execute")
+
+    # backtest
+    bt_parser = subparsers.add_parser(
+        "backtest", help="Run unified v4 deterministic synthetic tick backtest"
+    )
+    _add_backtest_args(bt_parser)
+
     # audit
     audit_parser = subparsers.add_parser(
         "audit", help="Run Universal Strategy Contract Suite audit (v4)"
     )
-    audit_parser.add_argument(
-        "--strategy",
-        choices=["all_weather", "anchor_overnight", "vcp_intraday", "combined", "combined_vcp"],
-        default=None,
-        help="Strategy profile",
-    )
-    audit_parser.add_argument(
-        "--scanner", default="all_weather", help="Scanner module name (default: all_weather)"
-    )
-    audit_parser.add_argument(
-        "--entry", default="all_weather", help="Entry module name (default: all_weather)"
-    )
-    audit_parser.add_argument(
-        "--exit", default="all_weather", help="Exit module name (default: all_weather)"
-    )
+    _add_strategy_arg(audit_parser)
     audit_parser.add_argument(
         "--ambiguity-mode",
         choices=["pessimistic", "optimistic"],
@@ -308,15 +251,7 @@ def main() -> None:
     live_parser.add_argument(
         "--yes", action="store_true", help="Confirm real cash execution safety gate"
     )
-    live_parser.add_argument(
-        "--strategy",
-        choices=["all_weather", "anchor_overnight", "vcp_intraday", "combined", "combined_vcp"],
-        default=None,
-        help="Strategy profile",
-    )
-    live_parser.add_argument("--scanner", default="all_weather", help="Scanner module name")
-    live_parser.add_argument("--entry", default="all_weather", help="Entry module name")
-    live_parser.add_argument("--exit", default="all_weather", help="Exit module name")
+    _add_strategy_arg(live_parser)
     live_parser.add_argument(
         "--capital", type=float, default=10_000_000.0, help="Initial capital in KRW"
     )
@@ -324,20 +259,9 @@ def main() -> None:
         "--nowait", action="store_true", help="Skip waiting for 09:00 market open"
     )
     live_parser.add_argument(
-        "--v4",
-        action="store_true",
-        help="(Deprecated no-op) Unified v4 engine is now always default",
-    )
-    live_parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Run pre-market sync only without starting event loop",
-    )
-    live_parser.add_argument(
-        "--poll-interval",
-        type=float,
-        default=0.0,
-        help="Minimum condition poll cycle seconds (0 = auto from KIS API TPS)",
     )
     _add_anchor_args(live_parser)
 

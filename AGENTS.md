@@ -1,4 +1,4 @@
-# 🤖 AGENTS.md — Korea Market v3
+# 🤖 AGENTS.md — Korea Market v4
 
 > **AI Agent Operational Router**: High signal, zero clutter. Read referenced docs on demand.
 
@@ -26,8 +26,9 @@
 
 ## 2. Topic References (상세 내용 필요 시 상대 경로 파일 참조)
 - **장애 회고 및 필수 체크리스트**: [docs/00_FAILURES_AND_LESSONS.md](docs/00_FAILURES_AND_LESSONS.md) — 과거 장애 아카이브(Issue 1~5), AI 5대 체크리스트
-- **시스템 아키텍처 및 DIP 구조**: [docs/01_ARCHITECTURE.md](docs/01_ARCHITECTURE.md) — 3대 모듈 책임 및 브로커/피드 주입 구조
+- **시스템 아키텍처 및 DIP 구조**: [docs/07_V4_ARCHITECTURE_SPEC.md](docs/07_V4_ARCHITECTURE_SPEC.md) — v4 3대 모듈 책임 및 브로커/피드 주입 구조
 - **아키텍처 의사결정 기록 (ADR)**: [docs/02_DECISION_LOG.md](docs/02_DECISION_LOG.md) — 모듈화 및 체결 모호성 정책
-- **전략 조립 및 컴포넌트 레지스트리**: [strategy/registry.py](strategy/registry.py) & [strategy/composite.py](strategy/composite.py)
-- **범용 전략 계약 감사 하네스**: [docs/06_UNIVERSAL_STRATEGY_AUDIT.md](docs/06_UNIVERSAL_STRATEGY_AUDIT.md) — 14대 불변량 자동 검증 (0줄 테스트 체계)
+- **전략 조립 및 컴포넌트 팩토리**: [v4/strategy/factory.py](v4/strategy/factory.py) & [v4/strategy/composite.py](v4/strategy/composite.py)
+- **범용 전략 계약 감사 하네스**: [docs/06_UNIVERSAL_STRATEGY_AUDIT.md](docs/06_UNIVERSAL_STRATEGY_AUDIT.md) — Overnight 전략 불변량 자동 검증 (`audit/overnight_verifier.py`)
+- **연구 결과 요약 아카이브**: [docs/RESEARCH_RESULTS.md](docs/RESEARCH_RESULTS.md) — 폐기된 연구/실험 정량 결과 정리
 - **KIS Open API 계약 테스트 가이드**: [docs/09_KIS_API_TESTING_GUIDE.md](docs/09_KIS_API_TESTING_GUIDE.md) — 3계층 API 스키마·파싱·사전점검 자동 강제 규칙

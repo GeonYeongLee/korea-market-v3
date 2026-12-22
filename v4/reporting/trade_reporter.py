@@ -14,20 +14,10 @@ from rich.table import Table
 from core.krx_symbols import load_market_map
 from v4.models import TradeRecord
 
-_SYMBOL_MAP_CACHE: dict[str, str] | None = None
-
 
 def load_symbol_map(metadata_path: str = "data/metadata/market_map.json") -> dict[str, str]:
-    """
-    Loads ticker-to-name mapping from market_map.json via core.krx_symbols.load_market_map().
-    Caches the dictionary in memory.
-    """
-    global _SYMBOL_MAP_CACHE
-    if _SYMBOL_MAP_CACHE is not None:
-        return _SYMBOL_MAP_CACHE
-
-    _SYMBOL_MAP_CACHE = load_market_map(metadata_path)
-    return _SYMBOL_MAP_CACHE
+    """Loads ticker-to-name mapping from market_map.json via `core.krx_symbols.load_market_map`."""
+    return load_market_map(metadata_path)
 
 
 def export_trades_to_csv(

@@ -18,6 +18,7 @@ import websockets
 
 from config.settings import Settings, settings
 from core.auth import TokenManager
+from core.krx_symbols import DEFAULT_NXT_SYMBOLS_PATH
 from core.telemetry import telemetry
 from v4.adapters.kis.bar_accumulator import BarAccumulator
 from v4.adapters.kis.clock import KisLiveClock
@@ -46,7 +47,7 @@ class KisRealtimeFeed(IRealtimeFeedPort):
         broker: IBrokerPort | None = None,
         clock: IClock | None = None,
         nxt_symbols: set[str] | None = None,
-        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH,
         market_open_time: time = time(9, 0),
         market_close_time: time = time(15, 30),
         session_end_time: time | None = None,

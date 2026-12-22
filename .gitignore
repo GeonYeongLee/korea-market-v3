@@ -20,6 +20,8 @@ logs/
 # Data & Output
 data/
 reports/
+_legacy/
+.ruff_cache/
 
 # IDE & OS
 .vscode/

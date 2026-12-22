@@ -15,15 +15,16 @@ import struct
 import urllib.request
 import zipfile
 import zlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 from config.settings import settings
+from core.utils import KST
 
 logger = logging.getLogger("kis.symbols")
 
 # Daily-cache freshness is keyed by KRX market date, so use KST explicitly.
-_KST = timezone(timedelta(hours=9))
+_KST = KST
 
 DEFAULT_NXT_SYMBOLS_PATH: str = "data/metadata/nxt_symbols.json"
 DEFAULT_MARKET_MAP_PATH: str = "data/metadata/market_map.json"
@@ -135,26 +136,6 @@ def get_krx_name_map() -> dict[str, str]:
     if not _symbol_to_name:
         refresh_krx_symbols()
     return _symbol_to_name
-
-
-def get_krx_code_map() -> dict[str, str]:
-    """Fetches or returns cached KRX reverse map (name -> code)."""
-    global _name_to_symbol
-    if not _name_to_symbol:
-        get_krx_name_map()
-    return _name_to_symbol
-
-
-def get_name_by_symbol(symbol: str, default: str | None = None) -> str:
-    """Returns company name for a given 6-digit stock code."""
-    name_map = get_krx_name_map()
-    return name_map.get(symbol, default if default is not None else symbol)
-
-
-def get_symbol_by_name(name: str) -> str | None:
-    """Returns 6-digit stock code for a given company name."""
-    code_map = get_krx_code_map()
-    return code_map.get(name.strip())
 
 
 def _nxt_cache_candidates() -> list[Path]:

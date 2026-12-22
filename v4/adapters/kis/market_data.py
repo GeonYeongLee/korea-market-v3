@@ -21,18 +21,19 @@ from pathlib import Path
 from typing import Any
 
 from core.dynamic_features import DynamicFeatureProvider
-from core.krx_symbols import get_krx_name_map, load_nxt_symbol_set, refresh_nxt_symbols
+from core.krx_symbols import (
+    DEFAULT_NXT_SYMBOLS_PATH,
+    get_krx_name_map,
+    load_nxt_symbol_set,
+    refresh_nxt_symbols,
+)
+from core.utils import parse_date_opt
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.interfaces import IMarketDataPort, OrderBookSnapshot
+from v4.market_models import LATE_OPEN_CALENDAR
 from v4.models import SessionSchedule, SymbolFeatures
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.market_data")
-
-LATE_OPEN_CALENDAR: dict[date, tuple[time, time]] = {
-    date(2025, 11, 13): (time(10, 0), time(16, 30)),
-    date(2026, 1, 2): (time(10, 0), time(15, 30)),
-    date(2026, 11, 19): (time(10, 0), time(16, 30)),
-}
 
 
 def prev_weekday(d: date) -> date:
@@ -47,23 +48,7 @@ def prev_weekday(d: date) -> date:
 
 def _parse_date(val: Any) -> date | None:
     """Parses date/datetime/YYYYMMDD/YYYY-MM-DD into a `date`, returning None if invalid."""
-    if val is None:
-        return None
-    if isinstance(val, datetime):
-        return val.date()
-    if isinstance(val, date):
-        return val
-    s = str(val).strip()
-    if not s:
-        return None
-    try:
-        if len(s) == 8 and s.isdigit():
-            return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
-        if len(s) >= 10:
-            return date.fromisoformat(s[:10])
-    except ValueError:
-        return None
-    return None
+    return parse_date_opt(val)
 
 
 class KisMarketDataAdapter(IMarketDataPort):
@@ -79,7 +64,7 @@ class KisMarketDataAdapter(IMarketDataPort):
     def __init__(
         self,
         feature_provider: DynamicFeatureProvider | None = None,
-        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH,
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
         rest_client: Any = None,
     ) -> None:
@@ -147,7 +132,9 @@ class KisMarketDataAdapter(IMarketDataPort):
                     if parsed_dates:
                         self._parquet_max_date = max(parsed_dates)
                     if "symbol" in df.columns and "high" in df.columns:
-                        grp_h = df.sort_values(["symbol", "date"]).groupby("symbol", sort=False)["high"]
+                        grp_h = df.sort_values(["symbol", "date"]).groupby("symbol", sort=False)[
+                            "high"
+                        ]
                         self._prev_60d_highs = {
                             str(k): float(v)
                             for k, v in grp_h.apply(lambda s: float(s.tail(60).max())).items()

@@ -19,14 +19,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 ROOT_REPO_DIR = BASE_DIR.parent if (BASE_DIR.parent / "data").exists() else BASE_DIR
 SHARED_DATA_DIR = ROOT_REPO_DIR / "data"
 
-# Load .env if present (check v3 local first, then korea-market_v2, then root repository if any)
+# Load .env if present (local repo first, then shared parent repository if any)
 env_file = BASE_DIR / ".env"
-v2_env_file = BASE_DIR.parent / "korea-market_v2" / ".env"
 root_env_file = ROOT_REPO_DIR / ".env"
 if env_file.exists():
     load_dotenv(dotenv_path=env_file)
-elif v2_env_file.exists():
-    load_dotenv(dotenv_path=v2_env_file)
 elif root_env_file.exists():
     load_dotenv(dotenv_path=root_env_file)
 else:
@@ -188,7 +185,6 @@ class Settings(BaseModel):
         )
     )
     logs_dir: Path = BASE_DIR / "logs"
-    backtest_results_dir: Path = BASE_DIR / "backtest_results"
 
     # Rate limiting
     rest_max_requests_per_sec: float = 18.0  # Under 20 req/s KIS hard limit

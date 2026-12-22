@@ -6,22 +6,16 @@ Communicates strictly through `v4/interfaces.py` ports and `CompositeStrategyV4`
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-import time as pytime
 from datetime import date, time
 
 from v4.audit_sink import NullAuditSink
-from v4.candidate_gate import process_condition_candidates
 from v4.event_handlers import (
-    can_poll_conditions,
     handle_bar_close,
     handle_minute_pulse,
     handle_tick,
-    resolve_condition_seq,
     unsubscribe_if_idle,
 )
-from v4.exit_execution import LimitExitTracker
 from v4.interfaces import (
     IAuditSink,
     IBrokerPort,
@@ -101,7 +95,6 @@ class UnifiedTradingRunner:
             unsubscribe_if_idle=self._unsubscribe_if_idle,
             audit_sink=self.audit_sink,
             position_store=self.position_store,
-            limit_exit_tracker=LimitExitTracker(enabled=is_live_tick_driven),
             order_book=order_book,
         )
 
@@ -117,76 +110,11 @@ class UnifiedTradingRunner:
         self._post_auction_reconciled: bool = False
         self._post_open_reconciled: bool = False
 
-    def _should_abort_condition_poll(self) -> bool:
-        if not self._running or not self._day_ready or self._current_date is None:
-            return True
-        if self.strategy.is_daily_trading_completed or self.risk_guard.is_circuit_broken:
-            return True
-        return self.clock.now().time() > self.strategy.cutoff_time
-
-    async def _condition_poll_loop(self) -> None:
-        if self.condition_poll_interval_sec is None or self.screener is not None:
-            return
-        while self._running and (self._current_date is None or not self._day_ready):
-            await self.clock.sleep(0.1)
-        while self._running:
-            now_dt = self.clock.now()
-            if now_dt.time() > self.strategy.cutoff_time or (
-                self.strategy.is_daily_trading_completed and not self.strategy._pending_buy_symbols
-            ):
-                break
-            if can_poll_conditions(self, now_dt):
-                if self.strategy._daily_trade_count == 0 and not self.broker.get_positions():
-                    bal = self.broker.get_balance()
-                    self.strategy.refresh_effective_capital(
-                        bal.sizing_cash if bal is not None else None
-                    )
-                seq = resolve_condition_seq(self._market_open_time, now_dt)
-                cycle_start = pytime.monotonic()
-                calls_before = int(getattr(self.condition_search, "rest_call_count", 0))
-                try:
-                    await process_condition_candidates(
-                        self.strategy,
-                        self.condition_search,
-                        self.feed,
-                        self._day_features,
-                        self._day_prev_closes,
-                        now_dt,
-                        seq,
-                        audit_sink=self.audit_sink,
-                        should_abort=self._should_abort_condition_poll,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.error("Condition poll loop error: %s", exc, exc_info=True)
-                elapsed = max(0.0, pytime.monotonic() - cycle_start)
-                calls_in_cycle = max(
-                    1, int(getattr(self.condition_search, "rest_call_count", 0)) - calls_before
-                )
-                compute_min_cycle = getattr(self.condition_search, "compute_min_cycle_sec", None)
-                target_cycle = (
-                    max(self.condition_poll_interval_sec, float(compute_min_cycle(calls_in_cycle)))
-                    if callable(compute_min_cycle)
-                    else self.condition_poll_interval_sec
-                )
-                min_yield = 0.05 if target_cycle >= 0.1 else 0.0
-                await self.clock.sleep(max(min_yield, target_cycle - elapsed))
-            else:
-                await self.clock.sleep(
-                    min(0.25, max(0.05, self.condition_poll_interval_sec or 0.25))
-                )
-
     async def run(
         self, start_date: date | None = None, end_date: date | None = None
     ) -> list[TradeRecord]:
         await self.feed.start()
         self._running = True
-        poll_task: asyncio.Task[None] | None = None
-        if self.condition_poll_interval_sec is not None and self.screener is None:
-            poll_task = asyncio.create_task(
-                self._condition_poll_loop(), name=f"ConditionPoll_{self.strategy.strategy_id}"
-            )
         try:
             async for ev in self.feed.stream_events(start_date=start_date, end_date=end_date):
                 try:
@@ -201,10 +129,6 @@ class UnifiedTradingRunner:
         finally:
             self._running = False
             self._day_ready = False
-            if poll_task is not None:
-                poll_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await poll_task
             self._current_date = None
             await self.feed.stop()
         return self.broker.get_completed_trades()
@@ -284,39 +208,6 @@ class UnifiedTradingRunner:
         root_broker = getattr(self.broker, "inner", self.broker)
         protected = {s for s, p in root_broker.get_positions().items() if p and p.quantity > 0}
         protected.update(o.symbol for o in root_broker.get_pending_orders() if o.symbol)
-        if not self.strategy.allow_overnight:
-            for _attempt in range(3):
-                pending = [
-                    sym for sym, p in self.broker.get_positions().items() if p and p.quantity > 0
-                ]
-                if not pending:
-                    break
-                for sym in pending:
-                    pos = self.broker.get_position(sym)
-                    if not pos or pos.quantity <= 0:
-                        continue
-                    exec_p = pos.current_price if pos.current_price > 0.0 else pos.avg_price
-                    ret = await self.executor.submit_exit_order(
-                        sym, pos.quantity, exec_p, "EOD_FAILSAFE_LIQUIDATION", self.clock.now()
-                    )
-                    if ret is None or ret.status.name == "REJECTED":
-                        logger.error(
-                            "[EOD FAILSAFE] %s liquidation not accepted (ret=%s); will retry",
-                            sym,
-                            ret,
-                        )
-                        continue
-                    protected.discard(sym)
-                await self.executor.drain_order_events()
-            leftover = [
-                sym for sym, p in self.broker.get_positions().items() if p and p.quantity > 0
-            ]
-            if leftover:
-                logger.error(
-                    "[EOD FAILSAFE] unliquidated intraday positions after retries: %s",
-                    leftover,
-                )
-                protected.update(leftover)
         for sym in list(self.feed.active_symbols()):
             if sym not in protected:
                 await self.feed.unsubscribe(sym)

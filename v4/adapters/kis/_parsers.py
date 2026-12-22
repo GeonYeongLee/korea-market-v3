@@ -37,3 +37,16 @@ def parse_optional_float(raw: Any) -> float | None:
         return float(raw)
     except (ValueError, TypeError):
         return None
+
+
+def parse_orderable_cash_basis(psbl: dict[str, Any] | None) -> float | None:
+    """Returns non-negative finite KIS sizing basis (`nrcvb_buy_amt`, else `max_buy_amt`)."""
+    import math
+
+    if not isinstance(psbl, dict):
+        return None
+    for key in ("nrcvb_buy_amt", "max_buy_amt"):
+        parsed = parse_optional_float(psbl.get(key))
+        if parsed is not None and math.isfinite(parsed) and parsed >= 0.0:
+            return parsed
+    return None

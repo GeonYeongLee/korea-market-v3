@@ -1,11 +1,12 @@
 """
-Deterministic Minute-Bar Realtime Feed Adapter for Korea Market v4 Backtesting.
+Synthetic Tick Realtime Feed Adapter for Korea Market v4 Backtesting.
 Implements `IRealtimeFeedPort` by driving `BacktestConditionSearchAdapter`,
-emitting `MinutePulseEvent` -> `BarCloseEvent` in `(dt ASC, turnover DESC, symbol ASC)`.
+emitting `MinutePulseEvent` -> ticks -> bar closes in time and symbol order.
 """
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from datetime import date, datetime, time, timedelta
@@ -20,10 +21,10 @@ from v4.adapters.backtest.parquet_loader import (
 )
 from v4.interfaces import IRealtimeFeedPort
 from v4.market_models import shift_from_0900
-from v4.models import BarCloseEvent, MarketEvent, MinuteBar, MinutePulseEvent
+from v4.models import MarketEvent, MinuteBar, MinutePulseEvent
 
 
-class BacktestRealtimeFeed(IRealtimeFeedPort):
+class _ReplayScheduler(IRealtimeFeedPort, ABC):
     """Unified event pump streaming parquet 1m bars as `MinutePulseEvent` + `BarCloseEvent`."""
 
     def __init__(
@@ -103,12 +104,12 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
     def active_symbols(self) -> list[str]:
         return list(self._subscriptions.keys())
 
+    @abstractmethod
     def _events_for_bar(
         self, day_idx: object, idx: int, cur_dt: datetime, bar: MinuteBar, is_pm_row: bool
     ) -> list[MarketEvent]:
         """Events emitted for one subscribed symbol-minute (hook for the tick feed subclass)."""
-        del day_idx, idx, is_pm_row
-        return [BarCloseEvent(symbol=bar.symbol, dt=cur_dt, bar=bar)]
+        raise NotImplementedError
 
     async def stream_events(
         self, start_date: date | None = None, end_date: date | None = None
@@ -173,7 +174,7 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
                     break
 
                 if self.condition_emulator is not None:
-                    self.condition_emulator.advance_minute(day_idx, cur_dt)
+                    self.condition_emulator.advance_minute(day_idx, cur_dt - timedelta(minutes=1))
 
                 cur_t = cur_dt.time()
                 in_scan = m_open <= cur_t <= eff_scan_end
@@ -188,6 +189,7 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
                     )
 
                 if self._subscriptions:
+                    events: list[MarketEvent] = []
                     emitted_close_syms: set[str] = set()
                     start_i, end_i = day_idx.get_minute_range(cur_dt)
                     for idx in range(start_i, end_i):
@@ -202,8 +204,7 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
                         b = day_idx.bar(idx)
                         if not is_pm_row and b.close > 0.0:
                             last_reg_close[sym] = b.close
-                        for out_ev in self._events_for_bar(day_idx, idx, cur_dt, b, is_pm_row):
-                            yield out_ev
+                        events.extend(self._events_for_bar(day_idx, idx, cur_dt, b, is_pm_row))
                     if (
                         is_end
                         and cur_t >= time(15, 29)
@@ -227,6 +228,11 @@ class BacktestRealtimeFeed(IRealtimeFeedPort):
                                     turnover=cp,
                                     source="daily_close_auction_fallback",
                                 )
-                                yield BarCloseEvent(symbol=sym, dt=cur_dt, bar=fb_bar)
+                                events.extend(
+                                    self._events_for_bar(day_idx, end_i, cur_dt, fb_bar, False)
+                                )
+                    for event in sorted(events, key=lambda item: (item.dt, item.symbol)):
+                        if event.symbol in self._subscriptions:
+                            yield event
 
                 cur_dt += timedelta(minutes=1)

@@ -100,7 +100,9 @@ class BarAccumulator:
 
     def flush_expired(self, now_dt: datetime) -> list[BarCloseEvent]:
         """Flushes any forming bar whose minute `M` has reached `M+1:00.1`."""
-        eff_now = now_dt + timedelta(seconds=self.clock_offset_sec) if self._recent_offsets else now_dt
+        eff_now = (
+            now_dt + timedelta(seconds=self.clock_offset_sec) if self._recent_offsets else now_dt
+        )
         cur_min = eff_now.replace(second=0, microsecond=0)
         closed: list[BarCloseEvent] = []
         for sym in list(self._bars.keys()):

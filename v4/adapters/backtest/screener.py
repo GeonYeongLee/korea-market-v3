@@ -15,7 +15,7 @@ from v4.adapters._symbol_filter import is_valid_krx_common_stock
 from v4.adapters.backtest.market_data import BacktestMarketDataAdapter
 from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex
 from v4.interfaces import IScreenerPort
-from v4.models import ScreenerCandidate
+from v4.models import ScreenerCandidate, build_screener_candidate
 
 logger = logging.getLogger("korea_market.v4.adapters.backtest.screener")
 
@@ -133,14 +133,10 @@ class BacktestScreenerAdapter(IScreenerPort):
             d_high = reg_high[sym]
             d_low = reg_low[sym]
             cp = reg_close[sym]
-            rng = d_high - d_low
-            u_shadow = (d_high - max(d_open, cp)) / rng if rng > 0.0 else 0.0
-            l_shadow = (min(d_open, cp) - d_low) / rng if rng > 0.0 else 0.0
             feat = features.get(sym)
             h60 = feat.prev_60d_high if feat is not None else 0.0
-            ratio_60d = (cp / h60) if h60 > 0.0 else 0.0
             out.append(
-                ScreenerCandidate(
+                build_screener_candidate(
                     symbol=sym,
                     as_of=as_of,
                     turnover=to_val,
@@ -150,12 +146,7 @@ class BacktestScreenerAdapter(IScreenerPort):
                     day_low=d_low,
                     current_price=cp,
                     prev_close=pc,
-                    change_pct=(cp - pc) / pc * 100.0,
-                    body_ret=(cp - d_open) / d_open * 100.0,
-                    upper_shadow=max(0.0, u_shadow),
-                    lower_shadow=max(0.0, l_shadow),
                     prev_60d_high=h60,
-                    ratio_60d=ratio_60d,
                     is_nxt_eligible=feat.is_nxt_eligible if feat is not None else None,
                 )
             )

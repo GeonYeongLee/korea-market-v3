@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
-from datetime import date, datetime
+from datetime import date, datetime, time
+from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
 from v4.interfaces import (
@@ -11,13 +12,19 @@ from v4.interfaces import (
     IBrokerPort,
     IClock,
     IConditionSearchPort,
+    IEntryComponent,
+    IExitComponent,
     IMarketDataPort,
     IRealtimeFeedPort,
+    IScannerComponent,
 )
+from v4.market_rules import DEFAULT_COMMISSION_RATE, DEFAULT_SELL_TAX_RATE
 from v4.models import (
     AccountBalance,
     ConditionCandidate,
+    EntrySignal,
     ExecutionMode,
+    ExitSignal,
     IntradaySnapshot,
     MarketEvent,
     MinuteBar,
@@ -31,14 +38,7 @@ from v4.models import (
     TickEvent,
     TradeRecord,
 )
-from v4.risk import DailyRiskGuard
-from v4.runner import UnifiedTradingRunner
-from v4.strategy import (
-    AllWeatherEntryV4,
-    AllWeatherExitV4,
-    AllWeatherScannerV4,
-    CompositeStrategyV4,
-)
+from v4.strategy.composite import CompositeStrategyV4
 
 
 class FakeClock(IClock):
@@ -160,8 +160,8 @@ class FakeBroker(IBrokerPort):
         self,
         initial_capital: float = 10_000_000.0,
         slippage_rate: float = 0.00035,
-        comm_rate: float = 0.00014,
-        tax_rate: float = 0.0018,
+        comm_rate: float = DEFAULT_COMMISSION_RATE,
+        tax_rate: float = DEFAULT_SELL_TAX_RATE,
     ) -> None:
         self.initial_capital = initial_capital
         self.cash = initial_capital
@@ -362,44 +362,97 @@ class FakeBroker(IBrokerPort):
         return []
 
 
+class _StubScanner(IScannerComponent):
+    name = "stub_scanner"
+
+    def on_day_open(
+        self,
+        current_date: date,
+        prev_closes: dict[str, float] | None = None,
+        features: dict[str, SymbolFeatures] | None = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: ExecutionMode | None = None,
+    ) -> None:
+        if execution_mode is not None:
+            self.execution_mode = execution_mode
+
+    def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
+        return None
+
+    def evaluate_candidate(
+        self,
+        cand: ConditionCandidate,
+        snapshot: IntradaySnapshot | None = None,
+        recent_bars: list[MinuteBar] | None = None,
+    ) -> bool:
+        return False
+
+
+class _StubEntry(IEntryComponent):
+    name = "stub_entry"
+
+    def on_day_open(
+        self,
+        current_date: date,
+        features: dict[str, SymbolFeatures] | None = None,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+    ) -> None:
+        return None
+
+    def evaluate_entry(
+        self,
+        symbol: str,
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+        context_state: dict[str, Any] | None = None,
+    ) -> EntrySignal | None:
+        return None
+
+
+class _StubExit(IExitComponent):
+    name = "stub_exit"
+
+    def on_day_open(
+        self,
+        current_date: date,
+        market_open_time: time = time(9, 0),
+        market_close_time: time = time(15, 30),
+        execution_mode: ExecutionMode | None = None,
+    ) -> None:
+        if execution_mode is not None:
+            self.execution_mode = execution_mode
+
+    def on_position_opened(self, position: Position) -> None:
+        return None
+
+    def evaluate_exit(
+        self,
+        position: Position,
+        bar: MinuteBar | None = None,
+        tick: TickEvent | None = None,
+    ) -> ExitSignal | None:
+        return None
+
+
 def make_v4_strategy(
-    mode: str = "pessimistic",
+    mode: ExecutionMode = "pessimistic",
     max_pos: int = 2,
-    shift: bool = True,
-    failed_cut: bool | None = None,
     max_trades_per_day: int | None = None,
 ) -> CompositeStrategyV4:
-    exit_kwargs: dict = {"execution_mode": mode}
-    if failed_cut is not None:
-        exit_kwargs["failed_cut_enabled"] = failed_cut
+    """Builds a minimal stub CompositeStrategyV4 decoupled from archived strategies."""
+    scanner = _StubScanner()
+    scanner.execution_mode = mode
+    exit_policy = _StubExit()
+    exit_policy.execution_mode = mode
     return CompositeStrategyV4(
-        scanner=AllWeatherScannerV4(shift_to_market_open=shift, execution_mode=mode),
-        entry=AllWeatherEntryV4(shift_to_market_open=shift),
-        exit_policy=AllWeatherExitV4(**exit_kwargs),
+        scanner=scanner,
+        entry=_StubEntry(),
+        exit_policy=exit_policy,
+        total_capital=10_000_000.0,
         max_daily_positions=max_pos,
         base_slots=max_pos,
         max_trades_per_day=max_trades_per_day,
         execution_mode=mode,
-    )
-
-
-def make_v4_runner(
-    events: list[MarketEvent],
-    cond: FakeConditionSearch | None = None,
-    broker: FakeBroker | None = None,
-    market_data: FakeMarketData | None = None,
-    strategy: CompositeStrategyV4 | None = None,
-    mode: str = "pessimistic",
-    **kwargs,
-) -> UnifiedTradingRunner:
-    return UnifiedTradingRunner(
-        strategy or make_v4_strategy(mode=mode),
-        FakeClock(),
-        market_data or FakeMarketData(),
-        cond or FakeConditionSearch(),
-        FakeFeed(events),
-        broker or FakeBroker(),
-        DailyRiskGuard(),
-        execution_mode=mode,
-        **kwargs,
     )

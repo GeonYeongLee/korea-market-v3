@@ -6,14 +6,14 @@
 
 ## 1. The 3-Layer KIS API Enforcement Architecture
 
-1. **Layer 1 — Declarative Registry ([core/kis_api_contracts.py](file:///d:/repo/korea-market_v4-anchor/core/kis_api_contracts.py))**
+1. **Layer 1 — Declarative Registry ([core/kis_api_contracts.py](../core/kis_api_contracts.py))**
    - Single source of truth (`REST_API_CONTRACTS` & `WS_API_CONTRACTS`) listing every `/oauth2/` or `/uapi/` path, REAL/VTS `tr_id`, `required_request_keys`, `forbidden_request_keys`, `used_in_live`, and `live_probe_mode` (`"read_only"`, `"mutating_no_live_probe"`, `"unused"`).
-2. **Layer 2 — Self-Enforcing Contract Suite ([tests/test_kis_api_contracts.py](file:///d:/repo/korea-market_v4-anchor/tests/test_kis_api_contracts.py))**
+2. **Layer 2 — Self-Enforcing Contract Suite ([tests/test_kis_api_contracts.py](../tests/test_kis_api_contracts.py))**
    - **AST Auto-Discovery**: Scans `core/auth.py`, `core/rest_client.py`, `config/settings.py`, and `v4/adapters/kis/*.py`. Any unregistered `/oauth2/` or `/uapi/` path or `TTTC`/`VTTC`/`FHKST`/`FHPST`/`HHKST`/`H0` TR_ID fails CI immediately.
    - **1:1 Live Transport Cases (`REST_CONTRACT_CASES`)**: Every `used_in_live=True` contract MUST have an executable case invoking the real `TokenManager` / `KISRestClient` method in both `"real"` and `"vts"` modes and asserting exact HTTP method, URL suffix, `tr_id` header, required keys, and forbidden keys.
    - **WebSocket & Crypto Gate**: Tests subscription JSON payload, `PINGPONG` echo, `AUTH_FAILED`, real AES-CBC `H0STCNI0`/`H0STCNI9` decryption, `volume_power`, `hts_id` auto-subscribe, and 30s silence watchdog.
    - **Preflight Sync Gate**: Asserts `check_live_readiness.CHECKED_READ_ONLY_APIS == live_read_only_api_names()`.
-3. **Layer 3 — Live Read-Only Preflight ([check_live_readiness.py](file:///d:/repo/korea-market_v4-anchor/check_live_readiness.py))**
+3. **Layer 3 — Live Read-Only Preflight ([check_live_readiness.py](../check_live_readiness.py))**
    - Runs every live `read_only` endpoint against KIS REAL/VTS without placing orders (`py -3.12 main.py check-live --env real`).
 
 ---

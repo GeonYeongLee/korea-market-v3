@@ -4,7 +4,7 @@ Single Source of Truth (SSOT) for KIS Market Venue & TR-ID Routing (KRX vs NXT/S
 
 from __future__ import annotations
 
-from core.krx_symbols import load_nxt_symbol_set
+from core.krx_symbols import DEFAULT_NXT_SYMBOLS_PATH, load_nxt_symbol_set
 
 
 class KisVenueResolver:
@@ -21,7 +21,7 @@ class KisVenueResolver:
         cls,
         venue: KisVenueResolver | None = None,
         nxt_symbols: set[str] | None = None,
-        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH,
     ) -> KisVenueResolver:
         """Returns `venue` if supplied; otherwise resolves NXT symbols from explicit set or metadata file."""
         if venue is not None:

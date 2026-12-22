@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from core.krx_ticks import get_krx_tick_size
+from core.krx_ticks import get_krx_tick_size, step_krx_tick
 from v4.market_models import MinuteBar, TickEvent
 
 PATH_PESSIMISTIC = "LHC"
@@ -25,13 +25,10 @@ _VALID_PATHS = (PATH_PESSIMISTIC, PATH_OPTIMISTIC)
 MODE_TO_PATH = {"pessimistic": PATH_PESSIMISTIC, "optimistic": PATH_OPTIMISTIC}
 
 
-def _step_up(price: float, tick_size_fn: Callable[[float], int]) -> float:
-    return price + tick_size_fn(price)
-
-
-def _step_down(price: float, tick_size_fn: Callable[[float], int]) -> float:
-    # Tick size below the current price decides the step (5,000 -> 4,995, not 4,990).
-    return price - tick_size_fn(price - 1)
+def _step_price(price: float, ticks: int, tick_size_fn: Callable[[float], int]) -> float:
+    if tick_size_fn is get_krx_tick_size:
+        return float(step_krx_tick(price, ticks))
+    return price + tick_size_fn(price) if ticks > 0 else price - tick_size_fn(price - 1)
 
 
 def build_price_path(
@@ -49,9 +46,9 @@ def build_price_path(
         cur = seq[-1]
         while cur != target:
             if cur < target:
-                cur = min(_step_up(cur, tick_size_fn), target)
+                cur = min(_step_price(cur, 1, tick_size_fn), target)
             else:
-                cur = max(_step_down(cur, tick_size_fn), target)
+                cur = max(_step_price(cur, -1, tick_size_fn), target)
             seq.append(cur)
     return seq
 

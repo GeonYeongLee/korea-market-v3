@@ -11,20 +11,21 @@ import logging
 import os
 import threading
 import time
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import requests
 
 from config.settings import Settings, settings
+from core.utils import KST
 
 logger = logging.getLogger("kis.auth")
 
 # KIS returns the token expiry string in KST market time; token-expiry
 # comparisons are monotonic durations, so both sides are kept timezone-aware
 # UTC to stay correct regardless of the host local timezone.
-_KST = timezone(timedelta(hours=9))
+_KST = KST
 
 
 class TokenManager:

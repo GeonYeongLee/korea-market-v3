@@ -200,3 +200,20 @@ class TradeRecord:
     mae_pct: float = 0.0
     strategy_id: str = ""
     asset_class: str = "KR_EQUITY"
+
+
+# Single source of truth for KIS/broker insufficient-funds rejection detection.
+BALANCE_REJECTION_TERMS: tuple[str, ...] = (
+    "초과",
+    "부족",
+    "예수금",
+    "가능금액",
+    "INSUFFICIENT",
+    "BALANCE",
+)
+
+
+def is_balance_rejection(message: str) -> bool:
+    """Returns True when an order rejection message indicates insufficient buying power."""
+    msg = (message or "").upper()
+    return any(term in msg for term in BALANCE_REJECTION_TERMS)

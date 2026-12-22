@@ -24,18 +24,11 @@ import argparse
 import logging
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 # UTF-8 terminal encoding safeguard
-if sys.stdout and hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
 ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -46,7 +39,12 @@ from rich.table import Table
 
 from config.settings import Settings, settings
 from core.auth import TokenManager
+from core.krx_symbols import DEFAULT_NXT_SYMBOLS_PATH
 from core.rest_client import KISRestClient
+from core.utils import KST, configure_utf8_stdio
+from v4.adapters.kis._parsers import parse_optional_float, parse_orderable_cash_basis
+
+configure_utf8_stdio()
 
 console = Console(force_terminal=True, legacy_windows=False)
 logger = logging.getLogger("kis.preflight")
@@ -130,17 +128,10 @@ def test_balance(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
         ord_cash = psbl.get("ord_psbl_cash") if isinstance(psbl, dict) else None
         cash = float(ord_cash if ord_cash not in (None, "") else summary.get("dnca_tot_amt", 0.0))
 
-        def _psbl_amount(key: str) -> float | None:
-            raw = psbl.get(key) if isinstance(psbl, dict) else None
-            if raw is None or str(raw).strip() == "":
-                return None
-            try:
-                return float(raw)
-            except (TypeError, ValueError):
-                return None
-
-        nrcvb_buy_amt = _psbl_amount("nrcvb_buy_amt")
-        max_buy_amt = _psbl_amount("max_buy_amt")
+        psbl_dict = psbl if isinstance(psbl, dict) else None
+        nrcvb_buy_amt = parse_optional_float(psbl_dict.get("nrcvb_buy_amt")) if psbl_dict else None
+        max_buy_amt = parse_optional_float(psbl_dict.get("max_buy_amt")) if psbl_dict else None
+        sizing_basis = parse_orderable_cash_basis(psbl_dict)
         tot_equity = float(summary.get("tot_evlu_amt", 0.0))
         eval_pnl = float(summary.get("evlu_pfls_smtl_amt", 0.0))
         scts_evlu = float(summary.get("scts_evlu_amt", 0.0))
@@ -151,6 +142,7 @@ def test_balance(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
             "cash": cash,
             "nrcvb_buy_amt": nrcvb_buy_amt,
             "max_buy_amt": max_buy_amt,
+            "sizing_basis": sizing_basis,
             "tot_equity": tot_equity,
             "eval_pnl": eval_pnl,
             "scts_evlu": scts_evlu,
@@ -248,7 +240,7 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
         all_ok = False
         results["daily_bars"] = {"status": "FAIL", "error": str(e)}
 
-    # 5c. Today Minute Bars (FHKST03010200 — all_weather same-bar & splice verification)
+    # 5c. Today Minute Bars (FHKST03010200)
     t0 = time.time()
     try:
         m_bars = client.get_today_minute_bars("005930", market_div="J")
@@ -321,14 +313,14 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, dict[str, Any]]:
             KisRealtimeFeed,
         )
 
-        nxt_set = load_nxt_symbol_set("data/metadata/nxt_symbols.json")
+        nxt_set = load_nxt_symbol_set(DEFAULT_NXT_SYMBOLS_PATH)
         if not nxt_set:
             # An empty/missing NXT master must FAIL the preflight: silently
             # routing everything to the KRX-only TR would misroute every
             # NXT symbol in live trading.
             return False, {
                 "status": "FAIL",
-                "error": "NXT symbol set empty or metadata missing (data/metadata/nxt_symbols.json)",
+                "error": f"NXT symbol set empty or metadata missing ({DEFAULT_NXT_SYMBOLS_PATH})",
             }
         feed = KisRealtimeFeed(cfg=cfg, nxt_symbols=nxt_set)
         nxt_tr = feed._resolve_tr_id("005930", True)
@@ -413,7 +405,7 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
         Panel.fit(
             f"[bold {env_color}]🚀 한국투자증권 Open API 실전매매 전 진단 검사 (Pre-Flight Healthcheck)[/bold {env_color}]\n"
             f"[cyan]실행 환경:[/cyan] [bold {env_color}]{env_title}[/bold {env_color}]  |  "
-            f"[cyan]진단 시각:[/cyan] {datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M:%S')}",
+            f"[cyan]진단 시각:[/cyan] {datetime.now(KST).strftime('%Y-%m-%d %H:%M:%S')}",
             border_style=env_color,
         )
     )
@@ -497,9 +489,9 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
 
         nrcvb_buy_amt = bal_res.get("nrcvb_buy_amt")
         max_buy_amt = bal_res.get("max_buy_amt")
-        # No-margin priority: nrcvb_buy_amt (미수없는매수금액) is the sizing basis;
-        # max_buy_amt is fallback-only (it assumes margin use).
-        sizing_basis = nrcvb_buy_amt if nrcvb_buy_amt is not None else max_buy_amt
+        sizing_basis = bal_res.get("sizing_basis")
+        if sizing_basis is None:
+            sizing_basis = nrcvb_buy_amt if nrcvb_buy_amt is not None else max_buy_amt
         orderable_note = (
             f"최대주문금액: {sizing_basis:,.0f}원"
             if sizing_basis is not None

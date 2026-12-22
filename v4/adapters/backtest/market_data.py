@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from core.dynamic_features import DynamicFeatureProvider
-from core.krx_symbols import load_nxt_symbol_set as load_nxt_symbols
+from core.krx_symbols import DEFAULT_NXT_SYMBOLS_PATH, load_nxt_symbol_set as load_nxt_symbols
 from v4.adapters.backtest.feature_loader import (
     choose_cutoff,
     overlay_krx_regular_prev_closes,
@@ -37,7 +37,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self,
         data_dir: str | None = None,
         daily_file: str = "data/dataset_2y/daily_bars_2y.parquet",
-        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH,
         start_date: date | str | None = None,
         end_date: date | str | None = None,
         feature_provider: DynamicFeatureProvider | None = None,
@@ -58,7 +58,6 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._prev_closes_by_date: dict[str, dict[str, float]] = {}
         self._prev_60d_high_by_date: dict[str, dict[str, float]] = {}
         self._prev_20d_high_by_date: dict[str, dict[str, float]] = {}
-        self._daily_closes_by_date: dict[str, dict[str, float]] = {}
         self._last_feat_date: date | None = None
         self._last_feat_dict: dict[str, SymbolFeatures] | None = None
         self._session_bounds: dict[date, tuple[time, time]] = {}
@@ -137,7 +136,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
             self.feature_provider,
             self._prev_closes_by_date,
             self._prev_60d_high_by_date,
-            self._daily_closes_by_date,
+            None,
             self._prev_20d_high_by_date,
         )
         self._last_feat_date = None
@@ -176,11 +175,6 @@ class BacktestMarketDataAdapter(IMarketDataPort):
             market_close_time=m_close,
             premarket_open_time=time(8, 0) if m_open == time(9, 0) else None,
         )
-
-    def get_daily_close(self, d: date, symbol: str) -> float:
-        """Returns settled daily close from `daily_bars_2y.parquet` for 15:30 missing-bar auction settlement."""
-        self._ensure_loaded(d)
-        return float(self._daily_closes_by_date.get(d.strftime("%Y-%m-%d"), {}).get(symbol, 0.0))
 
     async def get_prev_closes(self, d: date) -> dict[str, float]:
         self._ensure_loaded(d)

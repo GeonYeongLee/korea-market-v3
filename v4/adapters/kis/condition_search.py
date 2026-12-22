@@ -11,6 +11,7 @@ import logging
 from datetime import datetime, time
 from typing import Any
 
+from core.krx_symbols import DEFAULT_NXT_SYMBOLS_PATH
 from core.rate_limiter import RateLimiter, compute_condition_poll_min_cycle_sec, get_rate_limiter
 from core.rest_client import KISRestClient
 from v4.adapters._symbol_filter import is_valid_krx_common_stock
@@ -29,7 +30,7 @@ class KisConditionSearchAdapter(IConditionSearchPort):
         self,
         client: KISRestClient | None = None,
         nxt_symbols: set[str] | None = None,
-        nxt_file: str | None = "data/metadata/nxt_symbols.json",
+        nxt_file: str | None = DEFAULT_NXT_SYMBOLS_PATH,
         market_open_time: time = time(9, 0),
         rate_limiter: RateLimiter | None = None,
         venue: KisVenueResolver | None = None,

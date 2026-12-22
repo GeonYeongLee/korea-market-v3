@@ -17,7 +17,7 @@ from v4.adapters.kis._parsers import safe_float
 from v4.adapters.kis.market_data import KisMarketDataAdapter
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.interfaces import IScreenerPort
-from v4.models import ScreenerCandidate
+from v4.models import ScreenerCandidate, build_screener_candidate
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.screener")
 
@@ -121,13 +121,9 @@ class KisScreenerAdapter(IScreenerPort):
             # Consolidated (UN) turnover drives rerank when available (matching parquet); J as fallback/floor.
             j_to = safe_float(quote.get("acml_tr_pbmn"))
             turnover = max(un_to, j_to) if un_to > 0.0 else j_to
-            rng = d_high - d_low
-            u_shadow = (d_high - max(d_open, cp)) / rng if rng > 0.0 else 0.0
-            l_shadow = (min(d_open, cp) - d_low) / rng if rng > 0.0 else 0.0
             h60 = await self._resolve_prev_60d_high(sym, features, date_str)
-            ratio_60d = (cp / h60) if h60 > 0.0 else 0.0
             surveyed.append(
-                ScreenerCandidate(
+                build_screener_candidate(
                     symbol=sym,
                     name=name,
                     as_of=as_of,
@@ -138,12 +134,7 @@ class KisScreenerAdapter(IScreenerPort):
                     day_low=d_low,
                     current_price=cp,
                     prev_close=pc,
-                    change_pct=(cp - pc) / pc * 100.0,
-                    body_ret=(cp - d_open) / d_open * 100.0,
-                    upper_shadow=max(0.0, u_shadow),
-                    lower_shadow=max(0.0, l_shadow),
                     prev_60d_high=h60,
-                    ratio_60d=ratio_60d,
                     is_nxt_eligible=self.venue.is_nxt(sym),
                 )
             )

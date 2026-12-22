@@ -1,6 +1,6 @@
 """
 Unified CLI Backtest Orchestrator & Coordinator Builder for Korea Market v4.
-Handles N >= 1 strategies (`all_weather`, `anchor_overnight`, `combined`) via one PortfolioCoordinator loop.
+Runs the selected strategies through a shared portfolio coordinator.
 """
 
 from __future__ import annotations
@@ -13,13 +13,11 @@ from pathlib import Path
 from rich.console import Console
 
 from config.settings import settings
-from engine.metrics import PerformanceSummary, calculate_performance
 from v4.adapters.backtest import (
     BacktestBrokerAdapter,
     BacktestClock,
     BacktestConditionSearchAdapter,
     BacktestMarketDataAdapter,
-    BacktestRealtimeFeed,
     BacktestScreenerAdapter,
     CurrentDayStore,
     list_trading_dates,
@@ -31,6 +29,7 @@ from v4.audit_sink import JsonlAuditSink, NullAuditSink
 from v4.interfaces import IAuditSink, IBrokerPort
 from v4.models import ExecutionMode
 from v4.portfolio_coordinator import PortfolioCoordinator, ScopedBrokerAdapter
+from v4.reporting.metrics import PerformanceSummary, calculate_performance
 from v4.risk import DailyRiskGuard
 from v4.runner import UnifiedTradingRunner
 from v4.strategy.factory import build_v4_strategies
@@ -44,38 +43,27 @@ def build_v4_coordinator(
     market_data: BacktestMarketDataAdapter,
     audit_sink: IAuditSink | None = None,
     shared_screener: BacktestScreenerAdapter | None = None,
-) -> tuple[PortfolioCoordinator, BacktestRealtimeFeed, IBrokerPort]:
+) -> tuple[PortfolioCoordinator, BacktestTickFeed, IBrokerPort]:
     """Wires N >= 1 strategies onto a shared feed, broker, and `PortfolioCoordinator`."""
     capital = float(getattr(args, "capital", 10_000_000.0))
-    strict_parity = bool(getattr(args, "strict_v3_parity", False))
     strategies = build_v4_strategies(args, execution_mode)
-    use_tick_feed = getattr(args, "feed", "bar") == "tick"
-    if use_tick_feed and [s.strategy_id for s in strategies] != ["all_weather"]:
-        raise ValueError(
-            "--feed tick currently supports --strategy all_weather only "
-            "(anchor close-auction/open-exit paths keep the bar feed)"
-        )
+    if getattr(args, "feed", "tick") != "tick":
+        raise ValueError("Only synthetic tick replay is supported")
     clock = BacktestClock()
     broker = BacktestBrokerAdapter(
-        initial_capital=capital, execution_mode=execution_mode, touch_limit_fills=use_tick_feed
+        initial_capital=capital, execution_mode=execution_mode, touch_limit_fills=True
     )
 
-    aw = next((s for s in strategies if not s.allow_overnight), strategies[0])
-    has_vcp = any(s.strategy_id == "vcp_intraday" for s in strategies)
+    has_intraday = any(not s.allow_overnight for s in strategies)
     cond = BacktestConditionSearchAdapter(
+        completed_minutes_only=True,
         market_data=market_data,
         execution_mode=execution_mode,
-        min_gap_pct=getattr(aw.scanner, "min_gap_pct", 0.0),
-        max_gap_pct=getattr(aw.scanner, "max_gap_pct", 0.06),
-        max_mae_pct=getattr(aw.scanner, "max_mae_pct", -0.012),
-        min_surge_pct=getattr(aw.scanner, "min_body_pct", 0.035),
         data_dir=data_dir,
         day_store=day_store,
-        optimistic_prior_mae=not strict_parity,
-        top_turnover_n=15 if has_vcp else None,
+        top_turnover_n=15 if has_intraday else None,
     )
     has_overnight = any(s.allow_overnight for s in strategies)
-    has_intraday = any(not s.allow_overnight for s in strategies)
     screener = (
         shared_screener or BacktestScreenerAdapter(day_store, market_data, data_dir=data_dir)
         if has_overnight
@@ -83,12 +71,7 @@ def build_v4_coordinator(
     )
 
     coord_ref: list[PortfolioCoordinator] = []
-    feed_kwargs = {}
-    feed_cls: type[BacktestRealtimeFeed] = BacktestRealtimeFeed
-    if use_tick_feed:
-        feed_cls = BacktestTickFeed
-        feed_kwargs = {"execution_mode": execution_mode}
-    feed = feed_cls(
+    feed = BacktestTickFeed(
         data_dir=data_dir,
         start_date=getattr(args, "start", None),
         end_date=getattr(args, "end", None),
@@ -98,12 +81,11 @@ def build_v4_coordinator(
         should_continue_day_fn=lambda dt: (
             coord_ref[0].should_continue_day(dt) if coord_ref else True
         ),
-        scan_cutoff_time=time(14, 25) if has_vcp else time(9, 20),
-        shift_scan_cutoff=not strict_parity,
+        scan_cutoff_time=time(14, 25) if has_intraday else time(9, 20),
         enable_premarket=any(s.enable_premarket for s in strategies),
         preserve_protected_across_days=has_overnight,
         close_price_fallback_fn=None,
-        **feed_kwargs,
+        execution_mode=execution_mode,
     )
 
     runners = [
@@ -120,11 +102,11 @@ def build_v4_coordinator(
             execution_mode=execution_mode,
             audit_sink=audit_sink,
             screener=screener if strat.allow_overnight else None,
-            is_live_tick_driven=use_tick_feed,
+            is_live_tick_driven=True,
         )
         for idx, strat in enumerate(strategies)
     ]
-    coord = PortfolioCoordinator(feed=feed, broker=broker, runners=runners)
+    coord = PortfolioCoordinator(feed=feed, broker=broker, runners=runners, fail_fast=True)
     coord_ref.append(coord)
     return coord, feed, broker
 
@@ -239,11 +221,6 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Console | None = None) ->
     data_dir = resolve_data_dir(getattr(args, "data_dir", None))
     capital = float(getattr(args, "capital", 10_000_000.0))
     from v4.cli_report import render_dual_report, render_init_banner, render_single_report
-    from v4.strategy.factory import resolve_strategy_name
-
-    if getattr(args, "feed", "bar") == "tick" and resolve_strategy_name(args) != "all_weather":
-        out.print("[red]--feed tick supports --strategy all_weather only.[/red]")
-        raise SystemExit(2)
 
     render_init_banner(out, args, data_dir, capital)
     shared_store = CurrentDayStore()
@@ -268,7 +245,7 @@ def cmd_v4_backtest(args: argparse.Namespace, console: Console | None = None) ->
             summary = run_v4_backtest(
                 args, args.mode, data_dir, shared_store, shared_market_data, audit_sink=sink
             )
-            render_single_report(out, args, summary, capital=capital)
+            render_single_report(out, args, summary)
         finally:
             sink.close()
         return

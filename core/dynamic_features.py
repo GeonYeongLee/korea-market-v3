@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from core.utils import KST, to_iso_date_str as _to_iso_date_str
 
 logger = logging.getLogger("korea_market.core.dynamic_features")
 
@@ -22,10 +24,7 @@ def to_iso_date_str(d: object) -> str:
     """Normalizes a date/datetime/Timestamp/YYYYMMDD/ISO string to 'YYYY-MM-DD'."""
     if hasattr(d, "strftime"):
         return d.strftime("%Y-%m-%d")
-    s = str(d).strip()
-    if len(s) == 8 and s.isdigit():
-        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
-    return s[:10]
+    return _to_iso_date_str(str(d))
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,9 +86,7 @@ class DynamicFeatureProvider:
             dataset = ds.dataset(self.daily_file, format="parquet")
             date_type = dataset.schema.field("date").type
             # KRX market dates are KST; a host-local "today" would shift the window near midnight.
-            cutoff_date = (
-                datetime.now(timezone(timedelta(hours=9))) - timedelta(days=lookback_days)
-            ).date()
+            cutoff_date = (datetime.now(KST) - timedelta(days=lookback_days)).date()
 
             if patypes.is_date(date_type):
                 filt = ds.field("date") >= cutoff_date

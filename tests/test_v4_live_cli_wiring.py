@@ -287,7 +287,9 @@ def test_full_run_with_fakes_completes_and_persists(tmp_path) -> None:
         tmp_path, datetime(2026, 12, 7, 8, 0, 0), krx_open_price=49_000.0
     )
 
-    asyncio.run(run_v4_live_async(_make_args(nowait=True, anchor_hold_minutes=30), adapters=adapters))
+    asyncio.run(
+        run_v4_live_async(_make_args(nowait=True, anchor_hold_minutes=30), adapters=adapters)
+    )
 
     assert feed.started is True and feed.stopped is True
     # SELL fill auto-unsubscribes the idle symbol (executor cleanup).
@@ -319,7 +321,9 @@ def test_full_run_waits_until_preopen_with_advancing_clock(tmp_path) -> None:
     # nowait=False -> _resolve_wake_target_time returns market open (09:00,
     # enable_premarket=False even for carried NXT) and _wait_until_preopen
     # sleeps until 08:55, driven by AdvancingClock.sleep.
-    asyncio.run(run_v4_live_async(_make_args(nowait=False, anchor_hold_minutes=30), adapters=adapters))
+    asyncio.run(
+        run_v4_live_async(_make_args(nowait=False, anchor_hold_minutes=30), adapters=adapters)
+    )
 
     assert clock.now() >= datetime(2026, 12, 7, 8, 55, 0)
     assert clock.slept_total > 0
@@ -367,9 +371,11 @@ def test_resolve_wake_target_time_without_venue_attr() -> None:
 
 
 def test_resolve_wake_target_time_non_premarket_strategy() -> None:
-    strategies = build_v4_strategies(SimpleNamespace(strategy="all_weather"))
+    strategies = [
+        SimpleNamespace(strategy_id="intraday_stub", allow_overnight=False, enable_premarket=False)
+    ]
     broker = FakeBroker()
-    broker.positions[SYM] = _overnight_position(strategy_id="all_weather")
+    broker.positions[SYM] = _overnight_position(strategy_id="intraday_stub")
 
     market_data = _VendorMarketData(nxt_symbols={SYM})
     assert _resolve_wake_target_time(
@@ -634,9 +640,14 @@ def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
     assert len(_NoNetworkRestClient.instances) == 1
     assert _NoNetworkRestClient.instances[0].cfg is fake_cfg
 
-    # --- Branch 2: all_weather (has_overnight=False) -> screener is None ---
-    all_weather_strats = build_v4_strategies(_make_args(strategy="all_weather"))
-    adapters2 = build_live_adapters(_make_args(strategy="all_weather"), all_weather_strats)
+    # --- Branch 2: non-overnight strategy (has_overnight=False) -> screener is None ---
+    non_overnight_strats = [
+        SimpleNamespace(
+            allow_overnight=False,
+            scanner=SimpleNamespace(effective_min_turnover=lambda: 0.0),
+        )
+    ]
+    adapters2 = build_live_adapters(_make_args(strategy="anchor_overnight"), non_overnight_strats)
 
     assert adapters2.screener is None
     assert isinstance(adapters2.clock, IClock)

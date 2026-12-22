@@ -1,12 +1,6 @@
 from .auth import TokenManager
-from .krx_symbols import (
-    get_krx_code_map,
-    get_krx_name_map,
-    get_name_by_symbol,
-    get_symbol_by_name,
-    refresh_krx_symbols,
-)
-from .krx_ticks import add_krx_ticks, get_krx_tick_size, round_to_krx_tick
+from .krx_symbols import get_krx_name_map, refresh_krx_symbols
+from .krx_ticks import get_krx_tick_size, round_to_krx_tick, step_krx_tick
 from .logging import setup_logger
 from .rate_limiter import RateLimiter, get_rate_limiter
 from .rest_client import KISRestClient
@@ -17,15 +11,12 @@ __all__ = [
     "RateLimiter",
     "TelemetryManager",
     "TokenManager",
-    "add_krx_ticks",
-    "get_krx_code_map",
     "get_krx_name_map",
     "get_krx_tick_size",
-    "get_name_by_symbol",
     "get_rate_limiter",
-    "get_symbol_by_name",
     "refresh_krx_symbols",
     "round_to_krx_tick",
     "setup_logger",
+    "step_krx_tick",
     "telemetry",
 ]

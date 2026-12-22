@@ -7,14 +7,12 @@ isolating positions, order events, and trades per `strategy_id` while sharing ac
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from datetime import date, datetime
 
 from v4.interfaces import (
     ExecutionCallback,
     IBrokerPort,
-    IPositionStore,
     IRealtimeFeedPort,
 )
 from v4.models import (
@@ -44,13 +42,11 @@ class ScopedBrokerAdapter(IBrokerPort):
         strategy_id: str,
         *,
         drive_mtm: bool = True,
-        position_store: IPositionStore | None = None,
         default_owner: bool = False,
     ) -> None:
         self.inner = inner
         self.strategy_id = str(strategy_id)
         self.drive_mtm = bool(drive_mtm)
-        self.position_store = position_store
         self.default_owner = bool(default_owner)
         self._callbacks: list[ExecutionCallback] = []
         self._owned_order_ids: set[str] = set()
@@ -76,8 +72,6 @@ class ScopedBrokerAdapter(IBrokerPort):
             pos = self.inner.get_position(ev.symbol)
             if pos is not None and not pos.strategy_id:
                 pos.strategy_id = self.strategy_id
-        if self.position_store is not None and ev.status == OrderStatus.FILLED:
-            self.position_store.save(self.inner.get_positions())
         for cb in self._callbacks:
             cb(ev)
 
@@ -120,8 +114,6 @@ class ScopedBrokerAdapter(IBrokerPort):
             pos = self.inner.get_position(req.symbol)
             if pos is not None:
                 pos.strategy_id = self.strategy_id
-        if self.position_store is not None and ret.status == OrderStatus.FILLED:
-            self.position_store.save(self.inner.get_positions())
         return ret
 
     async def cancel_order(self, order_id: str, symbol: str = "") -> bool:
@@ -167,10 +159,13 @@ class PortfolioCoordinator:
         feed: IRealtimeFeedPort,
         broker: IBrokerPort,
         runners: list[UnifiedTradingRunner],
+        *,
+        fail_fast: bool = False,
     ) -> None:
         self.feed = feed
         self.broker = broker
         self.runners = runners
+        self.fail_fast = fail_fast
 
     def protected_symbols(self) -> set[str]:
         protected = {s for s, p in self.broker.get_positions().items() if p and p.quantity > 0}
@@ -189,13 +184,6 @@ class PortfolioCoordinator:
         await self.feed.start()
         for r in self.runners:
             r._running = True
-        poll_tasks: list[asyncio.Task[None]] = [
-            asyncio.create_task(
-                r._condition_poll_loop(), name=f"ConditionPoll_{r.strategy.strategy_id}"
-            )
-            for r in self.runners
-            if r.condition_poll_interval_sec is not None and r.screener is None
-        ]
         try:
             async for ev in self.feed.stream_events(start_date=start_date, end_date=end_date):
                 await self.dispatch_event(ev)
@@ -204,10 +192,6 @@ class PortfolioCoordinator:
             for r in self.runners:
                 r._running = False
                 r._day_ready = False
-            for task in poll_tasks:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
             for r in self.runners:
                 r._current_date = None
             await self.feed.stop()
@@ -220,6 +204,8 @@ class PortfolioCoordinator:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if self.fail_fast:
+                    raise
                 logger.error(
                     "Coordinator dispatch error (%s): %s",
                     r.strategy.strategy_id,

@@ -22,41 +22,12 @@ from v4.models import (
     ScreenerCandidate,
     SymbolFeatures,
 )
-
-
-def _clip(val: float, lo: float, hi: float) -> float:
-    return lo if val < lo else (hi if val > hi else val)
-
-
-def compute_score_alpha1(
-    to_rank: int, upper_shadow: float, ratio_60d: float, body_ret: float
-) -> float:
-    """Champion 4-factor closing-auction breakout score."""
-    s_rank = (20.0 - _clip(float(to_rank), 1.0, 20.0)) / 19.0
-    s_shadow = (0.10 - _clip(float(upper_shadow), 0.0, 0.10)) / 0.10
-    s_60d = (_clip(float(ratio_60d), 0.95, 1.10) - 0.95) / 0.15
-    s_body = (_clip(float(body_ret), 5.0, 15.0) - 5.0) / 10.0
-    return (s_rank * 0.25) + (s_shadow * 0.35) + (s_60d * 0.20) + (s_body * 0.20)
-
-
-def compute_score_leader(
-    to_rank: int, close_loc: float, ratio_60d: float, body_ret: float
-) -> float:
-    """Top-5 liquid green-leader ranking score."""
-    s_rank = (10.0 - _clip(float(to_rank), 1.0, 10.0)) / 9.0
-    s_cloc = _clip(float(close_loc), 0.0, 1.0)
-    s_60d = (_clip(float(ratio_60d), 0.90, 1.10) - 0.90) / 0.20
-    s_body = _clip(float(body_ret), 0.0, 10.0) / 10.0
-    return (s_rank * 0.40) + (s_cloc * 0.30) + (s_60d * 0.15) + (s_body * 0.15)
-
-
-def _close_loc(c: ScreenerCandidate) -> float:
-    rng = c.day_high - c.day_low
-    return _clip((c.current_price - c.day_low) / rng, 0.0, 1.0) if rng > 0.0 else 0.5
-
-
-def _open_gap(c: ScreenerCandidate) -> float:
-    return ((c.day_open - c.prev_close) / c.prev_close * 100.0) if c.prev_close > 0.0 else 0.0
+from v4.strategy.anchor_scoring import (
+    close_location,
+    compute_score_alpha1,
+    compute_score_leader,
+    opening_gap,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +72,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
         execution_mode: ExecutionMode = "pessimistic",
         *,
         leader_only: bool = False,
+        skip_bull_leader: bool = False,
         regime_caps: bool = False,
     ) -> None:
         self.base_start_time, self.base_end_time = start_time, end_time
@@ -119,6 +91,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
         self.min_turnover_krw, self.min_ratio_60d = float(min_turnover_krw), float(min_ratio_60d)
         self.execution_mode: ExecutionMode = execution_mode
         self.leader_only = bool(leader_only)
+        self.skip_bull_leader = bool(skip_bull_leader)
         self.regime_caps = bool(regime_caps)
 
         self._prev_closes: dict[str, float] = {}
@@ -170,15 +143,15 @@ class AnchorOvernightScannerV4(IScannerComponent):
             c.turnover_rank <= 5
             and 0.0 < c.change_pct <= self.max_change_pct
             and c.body_ret >= 0.5
-            and _close_loc(c) >= 0.70
+            and close_location(c) >= 0.70
         )
 
     def _qualifies_panic_rev(self, c: ScreenerCandidate) -> bool:
         return (
             c.turnover_rank <= 15
-            and _open_gap(c) <= -0.5
+            and opening_gap(c) <= -0.5
             and c.body_ret >= 1.0
-            and _close_loc(c) >= 0.70
+            and close_location(c) >= 0.70
             and c.change_pct <= 18.0
         )
 
@@ -230,7 +203,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
             return compute_score_alpha1(c.turnover_rank, c.upper_shadow, c.ratio_60d, c.body_ret)
 
         def ldr_fn(c: ScreenerCandidate) -> float:
-            return compute_score_leader(c.turnover_rank, _close_loc(c), c.ratio_60d, c.body_ret)
+            return compute_score_leader(c.turnover_rank, close_location(c), c.ratio_60d, c.body_ret)
 
         selected: list[ScreenerCandidate]
         if mkt_med <= -1.5:
@@ -252,7 +225,11 @@ class AnchorOvernightScannerV4(IScannerComponent):
                     if mkt_med >= 1.0
                     else _RegimePolicy("MILD_LEADER", ldr_fn)
                 )
-                selected = self._rank_and_finalize([(ldr, 2)], pol)
+                selected = (
+                    []
+                    if self.skip_bull_leader and pol.name == "BULL_LEADER"
+                    else self._rank_and_finalize([(ldr, 2)], pol)
+                )
             else:
                 selected = []
 

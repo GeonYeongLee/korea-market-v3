@@ -1,8 +1,8 @@
 """
 Synthetic-tick Realtime Feed Adapter for Korea Market v4 Backtesting (`--feed tick`).
 
-Same subscribe/unsubscribe semantics, `(dt, turnover desc, symbol)` ordering and
-`MinutePulseEvent` behaviour as `BacktestRealtimeFeed`; for every subscribed symbol-minute it
+Same subscribe/unsubscribe semantics, `(dt, symbol)` ordering and
+`MinutePulseEvent` behaviour as `_ReplayScheduler`; for every subscribed symbol-minute it
 emits the synthetic `TickEvent`s of that bar (`tick_synth`) and then the `BarCloseEvent`
 after the last tick (same order as the live `BarAccumulator`).
 """
@@ -10,10 +10,10 @@ after the last tick (same order as the live `BarAccumulator`).
 from __future__ import annotations
 
 from bisect import bisect_left
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
-from v4.adapters.backtest.feed import BacktestRealtimeFeed
+from v4.adapters.backtest.feed import _ReplayScheduler
 from v4.adapters.backtest.parquet_loader import DayBarIndex
 from v4.adapters.backtest.tick_synth import MODE_TO_PATH, synthesize_ticks
 from v4.models import BarCloseEvent, ExecutionMode, MarketEvent, MinuteBar
@@ -30,7 +30,7 @@ class _SymbolDayStats:
         self.day_open: float = 0.0
 
 
-class BacktestTickFeed(BacktestRealtimeFeed):
+class BacktestTickFeed(_ReplayScheduler):
     """Backtest feed that expands each subscribed 1m bar into synthetic ticks."""
 
     def __init__(
@@ -80,5 +80,9 @@ class BacktestTickFeed(BacktestRealtimeFeed):
             ticks = synthesize_ticks(bar, self.path, day_open=st.day_open, prior_day_low=prior_low)
             self.tick_count += len(ticks)
             events.extend(ticks)
-        events.append(BarCloseEvent(symbol=bar.symbol, dt=cur_dt, bar=bar))
+        events.append(
+            BarCloseEvent(
+                symbol=bar.symbol, dt=cur_dt + timedelta(seconds=59, microseconds=999999), bar=bar
+            )
+        )
         return events

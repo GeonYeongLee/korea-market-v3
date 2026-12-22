@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import threading
 from datetime import datetime
 from typing import Any
@@ -15,6 +14,7 @@ from typing import Any
 from config.settings import Settings, settings
 from core.rest_client import KISRestClient
 from v4.adapters._broker_common import emit_order_event, make_reject_event, update_position_mtm
+from v4.adapters.kis._parsers import parse_orderable_cash_basis
 from v4.adapters.kis.broker_orders import (
     cancel_rest_order,
     extract_ccld_exchanges,
@@ -38,6 +38,7 @@ from v4.adapters.kis.broker_state import (
 from v4.adapters.kis.clock import KisLiveClock
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.interfaces import ExecutionCallback, IBrokerPort, IClock
+from v4.market_rules import DEFAULT_COMMISSION_RATE, DEFAULT_SELL_TAX_RATE
 from v4.models import (
     AccountBalance,
     ExecutionMode,
@@ -49,6 +50,7 @@ from v4.models import (
     Position,
     TickEvent,
     TradeRecord,
+    is_balance_rejection,
 )
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.broker")
@@ -64,8 +66,8 @@ class KisLiveBrokerAdapter(IBrokerPort):
         client: KISRestClient | None = None,
         clock: IClock | None = None,
         initial_capital: float = 10_000_000.0,
-        commission_rate: float = 0.00014,
-        tax_rate: float = 0.0018,
+        commission_rate: float = DEFAULT_COMMISSION_RATE,
+        tax_rate: float = DEFAULT_SELL_TAX_RATE,
         venue: KisVenueResolver | None = None,
     ) -> None:
         self.cfg = cfg or settings.switch_env("real")
@@ -274,18 +276,7 @@ class KisLiveBrokerAdapter(IBrokerPort):
                     # cash (it is KIS's own max-buy computation). If both fields
                     # are missing/blank/unparseable, orderable_cash stays None and
                     # sizing falls back to cash.
-                    for key in ("nrcvb_buy_amt", "max_buy_amt"):
-                        raw = psbl.get(key)
-                        if raw is None or str(raw).strip() == "":
-                            continue
-                        try:
-                            parsed = float(raw)
-                        except (TypeError, ValueError):
-                            continue
-                        if not math.isfinite(parsed) or parsed < 0.0:
-                            continue
-                        orderable_cash = parsed
-                        break
+                    orderable_cash = parse_orderable_cash_basis(psbl)
             except Exception as exc:
                 logger.warning("inquire_psbl_order failed: %s", exc, exc_info=True)
         with self._lock:
@@ -338,10 +329,7 @@ class KisLiveBrokerAdapter(IBrokerPort):
                     self._consecutive_buy_rejections[sid_key] = (
                         self._consecutive_buy_rejections.get(sid_key, 0) + 1
                     )
-                    if any(
-                        t in msg.upper()
-                        for t in ("초과", "부족", "예수금", "가능금액", "INSUFFICIENT", "BALANCE")
-                    ):
+                    if is_balance_rejection(msg):
                         try:
                             await self._refresh_balance(now_dt)
                         except Exception as exc:

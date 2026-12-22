@@ -14,6 +14,57 @@ MarketDivision = Literal["UN", "J", "NX"]
 WsTrId = Literal["H0UNCNT0", "H0STCNT0"]
 
 
+LATE_OPEN_CALENDAR: dict[date, tuple[time, time]] = {
+    date(2025, 11, 13): (time(10, 0), time(16, 30)),
+    date(2026, 1, 2): (time(10, 0), time(15, 30)),
+    date(2026, 11, 19): (time(10, 0), time(16, 30)),
+}
+
+# Bar sources whose `open` reflects premarket/synthetic fallback rather than KRX regular open.
+OPEN_BLOCKED_BAR_SOURCES: frozenset[str] = frozenset({"kis_ws_un", "daily_close_auction_fallback"})
+
+
+def build_screener_candidate(
+    *,
+    symbol: str,
+    as_of: datetime,
+    turnover: float,
+    turnover_rank: int,
+    day_open: float,
+    day_high: float,
+    day_low: float,
+    current_price: float,
+    prev_close: float,
+    prev_60d_high: float,
+    is_nxt_eligible: bool | None,
+    name: str = "",
+) -> ScreenerCandidate:
+    """Builds a `ScreenerCandidate` with shared shadow, return, and 60d-high ratio formulas."""
+    rng = day_high - day_low
+    u_shadow = (day_high - max(day_open, current_price)) / rng if rng > 0.0 else 0.0
+    l_shadow = (min(day_open, current_price) - day_low) / rng if rng > 0.0 else 0.0
+    ratio_60d = (current_price / prev_60d_high) if prev_60d_high > 0.0 else 0.0
+    return ScreenerCandidate(
+        symbol=symbol,
+        name=name,
+        as_of=as_of,
+        turnover=turnover,
+        turnover_rank=turnover_rank,
+        day_open=day_open,
+        day_high=day_high,
+        day_low=day_low,
+        current_price=current_price,
+        prev_close=prev_close,
+        change_pct=(current_price - prev_close) / prev_close * 100.0,
+        body_ret=(current_price - day_open) / day_open * 100.0,
+        upper_shadow=max(0.0, u_shadow),
+        lower_shadow=max(0.0, l_shadow),
+        prev_60d_high=prev_60d_high,
+        ratio_60d=ratio_60d,
+        is_nxt_eligible=is_nxt_eligible,
+    )
+
+
 def shift_from_0900(base_t: time, market_open_time: time) -> time:
     """Shifts a 09:00-relative session schedule time to match actual market_open_time."""
     delta_sec = (

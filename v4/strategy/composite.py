@@ -1,7 +1,6 @@
 """
 Composite Strategy Orchestrator for Korea Market v4.
-Assembles All-Weather Scanner, Entry, and Exit components with pure DIP,
-exact v3 sizing parity, order lifecycle tracking, and audit/ Stage-4 facade compatibility.
+Assembles scanner, entry, and exit components and manages their order lifecycle.
 """
 
 from __future__ import annotations
@@ -23,14 +22,14 @@ from v4.models import (
     ScreenerCandidate,
     SessionSchedule,
     SymbolFeatures,
+    is_balance_rejection,
 )
-from v4.strategy.exit import make_ref_bar_dict
 
 logger = logging.getLogger("korea_market.v4.strategy.composite")
 
 
 class CompositeStrategyV4:
-    """Unified composite strategy orchestrator (intraday, overnight, or multi-asset)."""
+    """Unified composite strategy orchestrator (`anchor_overnight`)."""
 
     def __init__(
         self,
@@ -40,11 +39,11 @@ class CompositeStrategyV4:
         total_capital: float = 10_000_000.0,
         max_daily_positions: int = 2,
         base_slots: int = 2,
-        dynamic_slots: bool = True,
+        dynamic_slots: bool = False,
         max_trades_per_day: int | None = None,
         execution_mode: ExecutionMode = "pessimistic",
-        name: str = "Composite_all_weather_v4",
-        strategy_id: str = "all_weather",
+        name: str = "CompositeStrategyV4",
+        strategy_id: str = "default",
         allow_overnight: bool = False,
         enable_premarket: bool = False,
         market_rules: IMarketRules | None = None,
@@ -59,7 +58,7 @@ class CompositeStrategyV4:
         self.max_trades_per_day = None if max_trades_per_day is None else int(max_trades_per_day)
         self.execution_mode: ExecutionMode = execution_mode
         self.name = name
-        self.strategy_id = str(strategy_id or "all_weather")
+        self.strategy_id = str(strategy_id or "default")
         self.allow_overnight = bool(allow_overnight)
         self.enable_premarket = bool(enable_premarket)
         self.market_rules: IMarketRules = market_rules or KrxEquityMarketRules()
@@ -70,13 +69,9 @@ class CompositeStrategyV4:
             if self.max_daily_positions > 0
             else 0.0
         )
-        self._active_candidates: set[str] = set()
-        self._candidate_bar_min: dict[str, datetime] = {}
         self._active_positions: set[str] = set()
         self._pending_buy_symbols: set[str] = set()
         self._pending_sell_symbols: set[str] = set()
-        self._forming_bars: dict[str, MinuteBar] = {}
-        self._mid_minute_promoted: set[str] = set()
         self._daily_trade_count: int = 0
         self._pending_ref_bars: dict[str, dict[str, Any]] = {}
         self._rejection_counts: dict[str, int] = {}
@@ -171,39 +166,20 @@ class CompositeStrategyV4:
             return min(target_qty, max(0, int((available_cash * 0.995) // unit_px)))
         return target_qty
 
-    def build_entry_context(self, symbol: str) -> dict[str, Any]:
-        ctx: dict[str, Any] = {
-            "day_open": self.scanner.get_day_open(symbol),
-            "prev_close": self.scanner.get_prev_close(symbol),
-        }
-        ext = getattr(self.scanner, "get_entry_context", None)
-        if callable(ext):
-            extra = ext(symbol)
-            if isinstance(extra, dict):
-                ctx.update(extra)
-        return ctx
-
     @staticmethod
     def make_ref_bar_dict(bar: MinuteBar, signal: EntrySignal | None = None) -> dict[str, Any]:
-        prior_atr = signal.metadata.get("prior_atr20_pct") if signal else None
-        d = make_ref_bar_dict(bar, prior_atr20_pct=prior_atr)
+        d: dict[str, Any] = {
+            "open": bar.open,
+            "high": bar.high,
+            "low": bar.low,
+            "close": bar.close,
+            "dt": bar.dt,
+            "turnover": bar.turnover,
+            "volume": bar.volume,
+        }
         if signal and "is_nxt_eligible" in signal.metadata:
             d["is_nxt_eligible"] = bool(signal.metadata["is_nxt_eligible"])
         return d
-
-    def is_same_bar_scan_inverted(
-        self, bar: MinuteBar, entry_sig: EntrySignal, *, first_qual_bar: bool
-    ) -> bool:
-        """True when a first-qualification bar only discovers the symbol above collar_cap."""
-        if not first_qual_bar or bar.open <= 0.0:
-            return False
-        min_surge = float(getattr(self.scanner, "min_body_pct", 0.0) or 0.0)
-        if min_surge <= 0.0:
-            return False
-        p_scan = self.market_rules.round_price(
-            bar.open * (1.0 + min_surge), side="BUY", round_mode="ceil"
-        )
-        return p_scan > entry_sig.collar_cap_price
 
     def refresh_effective_capital(self, available_cash: float | None) -> None:
         """
@@ -240,23 +216,19 @@ class CompositeStrategyV4:
         carried_positions: dict[str, Position] | None = None,
     ) -> None:
         if isinstance(context_or_date, date) and current_date is None:
-            ctx, d = None, context_or_date
+            d = context_or_date
         else:
             ctx, d = context_or_date, current_date
             if cash is None and ctx is not None and hasattr(ctx, "get_balance"):
                 bal = ctx.get_balance()
                 cash = bal.cash if bal else None
 
-        self._active_candidates.clear()
-        self._candidate_bar_min.clear()
         if self.allow_overnight and carried_positions:
             self._active_positions = {sym for sym, p in carried_positions.items() if p.quantity > 0}
         else:
             self._active_positions.clear()
         self._pending_buy_symbols.clear()
         self._pending_sell_symbols.clear()
-        self._forming_bars.clear()
-        self._mid_minute_promoted.clear()
         self._daily_trade_count = 0
         self._pending_ref_bars.clear()
         self._rejection_counts.clear()
@@ -266,10 +238,6 @@ class CompositeStrategyV4:
 
         slots = self.base_max_daily_positions if not self.dynamic_slots else max(1, self.base_slots)
         self.max_daily_positions = max(0, slots)
-        # `cash` here keeps deposit-cash semantics (reporting/day-open balance).
-        # Live sizing to the KIS max-orderable basis happens when the runner
-        # refreshes effective capital from broker balance (bal.sizing_cash)
-        # before entries; on_day_open signature/semantics are unchanged.
         self.refresh_effective_capital(cash)
 
         m_open = session.market_open_time if session is not None else time(9, 0)
@@ -304,17 +272,9 @@ class CompositeStrategyV4:
                 if not has_filled:
                     self._daily_trade_count = max(0, self._daily_trade_count - 1)
                     self._active_positions.discard(event.symbol)
-                    msg_up = (event.message or "").upper()
-                    is_terminal_rej = event.status == OrderStatus.REJECTED and any(
-                        t in msg_up
-                        for t in (
-                            "BUY_LOCKOUT",
-                            "초과",
-                            "부족",
-                            "예수금",
-                            "가능금액",
-                            "INSUFFICIENT",
-                        )
+                    is_terminal_rej = event.status == OrderStatus.REJECTED and (
+                        is_balance_rejection(event.message)
+                        or "BUY_LOCKOUT" in (event.message or "").upper()
                     )
                     rej_cnt = (
                         (3 if is_terminal_rej else self._rejection_counts.get(event.symbol, 0) + 1)
@@ -342,18 +302,11 @@ class CompositeStrategyV4:
             OrderStatus.CANCELLED,
         ):
             self._pending_sell_symbols.discard(event.symbol)
-            if event.status == OrderStatus.FILLED:
-                rec_pnl = getattr(self.entry, "record_realized_pnl", None)
-                if callable(rec_pnl):
-                    rec_pnl(float(event.net_pnl))
-                if current_position is None or current_position.quantity <= 0:
-                    self._active_positions.discard(event.symbol)
+            if event.status == OrderStatus.FILLED and (
+                current_position is None or current_position.quantity <= 0
+            ):
+                self._active_positions.discard(event.symbol)
         elif event.side == OrderSide.SELL and event.status == OrderStatus.PARTIALLY_FILLED:
-            # Keep `_pending_sell_symbols` (the unfilled remainder is still a
-            # live order — no duplicate submission), but re-open the exit
-            # policy so the next pulse re-signals the residual quantity
-            # once the pending order clears (P0-3). The exit policy's own
-            # rapid/backoff retry caps still apply.
             rb = getattr(self.exit_policy, "rollback_live_exit", None)
             if callable(rb):
                 rb(event.symbol, at=event.dt)
@@ -362,8 +315,6 @@ class CompositeStrategyV4:
         ref_bar = self._pending_ref_bars.get(event.symbol)
         if ref_bar:
             position.metadata.setdefault("ref_bar", ref_bar)
-            if ref_bar.get("prior_atr20_pct") is not None:
-                position.metadata.setdefault("prior_atr20_pct", ref_bar["prior_atr20_pct"])
             if "is_nxt_eligible" in ref_bar:
                 position.metadata.setdefault("is_nxt_eligible", bool(ref_bar["is_nxt_eligible"]))
         rb = ref_bar or position.metadata.get("ref_bar")
@@ -379,96 +330,5 @@ class CompositeStrategyV4:
             position.strategy_id = self.strategy_id
         if event.status == OrderStatus.FILLED:
             self._pending_ref_bars.pop(event.symbol, None)
-        if hasattr(self.exit_policy, "apply_fill_targets"):
-            self.exit_policy.apply_fill_targets(position)
-        elif position.stop_loss_price <= 0.0:
+        if position.stop_loss_price <= 0.0:
             self.exit_policy.on_position_opened(position)
-
-    def on_start(self, context: Any) -> None:
-        logger.info(f"[{self.name} Started]")
-
-    def on_stop(self, context: Any) -> None:
-        logger.info(f"[{self.name} Stopped]")
-
-    def on_order_event(self, context: Any, event: OrderEvent) -> None:
-        self.handle_order_event(
-            event, context.get_position(event.symbol) if hasattr(context, "get_position") else None
-        )
-
-    def on_bar(self, context: Any, bar: MinuteBar) -> None:
-        pos = context.get_position(bar.symbol)
-        if pos and pos.quantity > 0:
-            bar_min = bar.dt.replace(second=0, microsecond=0)
-            entry_min = pos.entry_dt.replace(second=0, microsecond=0) if pos.entry_dt else None
-            # Only a traded KRX/J or parquet regular bar may record the
-            # confirmed open: UN-origin bars (`kis_ws_un`), the synthetic
-            # 15:30 fallback bar, and zero-volume placeholder bars are all
-            # excluded (P0-1/P0-2 — first-wins would lock a wrong open).
-            note_open = getattr(self.exit_policy, "note_regular_open_price", None)
-            if (
-                callable(note_open)
-                and bar.volume > 0
-                and bar.source not in ("kis_ws_un", "daily_close_auction_fallback")
-            ):
-                note_open(bar.symbol, bar.dt, bar.open)
-            if entry_min is not None and bar_min <= entry_min:
-                if bar_min == entry_min and hasattr(self.exit_policy, "elevate_to_phase2"):
-                    self.exit_policy.elevate_to_phase2(pos, ref_bar=bar)
-                return
-            sig = self.exit_policy.evaluate_exit(pos, bar)
-            if sig:
-                is_sl = "SL" in sig.reason or "STOP" in sig.reason
-                exec_p = (
-                    min(bar.open, sig.target_price)
-                    if (is_sl and sig.target_price and sig.target_price > 0)
-                    else bar.close
-                )
-                context.liquidate(pos.symbol, price=exec_p, tag=sig.reason)
-            return
-
-        if (
-            self.is_daily_trading_completed
-            or self.current_slot_notional <= 0.0
-            or bar.symbol in self._pending_buy_symbols
-        ):
-            return
-        was_active = bar.symbol in self._active_candidates
-        bar_min = bar.dt.replace(second=0, microsecond=0)
-        cands = self.scanner.on_bar(bar.date, bar)
-        if cands:
-            self._active_candidates.update(cands)
-            if bar.symbol in cands and not was_active:
-                self._candidate_bar_min.setdefault(bar.symbol, bar_min)
-        if self.scanner.is_disqualified(bar.symbol) and (not cands or bar.symbol not in cands):
-            self._active_candidates.discard(bar.symbol)
-            return
-        if bar.symbol not in self._active_candidates:
-            return
-        entry_sig = self.entry.evaluate_entry(
-            bar.symbol, bar, context_state=self.build_entry_context(bar.symbol)
-        )
-        if not entry_sig:
-            return
-        first_qual_bar = (not was_active) or (self._candidate_bar_min.get(bar.symbol) == bar_min)
-        if self.is_same_bar_scan_inverted(bar, entry_sig, first_qual_bar=first_qual_bar):
-            self.entry.rollback_entered_symbol(bar.symbol)
-            return
-        bal = context.get_balance() if hasattr(context, "get_balance") else None
-        qty = self.compute_order_quantity(
-            entry_sig.collar_cap_price,
-            bal.cash if bal is not None else None,
-            target_notional=entry_sig.metadata.get("slot_notional_override"),
-        )
-        if qty <= 0:
-            self.entry.rollback_entered_symbol(bar.symbol)
-            return
-        self._pending_ref_bars[bar.symbol] = self.make_ref_bar_dict(bar, entry_sig)
-        if context.buy(
-            symbol=bar.symbol, quantity=qty, price=entry_sig.collar_cap_price, tag=entry_sig.reason
-        ):
-            self._daily_trade_count += 1
-            self._active_positions.add(bar.symbol)
-            self._active_candidates.discard(bar.symbol)
-        else:
-            self._pending_ref_bars.pop(bar.symbol, None)
-            self.entry.rollback_entered_symbol(bar.symbol)

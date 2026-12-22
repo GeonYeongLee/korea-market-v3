@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,12 +26,11 @@ from core.telemetry_writer import (
     mask_sensitive_dict,
     shorten_endpoint,
 )
+from core.utils import KST
 
 logger = logging.getLogger("kis.telemetry")
 
-# Telemetry timestamps/files are keyed by KRX market date (KST), so they must
-# not roll over at host-local midnight on non-KST hosts.
-_KST = timezone(timedelta(hours=9))
+_KST = KST
 
 
 class TelemetryManager:
@@ -56,11 +55,6 @@ class TelemetryManager:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.app_log_file = self.logs_dir / f"trading_{self.today_str}.log"
         self.live_api_file = self.logs_dir / f"live_api_{self.today_str}.jsonl"
-        self.live_strategy_eval_file = self.logs_dir / f"live_strategy_eval_{self.today_str}.jsonl"
-        self.live_executions_file = self.logs_dir / f"live_executions_{self.today_str}.jsonl"
-        self.scanner_audit_file = self.logs_dir / f"scanner_audit_{self.today_str}.jsonl"
-        self.scanner_1min_file = self.logs_dir / f"scanner_1min_{self.today_str}.jsonl"
-        self.trades_audit_file = self.logs_dir / f"trades_audit_{self.today_str}.jsonl"
 
     def set_logs_dir(self, new_logs_dir: Path) -> None:
         self.logs_dir = Path(new_logs_dir)
@@ -215,183 +209,6 @@ class TelemetryManager:
             "data": data or {},
         }
         async_writer.write(self.live_api_file, rec)
-
-    def record_strategy_eval(
-        self,
-        eval_type: str,  # 'SCANNER', 'ENTRY', 'EXIT'
-        symbol: str,
-        decision: str,  # 'PASS', 'REJECT', 'HOLDING', 'TRIGGER'
-        reason: str,
-        metrics: dict[str, Any],
-        dt: datetime | None = None,
-        extra: dict[str, Any] | None = None,
-    ) -> None:
-        """Records granular decision reasoning and numeric metrics for condition evaluations."""
-        if not self.audit_enabled:
-            return
-        rec = {
-            "timestamp": (dt or datetime.now(_KST)).isoformat(),
-            "eval_type": eval_type.upper(),
-            "symbol": symbol,
-            "decision": decision,
-            "reason": reason,
-            "metrics": metrics,
-        }
-        if extra:
-            rec.update(extra)
-        async_writer.write(self.live_strategy_eval_file, rec)
-
-    def record_execution(
-        self,
-        event_type: str,  # 'ORDER_SUBMITTED', 'ORDER_FILLED', 'ORDER_CANCELLED', 'ORDER_REJECTED'
-        symbol: str,
-        side: str,
-        quantity: int,
-        price: float = 0.0,
-        order_no: str = "",
-        filled_price: float = 0.0,
-        filled_quantity: int = 0,
-        slippage_krw: float = 0.0,
-        slippage_bp: float = 0.0,
-        tag: str = "",
-        extra: dict[str, Any] | None = None,
-    ) -> None:
-        """Records order submissions, executions, cancellations, and slippage."""
-        if not self.audit_enabled:
-            return
-        rec = {
-            "timestamp": datetime.now(_KST).isoformat(),
-            "event_type": event_type,
-            "symbol": symbol,
-            "order_no": str(order_no),
-            "side": side.upper(),
-            "quantity": quantity,
-            "price": price,
-            "filled_price": filled_price,
-            "filled_quantity": filled_quantity,
-            "slippage_krw": round(slippage_krw, 2),
-            "slippage_bp": round(slippage_bp, 2),
-            "tag": tag,
-        }
-        if extra:
-            rec.update(extra)
-        async_writer.write(self.live_executions_file, rec)
-        # Also mirror to trades_audit_file for backward compatibility
-        async_writer.write(self.trades_audit_file, rec)
-
-    def record_scanner_evaluation(
-        self,
-        symbol: str,
-        name: str,
-        open_gain_pct: float,
-        turnover_krw: float,
-        day_open: float,
-        current_price: float,
-        day_low: float,
-        mae_pct: float,
-        decision: str,
-        reason: str,
-        extra: dict[str, Any] | None = None,
-    ) -> None:
-        """Records single-stock evaluation event in scanner funnel."""
-        if not self.audit_enabled:
-            return
-        rec = {
-            "timestamp": datetime.now(_KST).isoformat(),
-            "symbol": symbol,
-            "name": name,
-            "open_gain_pct": round(open_gain_pct, 2),
-            "turnover_krw": round(turnover_krw),
-            "turnover_eok": round(turnover_krw / 1e8, 2),
-            "day_open": day_open,
-            "current_price": current_price,
-            "day_low": day_low,
-            "mae_pct": round(mae_pct, 2) if mae_pct is not None else None,
-            "decision": decision,
-            "reason": reason,
-        }
-        if extra:
-            rec.update(extra)
-        async_writer.write(self.scanner_audit_file, rec)
-
-        # Mirror into live_strategy_eval for unified reconciliation
-        metrics = {
-            "name": name,
-            "open_gain_pct": round(open_gain_pct, 2),
-            "turnover_krw": round(turnover_krw),
-            "turnover_eok": round(turnover_krw / 1e8, 2),
-            "day_open": day_open,
-            "current_price": current_price,
-            "day_low": day_low,
-            "mae_pct": round(mae_pct, 2) if mae_pct is not None else None,
-        }
-        self.record_strategy_eval("SCANNER", symbol, decision, reason, metrics, extra=extra)
-
-    def log_scanner_audit(self, **kwargs: Any) -> None:
-        """Alias for record_scanner_evaluation."""
-        self.record_scanner_evaluation(**kwargs)
-
-    def record_minutely_scanner_snapshot(
-        self,
-        minute_str: str,
-        candidates: list[dict[str, Any]],
-        active_symbols: list[str],
-    ) -> None:
-        """Records 1-minute candidate stock selection snapshot."""
-        now_kst = datetime.now(_KST)
-        now_iso = now_kst.isoformat()
-        today = now_kst.date().isoformat()
-        summary = {
-            "record_type": "1MIN_SUMMARY",
-            "timestamp": now_iso,
-            "date": today,
-            "minute": minute_str,
-            "total_candidates": len(candidates),
-            "active_symbols": list(active_symbols),
-            "promoted_count": len(active_symbols),
-            "rejected_turnover_count": sum(
-                1 for c in candidates if "TURNOVER" in str(c.get("status", ""))
-            ),
-            "rejected_mae_count": sum(1 for c in candidates if "MAE" in str(c.get("status", ""))),
-            "rejected_gain_count": sum(1 for c in candidates if "GAIN" in str(c.get("status", ""))),
-        }
-        async_writer.write(self.scanner_1min_file, summary)
-
-        for c in candidates:
-            cand = {
-                "record_type": "CANDIDATE",
-                "timestamp": now_iso,
-                "date": today,
-                "minute": minute_str,
-                "rank": c.get("rank"),
-                "symbol": c.get("symbol"),
-                "name": c.get("name"),
-                "pool_origin": c.get("pool_origin", ""),
-                "open_gain_pct": round(float(c.get("open_gain_pct", 0.0)), 2),
-                "turnover_krw": round(float(c.get("turnover_krw", 0.0))),
-                "turnover_eok": round(float(c.get("turnover_eok", 0.0)), 2),
-                "day_open": float(c.get("day_open", 0.0)),
-                "current_price": float(c.get("current_price", 0.0)),
-                "day_low": float(c.get("day_low", 0.0)),
-                "mae_pct": round(float(c.get("mae_pct", 0.0)), 2)
-                if c.get("mae_pct") is not None
-                else None,
-                "status": c.get("status"),
-                "reason": c.get("reason"),
-            }
-            async_writer.write(self.scanner_1min_file, cand)
-
-    def record_trade_event(self, event_type: str, symbol: str, data: dict[str, Any]) -> None:
-        """Records lifecycle trading events."""
-        if not self.audit_enabled:
-            return
-        rec = {
-            "timestamp": datetime.now(_KST).isoformat(),
-            "event_type": event_type,
-            "symbol": symbol,
-            **data,
-        }
-        async_writer.write(self.trades_audit_file, rec)
 
     def flush(self, timeout: float = 2.0) -> None:
         """Flushes the pending psearch summary, then the background async write buffer."""

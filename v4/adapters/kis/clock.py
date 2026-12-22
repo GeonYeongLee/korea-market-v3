@@ -6,11 +6,12 @@ Implements `IClock` using Asia/Seoul (UTC+9) naive datetimes and `asyncio.sleep`
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
+from core.utils import KST
 from v4.interfaces import IClock
 
-_KST = timezone(timedelta(hours=9))
+_KST = KST
 
 
 class KisLiveClock(IClock):

@@ -17,7 +17,6 @@ from datetime import date, datetime
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
@@ -99,32 +98,6 @@ def extract_krx_regular_day_closes(packed_path: str, trade_date: date) -> dict[s
         for c, cl in zip(c_codes.tolist(), c_closes.tolist(), strict=True)
         if math.isfinite(cl) and cl > 0.0
     }
-
-
-def extract_krx_regular_day_ohlc(packed_path: str, trade_date: date) -> pd.DataFrame:
-    """Extracts KRX regular-session (`09:00~15:30`) daily OHLC and turnover per symbol."""
-    empty_cols = ["date", "symbol", "open", "high", "low", "close", "turnover"]
-    tbl, has_to = _read_regular_table(
-        packed_path, trade_date, ["symbol", "timestamp", "open", "high", "low", "close"]
-    )
-    if tbl is None:
-        return pd.DataFrame(columns=empty_cols)
-    df = tbl.to_pandas()
-    if has_to:
-        df = df.sort_values(["timestamp", "turnover"], ascending=[True, False], kind="mergesort")
-        df = df.drop_duplicates(subset=["symbol", "timestamp"], keep="first")
-    else:
-        df = df.sort_values("timestamp", ascending=True, kind="mergesort")
-        df["turnover"] = 0.0
-    agg = df.groupby("symbol", sort=False, as_index=False).agg(
-        open=("open", "first"),
-        high=("high", "max"),
-        low=("low", "min"),
-        close=("close", "last"),
-        turnover=("turnover", "sum"),
-    )
-    agg.insert(0, "date", trade_date)
-    return agg
 
 
 def load_krx_regular_prev_closes(

@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import random
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import requests
@@ -20,9 +20,10 @@ from core.krx_symbols import get_nxt_symbols
 from core.krx_ticks import round_to_krx_tick
 from core.rate_limiter import RateLimiter, get_rate_limiter
 from core.telemetry import telemetry
+from core.utils import KST
 
 logger = logging.getLogger("kis.rest")
-_KST = timezone(timedelta(hours=9))
+_KST = KST
 
 
 class KISRestClient:
@@ -271,121 +272,6 @@ class KISRestClient:
 
         return sorted_list
 
-    def _fetch_fluctuation_rank_single(
-        self,
-        market_div: str,
-        market: str = "0000",
-        rank_sort: str = "2",
-        exclude_target: str = "0000001000",
-        min_rate: str = "",
-        max_rate: str = "",
-    ) -> list[dict[str, Any]]:
-        self.limiter.acquire_sync()
-        url = f"{self.base_url}/uapi/domestic-stock/v1/ranking/fluctuation"
-        tr_id = "FHPST01700000"
-        headers = self._get_headers(tr_id)
-        params = {
-            "FID_COND_MRKT_DIV_CODE": market_div,
-            "FID_COND_SCR_DIV_CODE": "20170",
-            "FID_INPUT_ISCD": market,
-            "FID_RANK_SORT_CLS_CODE": rank_sort,
-            "FID_INPUT_CNT_1": "0",
-            "FID_PRC_CLS_CODE": "0",
-            "FID_INPUT_PRICE_1": "",
-            "FID_INPUT_PRICE_2": "",
-            "FID_VOL_CNT": "",
-            "FID_TRGT_CLS_CODE": "0",
-            "FID_TRGT_EXLS_CLS_CODE": exclude_target,
-            "FID_DIV_CLS_CODE": "0",
-            "FID_RSFL_RATE1": min_rate,
-            "FID_RSFL_RATE2": max_rate,
-        }
-        resp = self._send_request("GET", url, headers=headers, params=params, timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
-        if data.get("rt_cd") != "0":
-            logger.warning(
-                f"get_fluctuation_rank({market_div}) returned code {data.get('rt_cd')}: {data.get('msg1')}"
-            )
-            return []
-        return data.get("output") or []
-
-    def get_fluctuation_rank(
-        self,
-        market: str = "0000",
-        market_div: str = "UN",  # 'UN': KRX+NXT 통합 모드 (기본값)
-        rank_sort: str = "2",  # '2': 시가대비상승율순, '0': 전일대비상승율순
-        exclude_target: str = "0000001000",  # 9번째 비트 0: 신용주문불가(증거금 100%) 종목 허용
-        min_rate: str = "",
-        max_rate: str = "",
-    ) -> list[dict[str, Any]]:
-        """
-        국내주식 등락율 순위 조회 (TR: FHPST01700000).
-        market_div='UN'인 경우 KRX('J')와 NXT('NX') 양쪽의 시가대비 상승율 리더를
-        각각 조회하여 중복 없이 통합 풀로 병합 반환합니다.
-        """
-        if market_div in ("J", "NX", "W"):
-            return self._fetch_fluctuation_rank_single(
-                market_div=market_div,
-                market=market,
-                rank_sort=rank_sort,
-                exclude_target=exclude_target,
-                min_rate=min_rate,
-                max_rate=max_rate,
-            )
-
-        # UN (KRX + NXT 통합 병합)
-        krx_items = self._fetch_fluctuation_rank_single(
-            market_div="J",
-            market=market,
-            rank_sort=rank_sort,
-            exclude_target=exclude_target,
-            min_rate=min_rate,
-            max_rate=max_rate,
-        )
-        nxt_items = self._fetch_fluctuation_rank_single(
-            market_div="NX",
-            market=market,
-            rank_sort=rank_sort,
-            exclude_target=exclude_target,
-            min_rate=min_rate,
-            max_rate=max_rate,
-        )
-
-        merged: dict[str, dict[str, Any]] = {}
-        for it in krx_items:
-            code = it.get("stck_shrn_iscd")
-            if code:
-                it_copy = dict(it)
-                it_copy["_market_src"] = "KRX"
-                merged[code] = it_copy
-
-        for it in nxt_items:
-            code = it.get("stck_shrn_iscd")
-            if not code:
-                continue
-            if code not in merged:
-                it_copy = dict(it)
-                it_copy["_market_src"] = "NXT"
-                merged[code] = it_copy
-            else:
-                merged[code]["_market_src"] = "BOTH"
-                nxt_rate = float(it.get("oprc_vrss_prpr_rate", 0.0) or 0.0)
-                krx_rate = float(merged[code].get("oprc_vrss_prpr_rate", 0.0) or 0.0)
-                if nxt_rate > krx_rate:
-                    merged[code]["oprc_vrss_prpr_rate"] = str(nxt_rate)
-
-        def _get_rate(x: dict[str, Any]) -> float:
-            try:
-                return float(x.get("oprc_vrss_prpr_rate", 0.0) or 0.0)
-            except (TypeError, ValueError):
-                return 0.0
-
-        sorted_list = sorted(merged.values(), key=_get_rate, reverse=True)
-        for idx, item in enumerate(sorted_list, 1):
-            item["data_rank"] = str(idx)
-        return sorted_list
-
     def get_current_price(self, symbol: str, market_div: str = "UN") -> dict[str, Any]:
         """주식 현재가 시세 조회 (TR: FHKST01010100). market_div='UN'으로 통합 시세 조회."""
         self.limiter.acquire_sync()
@@ -420,7 +306,6 @@ class KISRestClient:
         self, symbol: str, days: int = 90, market_div: str = "J"
     ) -> list[dict[str, Any]]:
         """주식 기간별 일봉 조회 (TR: FHKST03010100) — 60일 신고가 폴백 계산용."""
-        from datetime import timedelta
 
         self.limiter.acquire_sync()
         end_dt = datetime.now(_KST)
@@ -495,26 +380,6 @@ class KISRestClient:
     # =========================================================================
     # 1b. HTS Condition Search APIs (종목조건검색)
     # =========================================================================
-
-    def get_condition_search_title(self) -> list[dict[str, Any]]:
-        """
-        HTS 서버 저장 사용자 조건검색 목록 조회 (TR: HHKST03900300).
-        등록된 조건식의 seq 및 condition_nm 목록을 반환합니다.
-        """
-        self.limiter.acquire_sync()
-        url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/psearch-title"
-        tr_id = "HHKST03900300"
-        headers = self._get_headers(tr_id)
-        params = {"user_id": self.cfg.hts_id}
-        resp = self._send_request("GET", url, headers=headers, params=params, timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
-        if data.get("rt_cd") != "0":
-            logger.warning(
-                f"get_condition_search_title returned {data.get('rt_cd')}: {data.get('msg1')}"
-            )
-            return []
-        return data.get("output2") or data.get("output") or []
 
     def get_condition_search_result(self, seq: str = "0") -> list[dict[str, Any]]:
         """

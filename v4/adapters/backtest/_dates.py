@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
+
+from core.utils import parse_date_opt
 
 
 def resolve_data_dir(custom_path: str | None = None) -> str:
     """Resolves the available 1-minute partitioned dataset directory."""
-    candidates = [
-        custom_path,
-        "data/dataset_2y/daily",
-        str(Path("..") / "korea-market_v2" / "data" / "dataset_2y" / "daily"),
-    ]
+    candidates = [custom_path, "data/dataset_2y/daily"]
     for path in candidates:
         if path and Path(path).is_dir():
             return path
@@ -21,14 +19,12 @@ def resolve_data_dir(custom_path: str | None = None) -> str:
 
 def parse_date_arg(val: date | str | None) -> date | None:
     """Parses `date`, `YYYY-MM-DD`, or `YYYYMMDD` into `datetime.date`."""
-    if val is None or (isinstance(val, date) and not isinstance(val, datetime)):
-        return val
-    if isinstance(val, datetime):
-        return val.date()
-    s = str(val).strip().replace("-", "")
-    if len(s) == 8 and s.isdigit():
-        return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
-    raise ValueError(f"Unsupported date format: {val!r}")
+    if val is None:
+        return None
+    parsed = parse_date_opt(val)
+    if parsed is None:
+        raise ValueError(f"Unsupported date format: {val!r}")
+    return parsed
 
 
 def list_trading_dates(

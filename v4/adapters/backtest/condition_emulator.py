@@ -34,7 +34,9 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
         day_store: CurrentDayStore | None = None,
         optimistic_prior_mae: bool = True,
         top_turnover_n: int | None = None,
+        completed_minutes_only: bool = False,
     ) -> None:
+        self._lag = timedelta(minutes=int(completed_minutes_only))
         self.market_data = market_data
         self.execution_mode: ExecutionMode = execution_mode
         self.min_gap_pct = min_gap_pct
@@ -92,7 +94,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
 
     async def _sync_causal_to(self, as_of: datetime) -> None:
         d = as_of.date()
-        target_min = as_of.replace(second=0, microsecond=0)
+        target_min = as_of.replace(second=0, microsecond=0) - self._lag
         await self._ensure_day_metadata(d)
 
         st = self._state
@@ -165,7 +167,7 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
     async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
         await self._sync_causal_to(as_of)
         st = self._state
-        m_dt = as_of.replace(second=0, microsecond=0)
+        m_dt = as_of.replace(second=0, microsecond=0) - self._lag
         m_open = st.day_idx.market_open_time if st.day_idx else time(9, 0)
         open_plus_1m = shift_from_0900(time(9, 1), m_open)
         prev_m_dt = m_dt - timedelta(minutes=1)
@@ -267,8 +269,17 @@ class BacktestConditionSearchAdapter(IConditionSearchPort):
             bars = st.reg_bars_by_sym.get(sym, ())
             curr_bar = bars[-1] if (bars and bars[-1].dt == m_dt) else None
             cand = self._build_candidate(
-                sym, m_dt, as_of, seq, day_open, prev_close,
-                krx_day_low, prior_low, curr_bar, False, False,
+                sym,
+                m_dt,
+                as_of,
+                seq,
+                day_open,
+                prev_close,
+                krx_day_low,
+                prior_low,
+                curr_bar,
+                False,
+                False,
             )
             cand.turnover_rank = rank_idx
             out.append(cand)

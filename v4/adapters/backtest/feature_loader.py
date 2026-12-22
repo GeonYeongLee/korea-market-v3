@@ -110,7 +110,9 @@ def _populate_rolling_high_map(
         return
     out_map.clear()
     col = f"_prev_{window}d_high"
-    roll = grp["high"].rolling(window, min_periods=min_periods).max().reset_index(level=0, drop=True)
+    roll = (
+        grp["high"].rolling(window, min_periods=min_periods).max().reset_index(level=0, drop=True)
+    )
     shifted = roll.groupby(df["symbol"], sort=False).shift(1)
     tmp = df[["date_str", "symbol"]].assign(**{col: shifted}).dropna(subset=[col])
     for d_str, sym, val in zip(

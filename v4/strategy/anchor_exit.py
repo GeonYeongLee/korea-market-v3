@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta
 
 from v4.interfaces import IExitComponent
 from v4.models import (
+    OPEN_BLOCKED_BAR_SOURCES as _OPEN_BLOCKED_BAR_SOURCES,
     ExecutionMode,
     ExitSignal,
     MinuteBar,
@@ -20,10 +21,6 @@ from v4.models import (
 )
 
 logger = logging.getLogger("korea_market.v4.strategy.anchor_exit")
-
-# Bar sources whose `open` is NOT the KRX auction open (UN first-trade price,
-# synthetic 15:30 fallback) and must never be recorded as it.
-_OPEN_BLOCKED_BAR_SOURCES = frozenset({"kis_ws_un", "daily_close_auction_fallback"})
 
 # Live submit retries: 3 rapid attempts, then one retry every 5 minutes
 # forever (never a permanent stuck state) with an ERROR log per retry window.

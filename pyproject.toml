@@ -7,6 +7,7 @@ target-version = "py312"
 line-length = 100
 output-format = "concise"
 src = ["."] # flat layout: root-direct packages (core/, v4/, engine/, ...)
+extend-exclude = ["_legacy"]
 
 [tool.ruff.lint]
 select = [
@@ -92,9 +93,6 @@ ignore-variadic-names = true
 "v4/strategy/anchor_exit.py" = ["ARG002"] # IExitComponent ABC
 "v4/strategy/anchor_scanner.py" = ["ARG002"] # IScannerComponent ABC
 "v4/strategy/composite.py" = ["ARG002"] # audit harness lifecycle hooks (on_start/on_stop)
-"v4/strategy/entry.py" = ["ARG002"] # IEntryComponent ABC
-"v4/strategy/exit.py" = ["ARG002"] # IExitComponent ABC
-"v4/strategy/scanner.py" = ["ARG002"] # IScannerComponent ABC
 "check_live_readiness.py" = ["BLE001", "T20", "E402", "ASYNC110", "S110", "C901", "PLR0912", "PLR0915"] # diagnostic script: path bootstrap + deadline polling + sequential checks
 "core/rest_client.py" = ["S311"] # random.uniform is rate-limit backoff jitter, not crypto
 "core/krx_symbols.py" = ["S310"] # urlopen of hard-coded KIS master URLs (https, no user input)

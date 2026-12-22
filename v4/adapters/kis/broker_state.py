@@ -460,7 +460,9 @@ def apply_ws_execution_notice(
         delta = min(qty, max(0, req_qty - prev_cum)) if req_qty > 0 else qty
         if delta <= 0:
             return None
-        cum_q, cum_c, cum_t, cum_pnl = broker._record_fill_delta(odno, sym, delta, px, side, exec_dt)
+        cum_q, cum_c, cum_t, cum_pnl = broker._record_fill_delta(
+            odno, sym, delta, px, side, exec_dt
+        )
         if req_qty <= 0 and odno and broker._inflight_submits.get((sym, side), 0) > 0:
             broker._deferred_ws_fills[odno] = (sym, side, exec_dt)
             return None

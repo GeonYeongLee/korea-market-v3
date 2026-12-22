@@ -17,7 +17,12 @@ from v4.adapters._broker_common import (
     update_position_mtm,
 )
 from v4.interfaces import ExecutionCallback, IBrokerPort
-from v4.market_rules import IMarketRules, KrxEquityMarketRules
+from v4.market_rules import (
+    DEFAULT_COMMISSION_RATE,
+    DEFAULT_SELL_TAX_RATE,
+    IMarketRules,
+    KrxEquityMarketRules,
+)
 from v4.models import (
     AccountBalance,
     ExecutionMode,
@@ -41,8 +46,8 @@ class BacktestBrokerAdapter(IBrokerPort):
     def __init__(
         self,
         initial_capital: float = 10_000_000.0,
-        commission_rate: float = 0.00014,
-        tax_rate: float = 0.0018,
+        commission_rate: float = DEFAULT_COMMISSION_RATE,
+        tax_rate: float = DEFAULT_SELL_TAX_RATE,
         slippage_rate: float = 0.00035,
         auction_slippage_rate: float = 0.0,
         execution_mode: ExecutionMode = "pessimistic",
@@ -67,6 +72,7 @@ class BacktestBrokerAdapter(IBrokerPort):
         self._pending_reqs: dict[str, tuple[OrderRequest, float]] = {}
         self._reserved_cash: float = 0.0
         self.latest_prices: dict[str, float] = {}
+        self._latest_trade_ticks: dict[str, TickEvent] = {}
         self.current_dt: datetime | None = None
         self.completed_trades: list[TradeRecord] = []
         self._trade_id_counter: int = 1
@@ -114,6 +120,8 @@ class BacktestBrokerAdapter(IBrokerPort):
         return ev
 
     def on_tick(self, tick: TickEvent) -> None:
+        if tick.volume > 0 and tick.price > 0.0:
+            self._latest_trade_ticks[tick.symbol] = tick
         self.latest_prices[tick.symbol] = tick.price
         self.current_dt = tick.dt
         update_position_mtm(self.positions, tick.symbol, tick.price)
@@ -312,6 +320,21 @@ class BacktestBrokerAdapter(IBrokerPort):
             if (req.price is not None and req.price > 0.0)
             else self.latest_prices.get(req.symbol, 0.0)
         )
+        if (
+            self.touch_limit_fills
+            and req.side == OrderSide.SELL
+            and req.tag
+            in (
+                "KRX_OPEN_AUCTION_RESERVE_EXIT",
+                "KRX_OPEN_UNCONFIRMED_EXIT",
+            )
+        ):
+            # A scheduled sell can precede the first tick for this symbol.
+            # The position mark and even a recorded opening quote cannot prove a fill.
+            tick = self._latest_trade_ticks.get(req.symbol)
+            if tick is None or tick.dt.date() != ev_dt.date() or tick.dt > ev_dt:
+                return self._reject(oid, req, ev_dt, "REJECTED_NO_SAME_DAY_TRADE")
+            base_price = tick.price
         if base_price <= 0.0 or req.quantity <= 0:
             return self._reject(oid, req, ev_dt, "REJECTED_ZERO_PRICE")
 

@@ -50,7 +50,9 @@ def _resolve_session_bounds(
         return t_0900, t_1530
     is_late_open = min_reg.hour >= 10
     m_open = time(10, 0) if is_late_open else t_0900
-    max_reg = max_1630 if (is_late_open and max_1630 is not None and max_1630 > t_1530) else max_1530
+    max_reg = (
+        max_1630 if (is_late_open and max_1630 is not None and max_1630 > t_1530) else max_1530
+    )
     m_close = max_reg if (max_reg is not None and t_1400 <= max_reg <= t_1630) else t_1530
     return m_open, m_close
 
@@ -142,12 +144,17 @@ def _query_dataset(
     avail = [c for c in columns if c in ds_obj.schema.names]
     if "timestamp" not in avail or "symbol" not in avail:
         return None
-    from v4.adapters.kis.market_data import LATE_OPEN_CALENDAR
+    from v4.market_models import LATE_OPEN_CALENDAR
 
     session_close = LATE_OPEN_CALENDAR.get(trade_date, (time(9, 0), time(15, 30)))[1]
     ts_type = ds_obj.schema.field("timestamp").type
     max_dt = datetime(
-        trade_date.year, trade_date.month, trade_date.day, session_close.hour, session_close.minute, 0
+        trade_date.year,
+        trade_date.month,
+        trade_date.day,
+        session_close.hour,
+        session_close.minute,
+        0,
     )
     filt = ds.field("timestamp") <= pa.scalar(max_dt, type=ts_type)
     if symbols is not None:

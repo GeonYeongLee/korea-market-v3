@@ -7,13 +7,25 @@ bounds, single-fire/rollback, Day-0 hold, premarket no-intervention, KRX-open ga
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from pathlib import Path
+from typing import Any
 
-from audit.scanner_verifier import ContractCheckResult
 from core.krx_ticks import get_krx_tick_size
 from v4.models import ExitSignal, MinuteBar, OrderType, Position, ScreenerCandidate, SessionSchedule
 from v4.strategy.composite import CompositeStrategyV4
+
+
+@dataclass(slots=True)
+class ContractCheckResult:
+    """Individual contract verification result."""
+
+    category: str
+    name: str
+    passed: bool
+    message: str
+    details: dict[str, Any] = field(default_factory=dict)
 
 
 def _make_cand(
@@ -488,12 +500,13 @@ class OvernightStrategyVerifier:
             "os",
             "pathlib",
             "engine",
+            "v4.reporting",
             "v4.adapters",
             "core.telemetry",
             "core.rest_client",
         }
         root = Path(__file__).resolve().parent.parent / "v4" / "strategy"
-        for name in ("anchor_scanner.py", "anchor_entry.py", "anchor_exit.py"):
+        for name in ("anchor_scanner.py", "anchor_scoring.py", "anchor_entry.py", "anchor_exit.py"):
             txt = (root / name).read_text(encoding="utf-8")
             if len(txt.splitlines()) > 300:
                 return ContractCheckResult(
