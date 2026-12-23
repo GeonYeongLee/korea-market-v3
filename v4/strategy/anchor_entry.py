@@ -74,8 +74,11 @@ class AnchorCloseEntryV4(IEntryComponent):
     def resolve_slot_notional(
         self, selected_count: int, effective_capital: float, default_slot_notional: float
     ) -> float:
-        """Fixed 5,000,000 KRW per symbol regardless of selected count; capped by effective capital."""
-        return max(0.0, min(float(self.fixed_notional_krw), float(effective_capital)))
+        """Dynamic split across selected symbols (full 10M on 1 pick, 5M x 2 on 2 picks)."""
+        cap = max(0.0, float(effective_capital))
+        if selected_count <= 0:
+            return max(0.0, min(float(self.fixed_notional_krw), cap))
+        return cap / float(selected_count)
 
     def rollback_entered_symbol(self, symbol: str) -> None:
         self._entered_symbols_today.discard(symbol)

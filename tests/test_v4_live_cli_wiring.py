@@ -322,7 +322,10 @@ def test_full_run_waits_until_preopen_with_advancing_clock(tmp_path) -> None:
     # enable_premarket=False even for carried NXT) and _wait_until_preopen
     # sleeps until 08:55, driven by AdvancingClock.sleep.
     asyncio.run(
-        run_v4_live_async(_make_args(nowait=False, anchor_hold_minutes=30), adapters=adapters)
+        run_v4_live_async(
+            _make_args(nowait=False, anchor_hold_minutes=30, anchor_premarket_exit=False),
+            adapters=adapters,
+        )
     )
 
     assert clock.now() >= datetime(2026, 12, 7, 8, 55, 0)
@@ -334,16 +337,15 @@ def test_full_run_waits_until_preopen_with_advancing_clock(tmp_path) -> None:
 
 
 def test_resolve_wake_target_time_premarket_nxt_position() -> None:
-    # New spec: anchor enable_premarket=False -> even a carried NXT position
-    # resolves to the market open (09:00); no 08:00 premarket wake.
+    # Champion spec: anchor enable_premarket=True -> carried NXT position wakes at 08:00.
     strategies = build_v4_strategies(SimpleNamespace(strategy="anchor_overnight"))
-    assert all(s.enable_premarket is False for s in strategies)
+    assert all(s.enable_premarket is True for s in strategies)
     broker = FakeBroker()
     broker.positions[SYM] = _overnight_position(metadata={})  # no is_nxt metadata yet
     market_data = _VendorMarketData(nxt_symbols={SYM})
     session = SessionSchedule(TODAY)  # open 09:00
 
-    assert _resolve_wake_target_time(strategies, broker, session, market_data) == time(9, 0)
+    assert _resolve_wake_target_time(strategies, broker, session, market_data) == time(8, 0)
 
 
 def test_resolve_wake_target_time_krx_only_position() -> None:

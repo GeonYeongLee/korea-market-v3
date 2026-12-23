@@ -240,7 +240,9 @@ class OvernightStrategyVerifier:
                 sym, dt, base - 300.0, base, base - 600.0, base - 200.0, 50, is_premarket=True
             )
 
-        sigs = [
+        # Before premarket_exit_time (e.g. 08:00-08:10), neither NXT nor non-NXT may fire.
+        pm_exit_t = getattr(strategy.exit_policy, "premarket_exit_time", None)
+        pre_sigs = [
             strategy.exit_policy.evaluate_exit(
                 nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 5, 0), spike=False)
             ),
@@ -248,45 +250,74 @@ class OvernightStrategyVerifier:
                 nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 10, 0), spike=True)
             ),
             strategy.exit_policy.evaluate_exit(
-                nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 50, 0), spike=True)
+                non_nxt, bar=_pre_bar("000020", datetime(2026, 11, 26, 8, 10, 0), spike=True)
             ),
             strategy.exit_policy.evaluate_exit(
-                non_nxt, bar=_pre_bar("000020", datetime(2026, 11, 26, 8, 10, 0), spike=True)
+                non_nxt, bar=_pre_bar("000020", datetime(2026, 11, 26, 8, 35, 0), spike=True)
             ),
         ]
         planned_pre = strategy.exit_policy.planned_live_exit_actions(
             {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 0, 0)
         )
-        # 08:55 opening-call reservation is permitted history-blind exit only
-        # when hold_minutes == 0; when hold_minutes > 0 it must wait for 09:00 open.
+        pm_contract_ok = True
+        if pm_exit_t is not None and strategy.enable_premarket:
+            # Loss at 08:30 must NOT exit on NXT (waits for KRX 08:55).
+            loss_sig = strategy.exit_policy.evaluate_exit(
+                nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 30, 0), spike=False)
+            )
+            # Profit at 08:31 must emit NXT LIMIT sell rounded to KRX tick.
+            prof_sig = strategy.exit_policy.evaluate_exit(
+                nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 31, 0), spike=True)
+            )
+            pm_contract_ok = (
+                loss_sig is None
+                and prof_sig is not None
+                and prof_sig.exchange == "NXT"
+                and prof_sig.order_type == OrderType.LIMIT
+                and not prof_sig.is_auction
+                and int(prof_sig.target_price) % get_krx_tick_size(prof_sig.target_price) == 0
+                and prof_sig.target_price <= 53_600.0
+            )
+        else:
+            pm_contract_ok = (
+                strategy.exit_policy.evaluate_exit(
+                    nxt_pos, bar=_pre_bar("005930", datetime(2026, 11, 26, 8, 50, 0), spike=True)
+                )
+                is None
+            )
+
+        # 08:55 opening-call reservation must still fire for BOTH NXT (fallback) & non-NXT!
         hold = int(getattr(strategy.exit_policy, "hold_minutes", 0))
         planned_reserve = strategy.exit_policy.planned_live_exit_actions(
             {"005930": nxt_pos, "000020": non_nxt}, datetime(2026, 11, 26, 8, 55, 0)
         )
         reserve_ok = (
-            bool(planned_reserve)
+            len(planned_reserve) == 2
             and all(
-                s.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT" and s.is_auction
-                for s, _ in planned_reserve
+                s.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT" and s.is_auction and cancel_s
+                for s, cancel_s in planned_reserve
             )
             if hold == 0
             else planned_reserve == []
         )
         ok = (
-            all(s is None for s in sigs)
+            all(s is None for s in pre_sigs)
             and planned_pre == []
+            and pm_contract_ok
             and reserve_ok
             and nxt_pos.take_profit_price == 0.0
             and non_nxt.take_profit_price == 0.0
         )
         msg = (
-            "Premarket price action (08:00-08:50) never intervenes for NXT or non-NXT; "
-            "no TP price exists. The 08:50 opening-call reservation is the sole "
-            "permitted pre-open planned action (fills at the auction print)."
-            if ok
-            else "Premarket intervention detected (08:00 TP guard contract failed)."
+            "NXT 08:30 profit LIMIT (KRX tick), non-NXT premarket block, and 08:55 KRX fallback verified."
+            if (ok and pm_exit_t is not None and strategy.enable_premarket)
+            else (
+                "Premarket price action never intervenes for NXT or non-NXT; 08:55 reserve verified."
+                if ok
+                else "Premarket contract check failed."
+            )
         )
-        return ContractCheckResult("Exit", "Premarket No-Intervention", ok, msg)
+        return ContractCheckResult("Exit", "Premarket & NXT Fallback Contract", ok, msg)
 
     def verify_next_day_0900_mandatory_exit(
         self, strategy: CompositeStrategyV4

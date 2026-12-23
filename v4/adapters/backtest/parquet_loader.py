@@ -138,7 +138,12 @@ def _has_parquet_magic(path: str) -> bool:
 
 
 def _query_dataset(
-    files: list[str], trade_date: date, columns: list[str], symbols: set[str] | None
+    files: list[str],
+    trade_date: date,
+    columns: list[str],
+    symbols: set[str] | None,
+    *,
+    before_time: time | None = None,
 ) -> pa.Table | None:
     ds_obj = ds.dataset(files, format="parquet")
     avail = [c for c in columns if c in ds_obj.schema.names]
@@ -148,15 +153,20 @@ def _query_dataset(
 
     session_close = LATE_OPEN_CALENDAR.get(trade_date, (time(9, 0), time(15, 30)))[1]
     ts_type = ds_obj.schema.field("timestamp").type
+    cutoff_t = before_time if before_time is not None else session_close
     max_dt = datetime(
         trade_date.year,
         trade_date.month,
         trade_date.day,
-        session_close.hour,
-        session_close.minute,
+        cutoff_t.hour,
+        cutoff_t.minute,
         0,
     )
-    filt = ds.field("timestamp") <= pa.scalar(max_dt, type=ts_type)
+    filt = (
+        ds.field("timestamp") < pa.scalar(max_dt, type=ts_type)
+        if before_time is not None
+        else ds.field("timestamp") <= pa.scalar(max_dt, type=ts_type)
+    )
     if symbols is not None:
         filt = filt & ds.field("symbol").isin(list(symbols))
     return ds_obj.to_table(columns=avail, filter=filt)
@@ -167,6 +177,13 @@ def packed_day_path(data_dir: str, trade_date: date) -> str:
     norm = Path(data_dir)
     packed_dir = norm.parent / f"{norm.name}_packed"
     return str(packed_dir / f"{trade_date:%Y%m%d}.parquet")
+
+
+def extended_packed_day_path(data_dir: str, trade_date: date) -> str:
+    """Returns `.../daily_packed_extended/YYYYMMDD.parquet` path alongside `data_dir`."""
+    norm = Path(data_dir)
+    ext_dir = norm.parent / f"{norm.name}_packed_extended"
+    return str(ext_dir / f"{trade_date:%Y%m%d}.parquet")
 
 
 def _sort_day_table(table: pa.Table) -> pa.Table:
@@ -235,10 +252,42 @@ def detect_session_times(day_dir: str, trade_date: date) -> tuple[time, time]:
     return _resolve_session_bounds(times, raw_pms)
 
 
+def _merge_extended_premarket(
+    reg_table: pa.Table | None,
+    day_dir: str,
+    trade_date: date,
+    columns: list[str],
+    symbols: set[str] | None,
+) -> pa.Table | None:
+    """Merges `< 09:00` premarket bars from `daily_packed_extended/` onto the regular table."""
+    from v4.market_models import LATE_OPEN_CALENDAR
+
+    if trade_date in LATE_OPEN_CALENDAR:
+        return reg_table
+    ext_path = extended_packed_day_path(str(Path(day_dir).parent), trade_date)
+    if not Path(ext_path).is_file():
+        return reg_table
+    try:
+        pm_tbl = _query_dataset([ext_path], trade_date, columns, symbols, before_time=time(9, 0))
+    except (pa.ArrowInvalid, OSError) as exc:
+        logger.warning(f"Extended premarket read failed ({ext_path}): {exc}")
+        return reg_table
+    if pm_tbl is None or pm_tbl.num_rows == 0:
+        return reg_table
+    if "is_premarket" in pm_tbl.schema.names:
+        idx = pm_tbl.schema.get_field_index("is_premarket")
+        pm_tbl = pm_tbl.set_column(idx, "is_premarket", pa.repeat(True, pm_tbl.num_rows))
+    if reg_table is None or reg_table.num_rows == 0:
+        return pm_tbl
+    return pa.concat_tables([pm_tbl, reg_table], promote_options="permissive")
+
+
 def load_day_bar_index(
     day_dir: str,
     trade_date: date,
     symbols: set[str] | None = None,
+    *,
+    include_premarket: bool = False,
 ) -> DayBarIndex:
     """Loads, sorts, accumulates `cum_turnover`, and indexes a single trading day."""
     req_cols = [
@@ -254,11 +303,20 @@ def load_day_bar_index(
         "is_premarket",
     ]
     table = _read_day_table(day_dir, trade_date, req_cols, symbols=symbols)
+    has_ext_pm = False
+    if include_premarket:
+        merged = _merge_extended_premarket(table, day_dir, trade_date, req_cols, symbols)
+        has_ext_pm = merged is not table and merged is not None
+        table = merged
     if table is None or table.num_rows == 0:
         return DayBarIndex(trade_date=trade_date)
 
     avail = set(table.schema.names)
-    is_presorted = symbols is None and (table.schema.metadata or {}).get(b"v4_sorted") == b"1"
+    is_presorted = (
+        symbols is None
+        and not has_ext_pm
+        and (table.schema.metadata or {}).get(b"v4_sorted") == b"1"
+    )
     if not is_presorted:
         table = _sort_day_table(table)
 
@@ -295,10 +353,14 @@ def load_day_bar_index(
     cur_start = 0
     for i in range(n):
         dt, sym = dts[i], syms[i]
-        ct = cum_tracker.get(sym, 0.0) + tos[i]
-        cum_tracker[sym] = cum_tos[i] = ct
         pm = raw_pms[i] if raw_pms is not None else None
-        is_pms[i] = (bool(pm) if pm is not None else False) or (times[i] < m_open)
+        is_pm_row = (bool(pm) if pm is not None else False) or (times[i] < m_open)
+        is_pms[i] = is_pm_row
+        if is_pm_row:
+            cum_tos[i] = cum_tracker.get(sym, 0.0)
+        else:
+            ct = cum_tracker.get(sym, 0.0) + tos[i]
+            cum_tracker[sym] = cum_tos[i] = ct
         if dt != cur_min:
             if cur_min is not None:
                 minute_slices[cur_min] = (cur_start, i)
@@ -333,6 +395,7 @@ class CurrentDayStore:
     def __init__(self) -> None:
         self._date: date | None = None
         self._symbols: frozenset[str] | None = None
+        self._include_pm: bool = False
         self._index: DayBarIndex | None = None
 
     def get(self, d: date) -> DayBarIndex | None:
@@ -340,13 +403,26 @@ class CurrentDayStore:
             return self._index
         return None
 
-    def get_or_load(self, day_dir: str, d: date, symbols: set[str] | None = None) -> DayBarIndex:
+    def get_or_load(
+        self,
+        day_dir: str,
+        d: date,
+        symbols: set[str] | None = None,
+        *,
+        include_premarket: bool = False,
+    ) -> DayBarIndex:
         sym_key = frozenset(symbols) if symbols is not None else None
-        if self._date == d and self._index is not None and self._symbols == sym_key:
+        if (
+            self._date == d
+            and self._index is not None
+            and self._symbols == sym_key
+            and self._include_pm == bool(include_premarket)
+        ):
             return self._index
-        idx = load_day_bar_index(day_dir, d, symbols=symbols)
+        idx = load_day_bar_index(day_dir, d, symbols=symbols, include_premarket=include_premarket)
         self._date = d
         self._symbols = sym_key
+        self._include_pm = bool(include_premarket)
         self._index = idx
         return idx
 

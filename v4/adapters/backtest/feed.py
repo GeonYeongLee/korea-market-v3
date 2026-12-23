@@ -132,7 +132,12 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
             self._last_streamed_date = d
 
             day_dir = str(Path(self.data_dir) / d.strftime("%Y%m%d"))
-            day_idx = self.day_store.get_or_load(day_dir, d, symbols=self.symbols)
+            day_idx = self.day_store.get_or_load(
+                day_dir,
+                d,
+                symbols=self.symbols,
+                include_premarket=self.enable_premarket,
+            )
             if not day_idx.sorted_minutes:
                 continue
 

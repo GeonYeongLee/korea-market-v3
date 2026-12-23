@@ -7,7 +7,7 @@ Implements `IBrokerPort` with `IMarketRules` tick/fee dispatch, slippage,
 from __future__ import annotations
 
 import logging
-from datetime import datetime, time
+from datetime import date, datetime, time
 
 from v4.adapters._broker_common import (
     apply_buy_position,
@@ -73,6 +73,8 @@ class BacktestBrokerAdapter(IBrokerPort):
         self._reserved_cash: float = 0.0
         self.latest_prices: dict[str, float] = {}
         self._latest_trade_ticks: dict[str, TickEvent] = {}
+        self._latest_regular_trade_ticks: dict[str, TickEvent] = {}
+        self._latest_regular_bar_date: dict[str, date] = {}
         self.current_dt: datetime | None = None
         self.completed_trades: list[TradeRecord] = []
         self._trade_id_counter: int = 1
@@ -120,11 +122,20 @@ class BacktestBrokerAdapter(IBrokerPort):
         return ev
 
     def on_tick(self, tick: TickEvent) -> None:
+        is_reg_trade = (
+            tick.volume > 0
+            and tick.price > 0.0
+            and (tick.day_open > 0.0 or tick.krx_day_open > 0.0)
+        )
         if tick.volume > 0 and tick.price > 0.0:
             self._latest_trade_ticks[tick.symbol] = tick
+        if is_reg_trade:
+            self._latest_regular_trade_ticks[tick.symbol] = tick
         self.latest_prices[tick.symbol] = tick.price
         self.current_dt = tick.dt
         update_position_mtm(self.positions, tick.symbol, tick.price)
+        if is_reg_trade and self._pending_reqs:
+            self._try_fill_pending_open_auction_tick(tick)
         if self.touch_limit_fills and self._pending_reqs:
             self._fill_touched_limits(tick)
 
@@ -180,6 +191,10 @@ class BacktestBrokerAdapter(IBrokerPort):
         self.latest_prices[bar.symbol] = bar.close
         self.current_dt = bar.dt
         update_position_mtm(self.positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
+        if not bar.is_premarket and bar.volume > 0 and bar.open > 0.0:
+            self._latest_regular_bar_date[bar.symbol] = bar.dt.date()
+            if self._pending_reqs:
+                self._try_fill_pending_open_auction_bar(bar)
         if self._pending_reqs and bar.time >= time(15, 30) and bar.volume > 0 and bar.close > 0.0:
             self._try_fill_pending_auction_orders(bar)
 
@@ -234,6 +249,41 @@ class BacktestBrokerAdapter(IBrokerPort):
         )
         self._emit_event(ev)
         return ev
+
+    def _fill_pending_open_auction_sell(
+        self, symbol: str, open_px: float, ev_dt: datetime
+    ) -> None:
+        matched_ids = [
+            oid
+            for oid, (req, _) in self._pending_reqs.items()
+            if req.symbol == symbol and req.is_auction and req.side == OrderSide.SELL
+        ]
+        for oid in matched_ids:
+            req, res_cost = self._pending_reqs.pop(oid)
+            pend_ev = self.pending_orders.pop(oid, None)
+            self._reserved_cash = (
+                0.0 if not self._pending_reqs else max(0.0, self._reserved_cash - res_cost)
+            )
+            submitted_at = pend_ev.submitted_at if pend_ev and pend_ev.submitted_at else ev_dt
+            pos = self.positions.get(req.symbol)
+            if pos is None or pos.quantity <= 0:
+                self._reject(oid, req, ev_dt, "REJECTED_NO_POSITION")
+                continue
+            exec_price = self.market_rules.round_price(
+                open_px * (1.0 - self.auction_slippage_rate), side="SELL", round_mode="floor"
+            )
+            self._execute_sell(oid, req, pos, exec_price, ev_dt, submitted_at, "FILLED_OPEN_AUCTION")
+
+    def _try_fill_pending_open_auction_tick(self, tick: TickEvent) -> None:
+        open_px = (
+            tick.krx_day_open
+            if tick.krx_day_open > 0.0
+            else (tick.day_open if tick.day_open > 0.0 else tick.price)
+        )
+        self._fill_pending_open_auction_sell(tick.symbol, open_px, tick.dt)
+
+    def _try_fill_pending_open_auction_bar(self, bar: MinuteBar) -> None:
+        self._fill_pending_open_auction_sell(bar.symbol, bar.open, bar.dt)
 
     def _try_fill_pending_auction_orders(self, bar: MinuteBar) -> None:
         matched_ids = [
@@ -315,6 +365,40 @@ class BacktestBrokerAdapter(IBrokerPort):
             self._emit_event(ev)
             return ev
 
+        if req.is_auction and req.side == OrderSide.SELL:
+            if req.quantity <= 0:
+                return self._reject(oid, req, ev_dt, "REJECTED_ZERO_PRICE")
+            pos = self.positions.get(req.symbol)
+            if pos is None or pos.quantity <= 0:
+                return self._reject(oid, req, ev_dt, "REJECTED_NO_POSITION")
+            reg_tick = self._latest_regular_trade_ticks.get(req.symbol)
+            tick_ready = (
+                reg_tick is not None
+                and reg_tick.dt.date() == ev_dt.date()
+                and reg_tick.dt <= ev_dt
+            )
+            bar_ready = self._latest_regular_bar_date.get(req.symbol) == ev_dt.date()
+            if not (tick_ready or bar_ready):
+                ev = OrderEvent(
+                    order_id=oid,
+                    symbol=req.symbol,
+                    side=req.side,
+                    status=OrderStatus.PENDING,
+                    unfilled_quantity=req.quantity,
+                    requested_price=float(req.price or 0.0),
+                    requested_quantity=req.quantity,
+                    dt=ev_dt,
+                    submitted_at=ev_dt,
+                    client_order_id=req.client_order_id,
+                    message="PENDING_OPEN_AUCTION",
+                    tag=req.tag,
+                    strategy_id=req.strategy_id,
+                )
+                self.pending_orders[oid] = ev
+                self._pending_reqs[oid] = (req, 0.0)
+                self._emit_event(ev)
+                return ev
+
         base_price = (
             float(req.price)
             if (req.price is not None and req.price > 0.0)
@@ -331,7 +415,7 @@ class BacktestBrokerAdapter(IBrokerPort):
         ):
             # A scheduled sell can precede the first tick for this symbol.
             # The position mark and even a recorded opening quote cannot prove a fill.
-            tick = self._latest_trade_ticks.get(req.symbol)
+            tick = self._latest_regular_trade_ticks.get(req.symbol)
             if tick is None or tick.dt.date() != ev_dt.date() or tick.dt > ev_dt:
                 return self._reject(oid, req, ev_dt, "REJECTED_NO_SAME_DAY_TRADE")
             base_price = tick.price

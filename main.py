@@ -134,20 +134,20 @@ def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--anchor-max-change",
         type=float,
-        default=28.0,
-        help="Anchor scanner daily change-%% cap (default: 28.0, F1; legacy 22.0)",
+        default=22.0,
+        help="Anchor scanner daily change-%% cap (default: 22.0, Champion; legacy F1 28.0)",
     )
     parser.add_argument(
         "--anchor-bo-min-top10",
         type=float,
-        default=5.0,
-        help="Anchor BREAKOUT min change-%% for turnover rank<=10 (default: 5.0, F1; legacy 8.0)",
+        default=8.0,
+        help="Anchor BREAKOUT min change-%% for turnover rank<=10 (default: 8.0)",
     )
     parser.add_argument(
         "--anchor-bo-min-top20",
         type=float,
-        default=8.0,
-        help="Anchor BREAKOUT min change-%% for turnover rank 11-20 (default: 8.0, F1; legacy 10.0)",
+        default=10.0,
+        help="Anchor BREAKOUT min change-%% for turnover rank 11-20 (default: 10.0)",
     )
     parser.add_argument(
         "--anchor-min-body",
@@ -156,10 +156,40 @@ def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
         help="Anchor BREAKOUT min body_ret %% (default: 5.5)",
     )
     parser.add_argument(
+        "--anchor-slots",
+        type=int,
+        default=2,
+        help="Anchor max daily slots with dynamic full-capital split (default: 2)",
+    )
+    parser.add_argument(
         "--anchor-regime-caps",
         action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Anchor RT_A per-regime notional caps (default: off = dynamic split across picks)",
+    )
+    parser.add_argument(
+        "--anchor-bleed-bo",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Allow BLEED_BO entries when market median < 0 (default: off)",
+    )
+    parser.add_argument(
+        "--anchor-mild-leader",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Allow MILD_LEADER entries when 0 <= market median < 1 (default: off)",
+    )
+    parser.add_argument(
+        "--anchor-premarket-exit",
+        action=argparse.BooleanOptionalAction,
         default=True,
-        help="Anchor RT_A per-regime notional caps (default: on; --no-anchor-regime-caps = flat 5M)",
+        help="NXT-only 08:30 profit LIMIT exit with 08:55 KRX fallback (default: on)",
+    )
+    parser.add_argument(
+        "--anchor-pm-collar",
+        type=float,
+        default=0.002,
+        help="Protective LIMIT collar pct below 08:30 price for NXT exit (default: 0.002 = 0.2%%)",
     )
 
 

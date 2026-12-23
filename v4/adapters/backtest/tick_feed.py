@@ -73,11 +73,16 @@ class BacktestTickFeed(_ReplayScheduler):
         self, day_idx: Any, idx: int, cur_dt: datetime, bar: MinuteBar, is_pm_row: bool
     ) -> list[MarketEvent]:
         events: list[MarketEvent] = []
-        if not is_pm_row and bar.volume > 0:
-            st = self._symbol_stats(day_idx, bar.symbol)
-            pos = bisect_left(st.rows, idx)
-            prior_low = st.prefix_low[pos - 1] if pos > 0 else 0.0
-            ticks = synthesize_ticks(bar, self.path, day_open=st.day_open, prior_day_low=prior_low)
+        if bar.volume > 0 and (not is_pm_row or self.enable_premarket):
+            if is_pm_row:
+                ticks = synthesize_ticks(bar, self.path, day_open=0.0, prior_day_low=0.0)
+            else:
+                st = self._symbol_stats(day_idx, bar.symbol)
+                pos = bisect_left(st.rows, idx)
+                prior_low = st.prefix_low[pos - 1] if pos > 0 else 0.0
+                ticks = synthesize_ticks(
+                    bar, self.path, day_open=st.day_open, prior_day_low=prior_low
+                )
             self.tick_count += len(ticks)
             events.extend(ticks)
         events.append(

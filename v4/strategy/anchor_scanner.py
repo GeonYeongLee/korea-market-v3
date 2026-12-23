@@ -74,6 +74,8 @@ class AnchorOvernightScannerV4(IScannerComponent):
         leader_only: bool = False,
         skip_bull_leader: bool = False,
         regime_caps: bool = False,
+        allow_bleed_bo: bool = False,
+        allow_mild_leader: bool = False,
     ) -> None:
         self.base_start_time, self.base_end_time = start_time, end_time
         self.start_time, self.end_time = start_time, end_time
@@ -93,6 +95,8 @@ class AnchorOvernightScannerV4(IScannerComponent):
         self.leader_only = bool(leader_only)
         self.skip_bull_leader = bool(skip_bull_leader)
         self.regime_caps = bool(regime_caps)
+        self.allow_bleed_bo = bool(allow_bleed_bo)
+        self.allow_mild_leader = bool(allow_mild_leader)
 
         self._prev_closes: dict[str, float] = {}
         self._features: dict[str, SymbolFeatures] = {}
@@ -213,23 +217,21 @@ class AnchorOvernightScannerV4(IScannerComponent):
             )
         else:
             bo = [] if self.leader_only else [c for c in pool if self._qualifies_breakout(c)]
-            if bo:
+            if bo and (mkt_med >= 0.0 or self.allow_bleed_bo):
                 selected = self._rank_and_finalize(
                     [(bo, 1)],
                     _RegimePolicy("BLEED_BO" if mkt_med < 0.0 else "BREAKOUT", bo_fn),
                 )
-            elif mkt_med >= 0.0:
+            elif mkt_med >= 1.0:
                 ldr = [c for c in pool if self._qualifies_leader(c)]
-                pol = (
-                    _RegimePolicy("BULL_LEADER", ldr_fn)
-                    if mkt_med >= 1.0
-                    else _RegimePolicy("MILD_LEADER", ldr_fn)
-                )
                 selected = (
                     []
-                    if self.skip_bull_leader and pol.name == "BULL_LEADER"
-                    else self._rank_and_finalize([(ldr, 2)], pol)
+                    if self.skip_bull_leader
+                    else self._rank_and_finalize([(ldr, 2)], _RegimePolicy("BULL_LEADER", ldr_fn))
                 )
+            elif mkt_med >= 0.0 and self.allow_mild_leader:
+                ldr = [c for c in pool if self._qualifies_leader(c)]
+                selected = self._rank_and_finalize([(ldr, 2)], _RegimePolicy("MILD_LEADER", ldr_fn))
             else:
                 selected = []
 
