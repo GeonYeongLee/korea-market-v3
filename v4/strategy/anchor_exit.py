@@ -54,16 +54,14 @@ class AnchorOvernightExitV4(IExitComponent):
         self._open_prices: dict[str, float] = {}
         self._pm_prices: dict[str, float] = {}
         self._pm_submitted: set[str] = set()
+        self._pm_attempts: dict[str, int] = {}
         self._submitted: set[str] = set()
         self._attempts: dict[str, int] = {}
         self._last_failed_at: dict[str, datetime] = {}
         self._exhaustion_logged: set[str] = set()
 
     def _hold_exit_time(self, market_open_time: time) -> time:
-        base = (
-            datetime.combine(date(2026, 1, 1), time(9, 0)) + timedelta(minutes=self.hold_minutes)
-        ).time()
-        return shift_from_0900(base, market_open_time)
+        return shift_from_0900((datetime.combine(date(2026, 1, 1), time(9, 0)) + timedelta(minutes=self.hold_minutes)).time(), market_open_time)
 
     def on_day_open(
         self,
@@ -76,13 +74,11 @@ class AnchorOvernightExitV4(IExitComponent):
             self.execution_mode = execution_mode
         self._market_open_time = market_open_time
         self._eff_hold_exit_time = self._hold_exit_time(market_open_time)
-        self._open_prices.clear()
-        self._pm_prices.clear()
-        self._pm_submitted.clear()
-        self._submitted.clear()
-        self._attempts.clear()
-        self._last_failed_at.clear()
-        self._exhaustion_logged.clear()
+        for store in (
+            self._open_prices, self._pm_prices, self._pm_submitted, self._pm_attempts,
+            self._submitted, self._attempts, self._last_failed_at, self._exhaustion_logged,
+        ):
+            store.clear()
 
     def note_regular_open_price(self, symbol: str, dt: datetime, price: float) -> float | None:
         if price <= 0.0 or dt.time() < self._market_open_time:
@@ -102,16 +98,19 @@ class AnchorOvernightExitV4(IExitComponent):
         )
 
     def _is_immediate_exit_gap(self, gap_pct: float) -> bool:
-        return gap_pct >= 0.0 or (
-            self.deep_gap_exit_pct is not None and gap_pct <= self.deep_gap_exit_pct
-        )
+        return gap_pct >= 0.0 or (self.deep_gap_exit_pct is not None and gap_pct <= self.deep_gap_exit_pct)
 
     def rollback_live_exit(
         self, symbol: str, *, is_krx_open: bool = False, at: datetime | None = None
     ) -> None:
         self._submitted.discard(symbol)
         if not is_krx_open:
-            self._pm_submitted.discard(symbol)
+            pm_cnt = self._pm_attempts.get(symbol, 0)
+            if pm_cnt < _MAX_RAPID_ATTEMPTS:
+                self._pm_submitted.discard(symbol)
+            elif f"pm:{symbol}" not in self._exhaustion_logged:
+                self._exhaustion_logged.add(f"pm:{symbol}")
+                logger.warning("[NXT_PM_EXIT_EXHAUSTED] %s failed %d times; deferring to 08:55 KRX", symbol, pm_cnt)
         if at is not None:
             self._last_failed_at[symbol] = at
         cnt = self._attempts.get(symbol, 0)
@@ -160,19 +159,17 @@ class AnchorOvernightExitV4(IExitComponent):
             or self._market_open_time != time(9, 0)
             or not bool(pos.metadata.get("is_nxt_eligible"))
             or pos.symbol in self._pm_submitted
+            or self._pm_attempts.get(pos.symbol, 0) >= _MAX_RAPID_ATTEMPTS
             or not (self.premarket_exit_time <= dt.time() < _PM_EXIT_CUTOFF_TIME)
             or price <= 0.0
             or (self.premarket_profit_only and pos.avg_price > 0.0 and price < pos.avg_price)
         ):
             return None
-        lim = float(
-            round_to_krx_tick(
-                price * (1.0 - self.premarket_collar_pct), side="SELL", round_mode="floor"
-            )
-        )
+        lim = float(round_to_krx_tick(price * (1.0 - self.premarket_collar_pct), side="SELL", round_mode="floor"))
         if lim <= 0.0:
             return None
         self._pm_submitted.add(pos.symbol)
+        self._pm_attempts[pos.symbol] = self._pm_attempts.get(pos.symbol, 0) + 1
         reason = "NXT_PREMARKET_PROFIT_EXIT" if self.premarket_profit_only else "NXT_PREMARKET_EXIT"
         return self._make_exit(pos, dt, lim, reason, order_type=OrderType.LIMIT, exchange="NXT")
 
@@ -191,9 +188,7 @@ class AnchorOvernightExitV4(IExitComponent):
             self._submitted.add(sym)
             self._attempts[sym] = self._attempts.get(sym, 0) + 1
             px = pos.current_price if pos.current_price > 0.0 else pos.avg_price
-            actions.append(
-                (self._make_exit(pos, dt, px, "KRX_OPEN_AUCTION_RESERVE_EXIT", is_auction=True), True)
-            )
+            actions.append((self._make_exit(pos, dt, px, "KRX_OPEN_AUCTION_RESERVE_EXIT", is_auction=True), True))
         return actions
 
     def planned_live_exit_actions(
@@ -268,9 +263,7 @@ class AnchorOvernightExitV4(IExitComponent):
             if open_px is None:
                 return None
             if self.hold_minutes == 0:
-                return self._make_exit(
-                    position, eval_dt, open_px, "KRX_OPEN_AUCTION_RESERVE_EXIT", is_auction=True
-                )
+                return self._make_exit(position, eval_dt, open_px, "KRX_OPEN_AUCTION_RESERVE_EXIT", is_auction=True)
             if self._is_immediate_exit_gap(self.gap_pct_for(position, open_px)):
                 return self._make_exit(position, eval_dt, bar.close, "KRX_OPEN_GAP_EXIT")
             if eval_time < self._eff_hold_exit_time:
@@ -285,9 +278,7 @@ class AnchorOvernightExitV4(IExitComponent):
         if open_px is None or not self._planned_action_due(position.symbol, eval_dt):
             return None
         if self.hold_minutes == 0:
-            sig = self._make_exit(
-                position, eval_dt, open_px, "KRX_OPEN_AUCTION_RESERVE_EXIT", is_auction=True
-            )
+            sig = self._make_exit(position, eval_dt, open_px, "KRX_OPEN_AUCTION_RESERVE_EXIT", is_auction=True)
         elif self._is_immediate_exit_gap(self.gap_pct_for(position, open_px)):
             sig = self._make_exit(position, eval_dt, open_px, "KRX_OPEN_GAP_EXIT")
         elif eval_time >= self._eff_hold_exit_time:

@@ -281,7 +281,10 @@ class OrderExecutor:
                 ref_bar, signal
             )
         elif isinstance(signal.metadata.get("ref_bar"), dict):
-            self.strategy._pending_ref_bars[symbol] = dict(signal.metadata["ref_bar"])
+            rb = dict(signal.metadata["ref_bar"])
+            if "is_nxt_eligible" in signal.metadata:
+                rb["is_nxt_eligible"] = bool(signal.metadata["is_nxt_eligible"])
+            self.strategy._pending_ref_bars[symbol] = rb
         self.strategy._daily_trade_count += 1
         self.strategy._active_positions.add(symbol)
         self.strategy._pending_buy_symbols.add(symbol)

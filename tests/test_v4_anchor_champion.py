@@ -387,3 +387,110 @@ def test_parquet_loader_premarket_merge_isolates_regular_cum_turnover(tmp_path) 
         if not pm
     }
     assert reg_with_pm == reg_no_pm
+
+
+def test_exit_nxt_premarket_retry_cap_defers_cleanly_to_krx_0855() -> None:
+    exit_pol = AnchorOvernightExitV4(
+        hold_minutes=0,
+        premarket_exit_time=time(8, 30),
+        premarket_profit_only=True,
+        premarket_collar_pct=0.002,
+    )
+    exit_pol.on_day_open(date(2026, 3, 3))
+    pos = Position(
+        symbol="005930",
+        quantity=10,
+        avg_price=50_000.0,
+        current_price=51_000.0,
+        entry_dt=datetime(2026, 3, 2, 15, 30),
+        strategy_id="anchor_overnight",
+        metadata={"is_nxt_eligible": True},
+    )
+
+    for sec in (0, 10, 20):
+        dt = datetime(2026, 3, 3, 8, 30, sec)
+        tick = TickEvent(symbol="005930", dt=dt, price=51_000.0, volume=10)
+        sig = exit_pol.evaluate_exit(pos, tick=tick)
+        assert sig is not None
+        assert sig.reason == "NXT_PREMARKET_PROFIT_EXIT"
+        exit_pol.rollback_live_exit("005930", is_krx_open=False, at=dt)
+
+    # 4th tick after 3 rejections must NOT emit another NXT premarket order.
+    tick_4 = TickEvent(symbol="005930", dt=datetime(2026, 3, 3, 8, 31, 0), price=51_200.0, volume=10)
+    assert exit_pol.evaluate_exit(pos, tick=tick_4) is None
+
+    # 08:55 KRX opening-call reserve must still fire immediately with zero backoff.
+    reserve = exit_pol.planned_live_exit_actions({"005930": pos}, datetime(2026, 3, 3, 8, 55))
+    assert len(reserve) == 1
+    res_sig, cancel_sells = reserve[0]
+    assert res_sig.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
+    assert res_sig.is_auction is True
+    assert cancel_sells is True
+
+
+def test_screener_entry_preserves_is_nxt_eligible_on_position_metadata() -> None:
+    from v4.models import EntrySignal
+    from v4.order_executor import OrderExecutor
+    from v4.risk import DailyRiskGuard
+    from v4.strategy.composite import CompositeStrategyV4
+
+    class _ManualClock:
+        def now(self) -> datetime:
+            return datetime(2026, 3, 2, 15, 25)
+
+        def sync_time(self, dt: datetime) -> None:
+            return None
+
+    strat = CompositeStrategyV4(
+        scanner=AnchorOvernightScannerV4(),
+        entry=AnchorCloseEntryV4(),
+        exit_policy=AnchorOvernightExitV4(),
+        total_capital=10_000_000.0,
+        max_daily_positions=2,
+        base_slots=2,
+        allow_overnight=True,
+        enable_premarket=True,
+        strategy_id="anchor_overnight",
+    )
+    strat.on_day_open(date(2026, 3, 2), cash=10_000_000.0)
+    broker = BacktestBrokerAdapter(initial_capital=10_000_000.0, auction_slippage_rate=0.0)
+    broker.current_dt = datetime(2026, 3, 2, 15, 25)
+    executor = OrderExecutor(
+        strategy=strat,
+        broker=broker,
+        clock=_ManualClock(),
+        risk_guard=DailyRiskGuard.for_strategy(strat),
+    )
+
+    sig = EntrySignal(
+        symbol="005930",
+        dt=datetime(2026, 3, 2, 15, 25),
+        trigger_price=50_000.0,
+        collar_cap_price=50_500.0,
+        target_notional=5_000_000.0,
+        reason="AUCTION_CLOSE_BETTING",
+        order_type=OrderType.LIMIT,
+        exchange="KRX",
+        is_auction=True,
+        strategy_id="anchor_overnight",
+        metadata={
+            "is_nxt_eligible": True,
+            "ref_bar": {"open": 48_000.0, "high": 50_200.0, "low": 47_900.0, "close": 50_000.0},
+        },
+    )
+    asyncio.run(executor.submit_entry_order("005930", None, sig))
+    broker.on_bar(
+        MinuteBar(
+            symbol="005930",
+            dt=datetime(2026, 3, 2, 15, 30),
+            open=50_100.0,
+            high=50_100.0,
+            low=50_100.0,
+            close=50_100.0,
+            volume=1000,
+        )
+    )
+    asyncio.run(executor.drain_order_events())
+    pos = broker.get_position("005930")
+    assert pos is not None
+    assert pos.metadata.get("is_nxt_eligible") is True
