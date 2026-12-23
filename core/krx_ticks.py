@@ -84,3 +84,10 @@ def step_krx_tick(price: float, ticks: int, side: str = "BUY") -> int:
             # Below a tier boundary (e.g. 5,000 -> 4,995), the lower tier governs the step.
             curr = max(1, curr - get_krx_tick_size(curr - 1))
     return curr
+
+
+def krx_upper_limit_price(prev_close: float) -> float:
+    """Returns statutory KRX +30% upper-limit price floored to a valid BUY tick."""
+    if prev_close <= 0.0:
+        return 0.0
+    return float(round_to_krx_tick(prev_close * 1.30, side="BUY", round_mode="floor"))

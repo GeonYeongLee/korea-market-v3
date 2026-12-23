@@ -102,9 +102,16 @@ class FakeScreener(IScreenerPort):
     def __init__(self, candidates=None) -> None:
         self.candidates = list(candidates or [])
         self.calls: list[datetime] = []
+        self.extra_calls: list[set[str] | None] = []
 
-    async def scan_universe(self, as_of: datetime, max_candidates: int = 30):
+    async def scan_universe(
+        self,
+        as_of: datetime,
+        max_candidates: int = 30,
+        extra_symbols: set[str] | None = None,
+    ):
         self.calls.append(as_of)
+        self.extra_calls.append(set(extra_symbols) if extra_symbols else None)
         return list(self.candidates)[:max_candidates]
 
 
@@ -184,7 +191,8 @@ def _pending_buy(symbol: str) -> OrderEvent:
     )
 
 
-def test_dry_run_returns_after_protected_sync_without_starting_feed(tmp_path) -> None:
+def test_dry_run_sync_and_reconcile(tmp_path) -> None:
+    # 1. Public get_positions() path
     broker = FakeBroker(initial_capital=10_000_000.0)
     broker.positions[SYM] = _overnight_position()
     pend = _pending_buy("000660")
@@ -203,45 +211,43 @@ def test_dry_run_returns_after_protected_sync_without_starting_feed(tmp_path) ->
 
     asyncio.run(run_v4_live_async(_make_args(dry_run=True, nowait=False), adapters=adapters))
 
-    # Protected-symbols subscribe happens BEFORE the dry-run check (kept behavior).
     assert set(feed.subscriptions) == {SYM, "000660"}
     assert feed.started is False and feed.stopped is False
-    assert store.saved == []  # no session run -> no ledger save
-    # Reconcile runs through the public get_positions() path: the fake
-    # broker's holdings are reconciled (no private-attr dependency).
+    assert store.saved == []
     assert len(store.reconciled) == 1 and SYM in store.reconciled[0]
 
-
-def test_private_attr_reconcile_runs_when_broker_exposes_ledgers(tmp_path) -> None:
-    broker = _PrivateBroker(initial_capital=10_000_000.0)
-    pos = _overnight_position(metadata={})  # is_nxt_eligible missing -> venue fills it
-    broker.positions[SYM] = pos
-    pend = OrderEvent(
+    # 2. Private-ledger broker path fills missing is_nxt_eligible and strategy_id
+    priv_broker = _PrivateBroker(initial_capital=10_000_000.0)
+    pos = _overnight_position(metadata={})
+    priv_broker.positions[SYM] = pos
+    priv_pend = OrderEvent(
         order_id="ord_1",
         symbol=SYM,
         side=OrderSide.SELL,
         status=OrderStatus.PENDING,
         dt=datetime(2026, 12, 7, 7, 55),
     )
-    broker.pending[pend.order_id] = pend
+    priv_broker.pending[priv_pend.order_id] = priv_pend
 
-    async def _sync() -> list[OrderEvent]:
-        return [pend]
+    async def _priv_sync() -> list[OrderEvent]:
+        return [priv_pend]
 
-    broker.sync_open_orders = _sync  # type: ignore[method-assign]
-    feed = FakeFeed([])
-    store = FakePositionStore()
-    clock = AdvancingClock(datetime(2026, 12, 7, 7, 30, 0))
-    adapters = _make_adapters(
-        clock=clock, broker=broker, feed=feed, position_store=store, logs_dir=str(tmp_path)
+    priv_broker.sync_open_orders = _priv_sync  # type: ignore[method-assign]
+    priv_store = FakePositionStore()
+    priv_adapters = _make_adapters(
+        clock=AdvancingClock(datetime(2026, 12, 7, 7, 30, 0)),
+        broker=priv_broker,
+        feed=FakeFeed([]),
+        position_store=priv_store,
+        logs_dir=str(tmp_path),
     )
 
-    asyncio.run(run_v4_live_async(_make_args(dry_run=True), adapters=adapters))
+    asyncio.run(run_v4_live_async(_make_args(dry_run=True), adapters=priv_adapters))
 
-    assert len(store.reconciled) == 1 and SYM in store.reconciled[0]
+    assert len(priv_store.reconciled) == 1 and SYM in priv_store.reconciled[0]
     assert pos.metadata["is_nxt_eligible"] is True
-    assert pend.strategy_id == "anchor_overnight"
-    assert broker._order_strategy_ids["ord_1"] == "anchor_overnight"
+    assert priv_pend.strategy_id == "anchor_overnight"
+    assert priv_broker._order_strategy_ids["ord_1"] == "anchor_overnight"
 
 
 def _adapters_with_open_gap_events(
@@ -336,92 +342,73 @@ def test_full_run_waits_until_preopen_with_advancing_clock(tmp_path) -> None:
     assert feed.started is True
 
 
-def test_resolve_wake_target_time_premarket_nxt_position() -> None:
-    # Champion spec: anchor enable_premarket=True -> carried NXT position wakes at 08:00.
+def test_resolve_wake_target_time_matrix() -> None:
     strategies = build_v4_strategies(SimpleNamespace(strategy="anchor_overnight"))
     assert all(s.enable_premarket is True for s in strategies)
-    broker = FakeBroker()
-    broker.positions[SYM] = _overnight_position(metadata={})  # no is_nxt metadata yet
-    market_data = _VendorMarketData(nxt_symbols={SYM})
-    session = SessionSchedule(TODAY)  # open 09:00
 
-    assert _resolve_wake_target_time(strategies, broker, session, market_data) == time(8, 0)
+    # 1. Carried NXT position with premarket-enabled strategy wakes at 08:00
+    b_nxt = FakeBroker()
+    b_nxt.positions[SYM] = _overnight_position(metadata={})
+    assert _resolve_wake_target_time(
+        strategies, b_nxt, SessionSchedule(TODAY), _VendorMarketData(nxt_symbols={SYM})
+    ) == time(8, 0)
 
-
-def test_resolve_wake_target_time_krx_only_position() -> None:
-    strategies = build_v4_strategies(SimpleNamespace(strategy="anchor_overnight"))
-    broker = FakeBroker()
-    broker.positions["000660"] = _overnight_position(
+    # 2. KRX-only position wakes at 09:00
+    b_krx = FakeBroker()
+    b_krx.positions["000660"] = _overnight_position(
         symbol="000660", metadata={"is_nxt_eligible": False}
     )
-    market_data = _VendorMarketData(nxt_symbols=set())
-
     assert _resolve_wake_target_time(
-        strategies, broker, SessionSchedule(TODAY), market_data
+        strategies, b_krx, SessionSchedule(TODAY), _VendorMarketData(nxt_symbols=set())
     ) == time(9, 0)
 
-
-def test_resolve_wake_target_time_without_venue_attr() -> None:
-    strategies = build_v4_strategies(SimpleNamespace(strategy="anchor_overnight"))
-    broker = FakeBroker()
-    broker.positions[SYM] = _overnight_position(metadata={})
-    market_data = FakeMarketData()  # no `.venue` attribute at all
-
+    # 3. MarketData without `.venue` attribute falls back to 09:00
+    b_no_venue = FakeBroker()
+    b_no_venue.positions[SYM] = _overnight_position(metadata={})
     assert _resolve_wake_target_time(
-        strategies, broker, SessionSchedule(TODAY), market_data
+        strategies, b_no_venue, SessionSchedule(TODAY), FakeMarketData()
     ) == time(9, 0)
 
-
-def test_resolve_wake_target_time_non_premarket_strategy() -> None:
-    strategies = [
+    # 4. Non-premarket strategy wakes at 09:00 even for NXT positions
+    intraday_strats = [
         SimpleNamespace(strategy_id="intraday_stub", allow_overnight=False, enable_premarket=False)
     ]
-    broker = FakeBroker()
-    broker.positions[SYM] = _overnight_position(strategy_id="intraday_stub")
-
-    market_data = _VendorMarketData(nxt_symbols={SYM})
+    b_intra = FakeBroker()
+    b_intra.positions[SYM] = _overnight_position(strategy_id="intraday_stub")
     assert _resolve_wake_target_time(
-        strategies, broker, SessionSchedule(TODAY), market_data
+        intraday_strats, b_intra, SessionSchedule(TODAY), _VendorMarketData(nxt_symbols={SYM})
     ) == time(9, 0)
 
+    # 5. Late-open session (10:00) skips premarket wake
+    b_late = FakeBroker()
+    b_late.positions[SYM] = _overnight_position()
+    assert _resolve_wake_target_time(
+        strategies,
+        b_late,
+        SessionSchedule(TODAY, market_open_time=time(10, 0)),
+        _VendorMarketData(nxt_symbols={SYM}),
+    ) == time(10, 0)
 
-def test_resolve_wake_target_time_late_open_session() -> None:
-    strategies = build_v4_strategies(SimpleNamespace(strategy="anchor_overnight"))
-    broker = FakeBroker()
-    broker.positions[SYM] = _overnight_position()
-    market_data = _VendorMarketData(nxt_symbols={SYM})
-    session = SessionSchedule(TODAY, market_open_time=time(10, 0))
 
-    assert _resolve_wake_target_time(strategies, broker, session, market_data) == time(10, 0)
-
-
-def test_wait_until_preopen_already_past_wake_returns_immediately() -> None:
+def test_wait_until_preopen_behavior() -> None:
     async def _run() -> None:
-        clock = AdvancingClock(datetime(2026, 12, 7, 8, 56, 0))  # past 08:55 wake
-        await _wait_until_preopen(clock, time(9, 0), Console())
-        assert clock.slept_total == 0.0
+        past_clock = AdvancingClock(datetime(2026, 12, 7, 8, 56, 0))  # past 08:55 wake
+        await _wait_until_preopen(past_clock, time(9, 0), Console())
+        assert past_clock.slept_total == 0.0
+
+        early_clock = AdvancingClock(datetime(2026, 12, 7, 7, 50, 0))
+        await _wait_until_preopen(early_clock, time(9, 0), Console())
+        assert early_clock.now() == datetime(2026, 12, 7, 8, 55, 0)
+        assert early_clock.slept_total == pytest.approx(3900.0)
 
     asyncio.run(_run())
 
 
-def test_wait_until_preopen_sleeps_until_wake() -> None:
-    async def _run() -> None:
-        clock = AdvancingClock(datetime(2026, 12, 7, 7, 50, 0))
-        await _wait_until_preopen(clock, time(9, 0), Console())
-        assert clock.now() == datetime(2026, 12, 7, 8, 55, 0)
-        assert clock.slept_total == pytest.approx(3900.0)
-
-    asyncio.run(_run())
-
-
-def test_cmd_v4_live_without_yes_exits_1() -> None:
-    args = SimpleNamespace(yes=False)
+def test_cmd_v4_live_yes_gate_and_injection(tmp_path, monkeypatch) -> None:
     with pytest.raises(SystemExit) as exc:
-        cmd_v4_live(args)
+        cmd_v4_live(SimpleNamespace(yes=False))
     assert exc.value.code == 1
 
-
-def test_cmd_v4_live_with_yes_runs_injected_adapters(tmp_path, monkeypatch) -> None:
     _broker, _feed, store, _clock, adapters = _adapters_with_open_gap_events(
         tmp_path, datetime(2026, 12, 7, 8, 0, 0), krx_open_price=51_000.0
     )
@@ -660,3 +647,15 @@ def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
     assert str(adapters2.position_store.path).endswith("positions_ledger.json")
     assert len(_NoNetworkRestClient.instances) == 2
     assert all(isinstance(c.cfg, SimpleNamespace) for c in _NoNetworkRestClient.instances)
+
+    # --- Branch 3: intraday screener strategy (day2_gapdown: allow_overnight=False, uses_screener=True) ---
+    d2_strats = [
+        SimpleNamespace(
+            allow_overnight=False,
+            uses_screener=True,
+            scanner=SimpleNamespace(uses_screener=True, effective_min_turnover=lambda: 0.0),
+        )
+    ]
+    adapters3 = build_live_adapters(_make_args(strategy="day2_gapdown"), d2_strats)
+    assert adapters3.screener is not None
+    assert len(_NoNetworkRestClient.instances) == 3

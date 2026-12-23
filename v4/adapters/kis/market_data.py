@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -44,11 +45,6 @@ def prev_weekday(d: date) -> date:
     if wd == 6:
         return d - timedelta(days=2)
     return d - timedelta(days=1)
-
-
-def _parse_date(val: Any) -> date | None:
-    """Parses date/datetime/YYYYMMDD/YYYY-MM-DD into a `date`, returning None if invalid."""
-    return parse_date_opt(val)
 
 
 class KisMarketDataAdapter(IMarketDataPort):
@@ -88,6 +84,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         self._features_loaded: bool = False
         self._prev_60d_highs: dict[str, float] = {}
         self._prev_20d_highs: dict[str, float] = {}
+        self._prev_day_stats: dict[str, tuple[float, float]] = {}
 
     def _check_parquet_staleness(self, d: date) -> bool:
         """Returns True if daily parquet max date is older than expected prior weekday; logs WARNING."""
@@ -121,20 +118,27 @@ class KisMarketDataAdapter(IMarketDataPort):
 
         if Path(self.feature_provider.daily_file).exists():
             try:
+                import pyarrow.parquet as pq
+
+                schema_cols = set(pq.ParquetFile(self.feature_provider.daily_file).schema_arrow.names)
+                read_cols = [
+                    c
+                    for c in ("date", "symbol", "high", "close", "prev_close", "change_pct", "turnover")
+                    if c in schema_cols
+                ]
                 df = self.feature_provider._read_recent_daily_parquet(
-                    cols=["date", "symbol", "high"], lookback_days=120
+                    cols=read_cols, lookback_days=120
                 )
                 if not df.empty:
                     date_strs = df["date"].map(self.feature_provider._to_date_str).dropna().unique()
                     parsed_dates = [
-                        dt for dt in (_parse_date(s) for s in date_strs) if dt is not None
+                        dt for dt in (parse_date_opt(s) for s in date_strs) if dt is not None
                     ]
                     if parsed_dates:
                         self._parquet_max_date = max(parsed_dates)
                     if "symbol" in df.columns and "high" in df.columns:
-                        grp_h = df.sort_values(["symbol", "date"]).groupby("symbol", sort=False)[
-                            "high"
-                        ]
+                        df_s = df.sort_values(["symbol", "date"])
+                        grp_h = df_s.groupby("symbol", sort=False)["high"]
                         self._prev_60d_highs = {
                             str(k): float(v)
                             for k, v in grp_h.apply(lambda s: float(s.tail(60).max())).items()
@@ -145,6 +149,30 @@ class KisMarketDataAdapter(IMarketDataPort):
                             for k, v in grp_h.apply(lambda s: float(s.tail(20).max())).items()
                             if float(v) > 0.0
                         }
+                        if "turnover" in df_s.columns and (
+                            "change_pct" in df_s.columns
+                            or ("close" in df_s.columns and "prev_close" in df_s.columns)
+                        ):
+                            last_rows = df_s.groupby("symbol", sort=False).last()
+                            parsed_stats: dict[str, tuple[float, float]] = {}
+                            for sym, row in last_rows.iterrows():
+                                to_val = float(row["turnover"]) if row["turnover"] is not None else 0.0
+                                if not math.isfinite(to_val) or to_val <= 0.0:
+                                    continue
+                                if "change_pct" in last_rows.columns:
+                                    raw_chg = row["change_pct"]
+                                    if raw_chg is None:
+                                        continue
+                                    chg_val = float(raw_chg)
+                                else:
+                                    pc_val = float(row["prev_close"]) if row["prev_close"] is not None else 0.0
+                                    cl_val = float(row["close"]) if row["close"] is not None else 0.0
+                                    if not (math.isfinite(pc_val) and math.isfinite(cl_val)) or pc_val <= 0.0:
+                                        continue
+                                    chg_val = (cl_val / pc_val - 1.0) * 100.0
+                                if math.isfinite(chg_val):
+                                    parsed_stats[str(sym)] = (chg_val, to_val)
+                            self._prev_day_stats = parsed_stats
             except Exception as exc:
                 logger.warning(
                     f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}",
@@ -190,6 +218,12 @@ class KisMarketDataAdapter(IMarketDataPort):
                 is_nxt_eligible=(sym in nxt) if nxt is not None else None,
                 prev_60d_high=self._prev_60d_highs.get(sym, 0.0) if include_h60 else 0.0,
                 prev_20d_high=self._prev_20d_highs.get(sym, 0.0) if include_h60 else 0.0,
+                prev_day_change_pct=(
+                    self._prev_day_stats.get(sym, (0.0, 0.0))[0] if include_h60 else 0.0
+                ),
+                prev_day_turnover=(
+                    self._prev_day_stats.get(sym, (0.0, 0.0))[1] if include_h60 else 0.0
+                ),
             )
             for sym, f in dyn_feats.items()
         }

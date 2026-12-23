@@ -130,17 +130,17 @@ def populate_features_and_prev_closes(
     feature_provider: DynamicFeatureProvider,
     prev_closes_by_date: dict[str, dict[str, float]],
     prev_60d_high_by_date: dict[str, dict[str, float]] | None = None,
-    daily_closes_by_date: dict[str, dict[str, float]] | None = None,
     prev_20d_high_by_date: dict[str, dict[str, float]] | None = None,
+    prev_day_stats_by_date: dict[str, dict[str, tuple[float, float]]] | None = None,
 ) -> None:
-    """Computes strictly causal t-1 ATR20% / ADTO20 / 20d&60d-high features and prev_closes."""
+    """Computes strictly causal t-1 ATR20% / ADTO20 / 20d&60d-high / Day-1 features and prev_closes."""
     prev_closes_by_date.clear()
     if prev_60d_high_by_date is not None:
         prev_60d_high_by_date.clear()
     if prev_20d_high_by_date is not None:
         prev_20d_high_by_date.clear()
-    if daily_closes_by_date is not None:
-        daily_closes_by_date.clear()
+    if prev_day_stats_by_date is not None:
+        prev_day_stats_by_date.clear()
     feature_provider._stock_features_by_date.clear()
     if df.empty:
         feature_provider._sorted_stock_dates = []
@@ -156,16 +156,6 @@ def populate_features_and_prev_closes(
         df[["date_str", "symbol", "prev_close"]].rename(columns={"date_str": "date"}),
         prev_closes_by_date,
     )
-    if daily_closes_by_date is not None and "close" in df.columns:
-        valid_c = df.dropna(subset=["close"])
-        valid_c = valid_c[valid_c["close"] > 0.0]
-        for d_str, sym, cl in zip(
-            valid_c["date_str"].tolist(),
-            valid_c["symbol"].astype(str).tolist(),
-            valid_c["close"].astype(float).tolist(),
-            strict=True,
-        ):
-            daily_closes_by_date.setdefault(d_str, {})[sym] = cl
 
     df = df.sort_values(["symbol", "date_str"]).reset_index(drop=True)
     pc = df["prev_close"].fillna(df["close"])
@@ -181,6 +171,22 @@ def populate_features_and_prev_closes(
     df["prior_adto20"] = grp["adto20"].shift(1)
     _populate_rolling_high_map(df, grp, 60, 1, prev_60d_high_by_date)
     _populate_rolling_high_map(df, grp, 20, 5, prev_20d_high_by_date)
+    if prev_day_stats_by_date is not None and "turnover" in df.columns:
+        if "change_pct" in df.columns:
+            p_chg = grp["change_pct"].shift(1)
+        else:
+            p_chg = ((grp["close"].shift(1) / grp["close"].shift(2)) - 1.0) * 100.0
+        p_to = grp["turnover"].shift(1)
+        p_df = df[["date_str", "symbol"]].assign(_p_chg=p_chg, _p_to=p_to).dropna(subset=["_p_chg", "_p_to"])
+        for d_str, sym, chg_v, to_v in zip(
+            p_df["date_str"].tolist(),
+            p_df["symbol"].astype(str).tolist(),
+            p_df["_p_chg"].tolist(),
+            p_df["_p_to"].tolist(),
+            strict=True,
+        ):
+            if np.isfinite(chg_v) and np.isfinite(to_v) and to_v > 0.0:
+                prev_day_stats_by_date.setdefault(d_str, {})[sym] = (float(chg_v), float(to_v))
     clean = df.dropna(subset=["prior_atr20_pct", "prior_adto20"])
 
     by_date = feature_provider._stock_features_by_date

@@ -1,6 +1,6 @@
 """
 Universal Strategy Auditor & Contract Suite for Korea Market v4.
-Delegates contract verification for `anchor_overnight` to `OvernightStrategyVerifier`.
+Dispatches to `OvernightStrategyVerifier` or `IntradayStrategyVerifier` by strategy mode.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from rich.table import Table
 
+from audit.intraday_verifier import IntradayStrategyVerifier
 from audit.overnight_verifier import ContractCheckResult, OvernightStrategyVerifier
 from v4.strategy.composite import CompositeStrategyV4
 
@@ -71,14 +72,7 @@ class UniversalStrategyAuditor:
             exit_name=strategy.exit_policy.name,
         )
         if not getattr(strategy, "allow_overnight", False):
-            report.results.append(
-                ContractCheckResult(
-                    category="Architecture",
-                    name="Active Overnight Strategy",
-                    passed=False,
-                    message=f"Only overnight strategies are supported in active audit (got {strategy.strategy_id!r}).",
-                )
-            )
+            report.results.extend(IntradayStrategyVerifier().run_all_checks(strategy))
             return report
         report.results.extend(OvernightStrategyVerifier().run_all_checks(strategy))
         return report

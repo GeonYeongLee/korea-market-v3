@@ -1,6 +1,6 @@
 """
 REAL-Live CLI Orchestrator for Korea Market v4.
-Supports Anchor Overnight execution with
+Supports `anchor_overnight`, `day2_gapdown`, and `combined` execution with
 durable overnight position persistence (`JsonPositionStore`), 07:55/08:55 smart pre-open
 wake, and 15:31 closing-auction settlement window.
 """
@@ -71,6 +71,14 @@ class LiveAdapters:
     feed: IRealtimeFeedPort
 
 
+def _strategy_uses_screener(strat: object) -> bool:
+    return bool(
+        getattr(strat, "uses_screener", False)
+        or getattr(strat, "allow_overnight", False)
+        or getattr(getattr(strat, "scanner", None), "uses_screener", False)
+    )
+
+
 def build_live_adapters(
     args: argparse.Namespace, strategies: list[CompositeStrategyV4]
 ) -> LiveAdapters:
@@ -79,7 +87,7 @@ def build_live_adapters(
     rest_client = KISRestClient(cfg)
     clock = KisLiveClock()
     capital = float(getattr(args, "capital", 10_000_000.0))
-    has_overnight = any(s.allow_overnight for s in strategies)
+    has_screener = any(_strategy_uses_screener(s) for s in strategies)
 
     market_data = KisMarketDataAdapter(rest_client=rest_client)
     broker = KisLiveBrokerAdapter(
@@ -97,7 +105,7 @@ def build_live_adapters(
     )
     screener = (
         KisScreenerAdapter(client=rest_client, market_data=market_data, venue=market_data.venue)
-        if has_overnight
+        if has_screener
         else None
     )
     position_store = JsonPositionStore(Path(cfg.logs_dir) / "positions_ledger.json")
@@ -272,8 +280,10 @@ async def run_v4_live_async(
             execution_mode="pessimistic",
             is_live_tick_driven=True,
             audit_sink=audit_sink,
-            condition_poll_interval_sec=None if strat.allow_overnight else poll_interval,
-            screener=screener if strat.allow_overnight else None,
+            condition_poll_interval_sec=(
+                None if _strategy_uses_screener(strat) else poll_interval
+            ),
+            screener=screener if _strategy_uses_screener(strat) else None,
             position_store=position_store,
             order_book=market_data,
         )

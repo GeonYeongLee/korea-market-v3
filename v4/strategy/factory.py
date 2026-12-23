@@ -1,6 +1,6 @@
 """
 Unified Strategy Factory for Korea Market v4.
-Builds the active Anchor Overnight strategy.
+Builds `anchor_overnight`, `day2_gapdown`, and `combined` composite profiles.
 """
 
 from __future__ import annotations
@@ -14,8 +14,11 @@ from v4.strategy.anchor_entry import AnchorCloseEntryV4
 from v4.strategy.anchor_exit import AnchorOvernightExitV4
 from v4.strategy.anchor_scanner import AnchorOvernightScannerV4
 from v4.strategy.composite import CompositeStrategyV4
+from v4.strategy.day2_entry import Day2GapDownEntryV4
+from v4.strategy.day2_exit import Day2GapDownExitV4
+from v4.strategy.day2_scanner import Day2GapDownScannerV4
 
-STRATEGY_PROFILES = ("anchor_overnight",)
+STRATEGY_PROFILES = ("anchor_overnight", "day2_gapdown", "combined")
 
 
 def resolve_strategy_name(args: argparse.Namespace) -> str:
@@ -29,6 +32,50 @@ def resolve_strategy_name(args: argparse.Namespace) -> str:
     if profile not in STRATEGY_PROFILES:
         raise ValueError(f"Unknown strategy profile: {profile!r}")
     return profile
+
+
+def build_day2_gapdown_strategy(
+    args: argparse.Namespace,
+    execution_mode: ExecutionMode,
+) -> CompositeStrategyV4:
+    slots = max(1, int(getattr(args, "day2_slots", 2) or 2))
+    sl_pct = float(getattr(args, "day2_sl_pct", 0.06))
+    tp_pct = float(getattr(args, "day2_tp_pct", 0.10))
+    hold_minutes = max(1, int(getattr(args, "day2_hold_minutes", 120)))
+    min_mkt_med = float(getattr(args, "day2_min_mkt_med", 0.0))
+    return CompositeStrategyV4(
+        scanner=Day2GapDownScannerV4(
+            entry_time=time(9, 15),
+            min_prev_day_change=25.0,
+            max_prev_day_change=30.8,
+            min_prev_day_turnover=50_000_000_000.0,
+            max_opening_gap_pct=-1.0,
+            min_mkt_med=min_mkt_med,
+            min_price=2_000.0,
+            max_universe_size=slots,
+            market_top_n=20,
+            skip_late_open=True,
+            execution_mode=execution_mode,
+        ),
+        entry=Day2GapDownEntryV4(entry_time=time(9, 15), collar_cap_pct=0.015),
+        exit_policy=Day2GapDownExitV4(
+            sl_pct=sl_pct,
+            tp_pct=tp_pct,
+            hold_minutes=hold_minutes,
+            hard_timeout=time(15, 15),
+            execution_mode=execution_mode,
+        ),
+        total_capital=float(getattr(args, "capital", 10_000_000.0)),
+        max_daily_positions=slots,
+        base_slots=slots,
+        dynamic_slots=False,
+        execution_mode=execution_mode,
+        name="Composite_day2_gapdown_v4",
+        strategy_id="day2_gapdown",
+        allow_overnight=False,
+        enable_premarket=False,
+        market_rules=KrxEquityMarketRules(),
+    )
 
 
 def build_anchor_overnight_strategy(
@@ -82,7 +129,14 @@ def build_v4_strategies(
     args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic"
 ) -> list[CompositeStrategyV4]:
     """Assemble the strategies in the selected profile."""
-    resolve_strategy_name(args)
+    profile = resolve_strategy_name(args)
+    if profile == "day2_gapdown":
+        return [build_day2_gapdown_strategy(args, execution_mode)]
+    if profile == "combined":
+        return [
+            build_anchor_overnight_strategy(args, execution_mode),
+            build_day2_gapdown_strategy(args, execution_mode),
+        ]
     return [build_anchor_overnight_strategy(args, execution_mode)]
 
 

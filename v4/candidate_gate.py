@@ -1,5 +1,5 @@
 """
-Cross-Sectional Screener Entry Gate for Korea Market v4 (`anchor_overnight`).
+Cross-Sectional Screener Entry Gate for Korea Market v4 (`anchor_overnight`, `day2_gapdown`).
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def _screener_window_closed(runner: UnifiedTradingRunner, ev: MinutePulseEvent) 
 
 
 async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent) -> None:
-    """Runs cross-sectional screener scan and submits auction EntrySignals.
+    """Runs cross-sectional screener scan and submits planned EntrySignals.
 
     Attempts repeat on every pulse until the window closes (scanner end
     time, e.g. the 15:29 pulse); ``_screener_ran_today`` is fixed only when
@@ -41,8 +41,12 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         raise RuntimeError("run_screener_window requires runner.screener to be configured")
     runner._screener_attempts += 1
     window_closed = _screener_window_closed(runner, ev)
+    extra_fn = getattr(runner.strategy.scanner, "requested_extra_symbols", None)
+    extra_syms = extra_fn() if callable(extra_fn) else None
     try:
-        raw_candidates = await runner.screener.scan_universe(as_of=ev.dt, max_candidates=30)
+        raw_candidates = await runner.screener.scan_universe(
+            as_of=ev.dt, max_candidates=30, extra_symbols=extra_syms
+        )
     except Exception as exc:
         logger.warning(
             "scan_universe attempt %d failed at %s: %s",

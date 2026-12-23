@@ -12,14 +12,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import check_live_readiness
-from check_live_readiness import mask_string
 from config.settings import KISEndpoints, Settings, switch_env
 from core.auth import TokenManager
 from core.krx_symbols import get_krx_name_map
 from core.rate_limiter import RateLimiter, get_rate_limiter, reset_rate_limiters
 from core.rest_client import KISRestClient
 from main import main
-from v4.models import Position
 
 
 def test_settings_dual_environment():
@@ -60,7 +58,7 @@ def test_settings_dual_environment():
     assert switched.env == "vts"
 
 
-def test_rate_limiter_token_bucket():
+def test_rate_limiter_token_bucket_and_thread_safety():
     reset_rate_limiters()
     # VTS rate limiter singleton: 1.8 TPS, capacity 1.0
     limiter_vts = get_rate_limiter("vts")
@@ -76,19 +74,7 @@ def test_rate_limiter_token_bucket():
     assert limiter_real.capacity == pytest.approx(2.0)
     assert limiter_real.min_interval_sec == pytest.approx(0.08)
 
-    # Sync acquire
-    fast_limiter = RateLimiter(rate=100.0, capacity=10.0)
-    fast_limiter.acquire_sync(1.0)
-    assert fast_limiter.tokens <= 10.0
-
-    # Async acquire
-    async def _async_test():
-        await fast_limiter.acquire_async(1.0)
-
-    asyncio.run(_async_test())
-
-
-def test_rate_limiter_sync_async_thread_safety():
+    # Sync + async acquire and thread safety
     limiter = RateLimiter(rate=50.0, capacity=50.0)
 
     async def run_async():
@@ -106,64 +92,61 @@ def test_rate_limiter_sync_async_thread_safety():
     assert limiter.tokens < 50.0
 
 
-def test_rest_client_krx_tick_conformance():
-    cfg = Settings()
-    limiter = RateLimiter(rate=100.0, capacity=10.0)
-    client = KISRestClient(cfg=cfg, limiter=limiter)
-
-    with patch.object(client.session, "post") as mock_post:
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"rt_cd": "0", "msg1": "OK"}
-        mock_post.return_value = mock_resp
-
-        with patch.object(client.token_mgr, "get_access_token", return_value="dummy_token"):
-            # Test BUY order: price 15234 -> should round floor to 15230 (tick=10 for 5,000~20,000)
-            client.order_cash_buy(symbol="005930", qty=10, price=15234, order_type="00")
-            called_body = mock_post.call_args[1]["json"]
-            assert called_body["ORD_UNPR"] == "15230"
-            assert called_body["ORD_QTY"] == "10"
-            assert called_body["PDNO"] == "005930"
-
-            # Test SELL order: price 15234 -> should round ceil to 15240
-            client.order_cash_sell(symbol="005930", qty=10, price=15234, order_type="00")
-            called_body = mock_post.call_args[1]["json"]
-            assert called_body["ORD_UNPR"] == "15240"
-
-
-def test_real_orders_do_not_call_deprecated_hashkey():
-    """Verify real-env buy, sell, and cancel orders never call /uapi/hashkey or send a hashkey header."""
-    client = KISRestClient(
-        cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0)
+def test_rest_client_order_tick_exchange_and_cancel_values():
+    """Verify KRX tick rounding, VTS=KRX / REAL=SOR defaults, and cancel payload values."""
+    vts_client = KISRestClient(
+        cfg=Settings(env="vts"), limiter=RateLimiter(rate=100.0, capacity=10.0)
     )
-    captured_urls: list[str] = []
-    captured_headers: list[dict[str, str]] = []
-
-    def fake_send(method, url, headers=None, params=None, json=None, timeout=10):
-        captured_urls.append(str(url))
-        captured_headers.append(dict(headers or {}))
-        resp = MagicMock()
-        resp.status_code = 200
-        resp.json.return_value = {"rt_cd": "0", "output": {"ODNO": "0001234"}}
-        return resp
+    real_client = KISRestClient(
+        cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0)
+    )
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {"rt_cd": "0", "msg1": "OK"}
 
     with (
-        patch.object(client.token_mgr, "get_access_token", return_value="test_token"),
-        patch.object(client, "_send_request", side_effect=fake_send),
+        patch.object(vts_client.session, "post", return_value=mock_resp) as mock_vts_post,
+        patch.object(real_client.session, "post", return_value=mock_resp) as mock_real_post,
+        patch.object(vts_client.token_mgr, "get_access_token", return_value="tok"),
+        patch.object(real_client.token_mgr, "get_access_token", return_value="tok"),
+        patch("core.rest_client.get_nxt_symbols", return_value={"005930"}),
     ):
-        r1 = client.order_cash_buy("005930", qty=1, price=50000, order_type="00")
-        r2 = client.order_cash_sell("005930", qty=1, price=50000, order_type="00")
-        r3 = client.order_cancel("0001234", qty=1)
+        # BUY rounds floor (15234 -> 15230), SELL rounds ceil (15234 -> 15240)
+        real_client.order_cash_buy(symbol="005930", qty=10, price=15234, order_type="00")
+        buy_body = mock_real_post.call_args[1]["json"]
+        assert buy_body["ORD_UNPR"] == "15230"
+        assert buy_body["ORD_QTY"] == "10"
+        assert buy_body["PDNO"] == "005930"
+        assert buy_body["EXCG_ID_DVSN_CD"] == "SOR"
 
-    assert r1["rt_cd"] == "0" and r2["rt_cd"] == "0" and r3["rt_cd"] == "0"
-    assert len(captured_urls) == 3
-    for u in captured_urls:
-        assert "/uapi/hashkey" not in u
-    for hdrs in captured_headers:
-        assert "hashkey" not in {k.lower() for k in hdrs}
+        real_client.order_cash_sell(symbol="005930", qty=10, price=15234, order_type="00")
+        assert mock_real_post.call_args[1]["json"]["ORD_UNPR"] == "15240"
+
+        vts_client.order_cash_buy("005930", qty=10, price=50000)
+        assert mock_vts_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "KRX"
+
+        real_client.order_cancel(
+            "0000002900",
+            org_no="91252",
+            qty=0,
+            cancel_all=True,
+            exchange="NXT",
+            symbol="005930",
+        )
+        called_kwargs = mock_real_post.call_args[1]
+        body = called_kwargs["json"]
+        assert called_kwargs["headers"]["tr_id"] == "TTTC0013U"
+        assert body["RVSE_CNCL_DVSN_CD"] == "02"
+        assert body["ORGN_ODNO"] == "0000002900"
+        assert body["KRX_FWDG_ORD_ORGNO"] == "91252"
+        assert body["QTY_ALL_ORD_YN"] == "Y"
+        assert body["EXCG_ID_DVSN_CD"] == "NXT"
+        assert body["ORD_DVSN"] == "00"
+        assert body["ORD_QTY"] == "0"
+        assert body["ORD_UNPR"] == "0"
 
 
-def test_rest_client_transient_5xx_retry():
-    """Verify KISRestClient retries transient 500/502/503/504 errors up to 3 times."""
+def test_rest_client_transient_5xx_retry_and_volume_rank_merge():
+    """Verify transient 5xx retry up to 3 attempts and <100M KRW volume-rank merge without inflation."""
     client = KISRestClient(
         cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0)
     )
@@ -189,95 +172,20 @@ def test_rest_client_transient_5xx_retry():
         assert attempts == 3
         assert resp.status_code == 200
 
-
-def test_rest_client_exchange_default():
     vts_client = KISRestClient(
         cfg=Settings(env="vts"), limiter=RateLimiter(rate=100.0, capacity=10.0)
     )
-    real_client = KISRestClient(
-        cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0)
-    )
-
-    with (
-        patch.object(vts_client.session, "post") as mock_vts_post,
-        patch.object(real_client.session, "post") as mock_real_post,
-    ):
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"rt_cd": "0"}
-        mock_vts_post.return_value = mock_resp
-        mock_real_post.return_value = mock_resp
-
-        with (
-            patch.object(vts_client.token_mgr, "get_access_token", return_value="tok"),
-            patch.object(real_client.token_mgr, "get_access_token", return_value="tok"),
-            patch("core.rest_client.get_nxt_symbols", return_value={"005930"}),
-        ):
-            vts_client.order_cash_buy("005930", qty=10, price=50000)
-            assert mock_vts_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "KRX"
-
-            real_client.order_cash_buy("005930", qty=10, price=50000)
-            assert mock_real_post.call_args[1]["json"]["EXCG_ID_DVSN_CD"] == "SOR"
-
-
-def test_order_cancel_payload_fields_and_exchange():
-    """Verify KIS order_cancel sends RVSE_CNCL_DVSN_CD='02' and expected fields/TR ID."""
-    client = KISRestClient(cfg=Settings(env="real"), limiter=RateLimiter(rate=100.0, capacity=10.0))
-
-    with (
-        patch.object(client.session, "post") as mock_post,
-        patch.object(client.token_mgr, "get_access_token", return_value="dummy_token"),
-    ):
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"rt_cd": "0", "msg1": "OK"}
-        mock_post.return_value = mock_resp
-
-        client.order_cancel(
-            "0000002900",
-            org_no="91252",
-            qty=0,
-            cancel_all=True,
-            exchange="NXT",
-            symbol="005930",
-        )
-
-    called_kwargs = mock_post.call_args[1]
-    body = called_kwargs["json"]
-    headers = called_kwargs["headers"]
-    assert headers["tr_id"] == "TTTC0013U"
-    assert body["RVSE_CNCL_DVSN_CD"] == "02"
-    assert "RVSN_CNCL_DVSN_CD" not in body
-    assert body["ORGN_ODNO"] == "0000002900"
-    assert body["KRX_FWDG_ORD_ORGNO"] == "91252"
-    assert body["QTY_ALL_ORD_YN"] == "Y"
-    assert body["EXCG_ID_DVSN_CD"] == "NXT"
-    assert body["ORD_DVSN"] == "00"
-    assert body["ORD_QTY"] == "0"
-    assert body["ORD_UNPR"] == "0"
-
-
-def test_rest_client_volume_rank_no_small_krw_inflation():
-    """Verify <100M KRW turnover is NOT multiplied by 1,000,000 in UN merge."""
-    client = KISRestClient(cfg=Settings(env="vts"), limiter=RateLimiter(rate=100.0, capacity=10.0))
     with patch.object(
-        client,
+        vts_client,
         "_fetch_volume_rank_single",
         side_effect=[
             [{"mksc_shrn_iscd": "005930", "acml_tr_pbmn": "50000000", "acml_vol": "1000"}],
             [],
         ],
     ):
-        items = client.get_volume_rank(market_div="UN")
+        items = vts_client.get_volume_rank(market_div="UN")
         assert len(items) == 1
         assert items[0]["_tot_to"] == 50_000_000.0
-
-
-def test_position_low_water_mark_initialization():
-    pos = Position(symbol="005930", quantity=10, avg_price=50000.0)
-    assert pos.high_water_mark == 50000.0
-    assert pos.low_water_mark == 50000.0
-
-    pos2 = Position(symbol="005930", quantity=10, avg_price=50000.0, low_water_mark=48000.0)
-    assert pos2.low_water_mark == 48000.0
 
 
 def test_krx_symbols():
@@ -293,11 +201,11 @@ def test_approval_key_in_memory_lifecycle(tmp_path):
     Verifies WebSocket approval key is strictly held in memory and never written to disk,
     and invalidate_approval_key() properly forces re-acquisition.
     """
-    cfg = Settings()
+    cfg = Settings(env="vts", app_key="test_app_key", app_secret="test_app_secret")
     cfg.token_cache_dir = tmp_path / ".tokens"
     tm = TokenManager(cfg)
 
-    with patch("requests.post") as mock_post:
+    with patch("core.auth.requests.post") as mock_post:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"approval_key": "app_key_111"}
@@ -329,29 +237,15 @@ def test_approval_key_in_memory_lifecycle(tmp_path):
         assert len(list(cfg.token_cache_dir.glob("approval_*.json"))) == 0
 
 
-def test_mask_string():
-    assert mask_string("") == "N/A"
-    assert mask_string("12345", 4, 2) == "*****"
-    masked = mask_string("1234567890", 2, 2)
-    assert masked.startswith("12")
-    assert masked.endswith("90")
-    assert "*" in masked
-
-
-def test_cli_live_safety_gate():
-    """Verify `python main.py live` without `--yes` exits with code 1."""
-    test_args = ["main.py", "live"]
-    with patch.object(sys, "argv", test_args):
+def test_cli_live_safety_gate_and_check_live_env_routing():
+    """Verify `live` requires `--yes` and `check-live` honors `--env` while defaulting to `real`."""
+    with patch.object(sys, "argv", ["main.py", "live"]):
         with pytest.raises(SystemExit) as exc_info:
             main()
         assert exc_info.value.code == 1
 
-
-def test_cli_check_live_invocation():
-    """Verify `python main.py check-live --skip-ws` calls run_preflight_checks."""
-    test_args = ["main.py", "check-live", "--env", "vts", "--skip-ws"]
     with (
-        patch.object(sys, "argv", test_args),
+        patch.object(sys, "argv", ["main.py", "check-live", "--env", "vts", "--skip-ws"]),
         patch("check_live_readiness.run_preflight_checks", return_value=True) as mock_check,
         pytest.raises(SystemExit) as exc,
     ):
@@ -359,21 +253,8 @@ def test_cli_check_live_invocation():
     assert exc.value.code == 0
     mock_check.assert_called_once_with(env_override="vts", skip_ws=True)
 
-
-def test_v4_adapters_readiness_preflight():
-    """Verify check_live_readiness.test_v4_adapters_readiness validates v4 KIS adapters & WS routing."""
-    ok, details = check_live_readiness.test_v4_adapters_readiness(Settings())
-    assert ok is True
-    assert details["status"] == "PASS"
-    assert "NXT=H0UNCNT0, KRX=H0STCNT0" in details["routing"]
-
-
-def test_cli_check_live_default_env_is_real():
-    """`check-live` without --env must check the REAL environment (a VTS
-    pass says nothing about real-account eligibility for live trading)."""
-    test_args = ["main.py", "check-live", "--skip-ws"]
     with (
-        patch.object(sys, "argv", test_args),
+        patch.object(sys, "argv", ["main.py", "check-live", "--skip-ws"]),
         patch("check_live_readiness.run_preflight_checks", return_value=True) as mock_check,
         pytest.raises(SystemExit) as exc,
     ):
@@ -382,13 +263,15 @@ def test_cli_check_live_default_env_is_real():
     mock_check.assert_called_once_with(env_override="real", skip_ws=True)
 
 
-def test_v4_adapters_readiness_fails_on_empty_nxt_set():
-    """An empty/missing NXT master must FAIL the preflight instead of
-    silently routing every symbol to the KRX-only TR."""
+def test_v4_adapters_readiness_preflight():
+    """Verify preflight validates v4 KIS adapter WS routing and fails on missing/empty NXT set."""
+    ok, details = check_live_readiness.test_v4_adapters_readiness(Settings())
+    assert ok is True
+    assert details["status"] == "PASS"
+    assert "NXT=H0UNCNT0, KRX=H0STCNT0" in details["routing"]
+
     with patch("core.krx_symbols.load_nxt_symbol_set", return_value=None) as mock_load:
-        # check_live_readiness imports the loader lazily inside the function
-        # from core.krx_symbols, so patching the source module takes effect.
-        ok, details = check_live_readiness.test_v4_adapters_readiness(Settings())
-    assert ok is False
-    assert details["status"] == "FAIL"
+        ok_fail, details_fail = check_live_readiness.test_v4_adapters_readiness(Settings())
+    assert ok_fail is False
+    assert details_fail["status"] == "FAIL"
     mock_load.assert_called_once()

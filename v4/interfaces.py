@@ -301,6 +301,7 @@ class IScannerComponent(ABC):
     """Pure synchronous candidate scanner block (<= 300 lines, Lookahead 0%, zero disk I/O)."""
 
     name: str = "base_scanner"
+    uses_screener: bool = False
     execution_mode: ExecutionMode = "pessimistic"
 
     def set_execution_mode(self, mode: ExecutionMode) -> None:

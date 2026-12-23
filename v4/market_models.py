@@ -97,6 +97,8 @@ class SymbolFeatures:
     is_nxt_eligible: bool | None = None
     prev_60d_high: float = 0.0
     prev_20d_high: float = 0.0
+    prev_day_change_pct: float = 0.0
+    prev_day_turnover: float = 0.0
 
 
 @dataclass(slots=True)

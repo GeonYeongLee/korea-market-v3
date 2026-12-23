@@ -27,7 +27,14 @@ def render_init_banner(
 ) -> None:
     """Prints the v4 backtest initialization Rich panel."""
     strat_name = resolve_strategy_name(args)
-    slots_info = "Fixed (2 slots)"
+    if strat_name == "day2_gapdown":
+        slots_info = f"Fixed ({int(getattr(args, 'day2_slots', 2) or 2)} slots)"
+    elif strat_name == "combined":
+        a_s = int(getattr(args, "anchor_slots", 2) or 2)
+        d_s = int(getattr(args, "day2_slots", 2) or 2)
+        slots_info = f"Fixed (anchor {a_s} / day2 {d_s} slots)"
+    else:
+        slots_info = f"Fixed ({int(getattr(args, 'anchor_slots', 2) or 2)} slots)"
 
     out.print(
         Panel(

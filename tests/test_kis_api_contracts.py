@@ -411,67 +411,76 @@ def test_every_live_rest_contract_has_transport_case() -> None:
     assert not extra, f"REST_CONTRACT_CASES entries not in live_rest_contracts(): {extra}"
 
 
-@pytest.mark.parametrize("env", ["real", "vts"])
-@pytest.mark.parametrize("case", REST_CONTRACT_CASES, ids=lambda c: c.name)
-def test_live_rest_api_transport_contract(case: RestContractCase, env: str, tmp_path: Path) -> None:
+def test_live_rest_api_transport_contract(tmp_path: Path) -> None:
     """Exercises real TokenManager/KISRestClient methods and validates exact URL, TR_ID, and payload keys."""
-    contract: RestApiContract = next(c for c in REST_API_CONTRACTS if c.name == case.name)
-    captured: list[dict[str, Any]] = []
+    contracts_by_name = {c.name: c for c in REST_API_CONTRACTS}
 
-    def _fake_call(method: str):
-        def _inner(
-            url: str,
-            headers: dict[str, str] | None = None,
-            params: Any = None,
-            json: Any = None,
-            timeout: int = 10,
-        ):
-            captured.append(
-                {
-                    "method": method,
-                    "url": url,
-                    "headers": dict(headers or {}),
-                    "params": params,
-                    "json": json,
-                }
-            )
-            resp = MagicMock()
-            resp.status_code = 200
-            resp.json.return_value = case.mock_payload
-            return resp
+    for case in REST_CONTRACT_CASES:
+        contract: RestApiContract = contracts_by_name[case.name]
+        for env in ("real", "vts"):
+            captured: list[dict[str, Any]] = []
 
-        return _inner
+            def _fake_call(method: str, _captured=captured, _payload=case.mock_payload):
+                def _inner(
+                    url: str,
+                    headers: dict[str, str] | None = None,
+                    params: Any = None,
+                    json: Any = None,
+                    timeout: int = 10,
+                ):
+                    _captured.append(
+                        {
+                            "method": method,
+                            "url": url,
+                            "headers": dict(headers or {}),
+                            "params": params,
+                            "json": json,
+                        }
+                    )
+                    resp = MagicMock()
+                    resp.status_code = 200
+                    resp.json.return_value = _payload
+                    return resp
 
-    with (
-        patch("core.auth.requests.post", side_effect=_fake_call("POST")),
-        patch("requests.Session.get", side_effect=_fake_call("GET")),
-        patch("requests.Session.post", side_effect=_fake_call("POST")),
-    ):
-        result = case.invoke(env, tmp_path)
+                return _inner
 
-    case.verify_result(result)
-    assert captured, f"No HTTP call captured for {case.name}"
-    expected_tr = contract.tr_id_real if env == "real" else contract.tr_id_vts
+            ctx = f"[{case.name}/{env}]"
+            with (
+                patch("core.auth.requests.post", side_effect=_fake_call("POST")),
+                patch("requests.Session.get", side_effect=_fake_call("GET")),
+                patch("requests.Session.post", side_effect=_fake_call("POST")),
+            ):
+                result = case.invoke(env, tmp_path / f"{case.name}_{env}")
 
-    for call in captured:
-        assert call["method"] == contract.http_method
-        assert call["url"].endswith(contract.path), (
-            f"{call['url']} does not end with {contract.path}"
-        )
-        hdr_lower = {k.lower(): v for k, v in call["headers"].items()}
-        if expected_tr is not None:
-            assert hdr_lower.get("tr_id") == expected_tr
-        for fk in contract.forbidden_request_keys:
-            assert fk.lower() not in hdr_lower
+            case.verify_result(result)
+            assert captured, f"{ctx} No HTTP call captured"
+            expected_tr = contract.tr_id_real if env == "real" else contract.tr_id_vts
 
-        payload = call["params"] if contract.http_method == "GET" else call["json"]
-        assert isinstance(payload, dict)
-        for rk in contract.required_request_keys:
-            assert rk in payload, f"Missing required key {rk!r} in {case.name} payload: {payload}"
-        for fk in contract.forbidden_request_keys:
-            assert fk not in payload, (
-                f"Forbidden key {fk!r} present in {case.name} payload: {payload}"
-            )
+            for call in captured:
+                assert call["method"] == contract.http_method, (
+                    f"{ctx} method mismatch: {call['method']} != {contract.http_method}"
+                )
+                assert call["url"].endswith(contract.path), (
+                    f"{ctx} {call['url']} does not end with {contract.path}"
+                )
+                hdr_lower = {k.lower(): v for k, v in call["headers"].items()}
+                if expected_tr is not None:
+                    assert hdr_lower.get("tr_id") == expected_tr, (
+                        f"{ctx} tr_id mismatch: {hdr_lower.get('tr_id')} != {expected_tr}"
+                    )
+                for fk in contract.forbidden_request_keys:
+                    assert fk.lower() not in hdr_lower, f"{ctx} forbidden header {fk!r} present"
+
+                payload = call["params"] if contract.http_method == "GET" else call["json"]
+                assert isinstance(payload, dict), f"{ctx} payload is not a dict: {payload!r}"
+                for rk in contract.required_request_keys:
+                    assert rk in payload, (
+                        f"{ctx} Missing required key {rk!r} in payload: {payload}"
+                    )
+                for fk in contract.forbidden_request_keys:
+                    assert fk not in payload, (
+                        f"{ctx} Forbidden key {fk!r} present in payload: {payload}"
+                    )
 
 
 def test_token_manager_cache_expiry_and_error_contracts(tmp_path: Path) -> None:
@@ -590,17 +599,15 @@ def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
 # =============================================================================
 
 
-@pytest.mark.parametrize(
-    "ws_contract", [c for c in WS_API_CONTRACTS if c.requires_subscribe], ids=lambda c: c.tr_id
-)
-def test_ws_subscribe_payload_schema(ws_contract) -> None:
+def test_ws_subscribe_payload_schema() -> None:
     """Verifies subscription JSON structure for every subscribable WS TR_ID."""
-    payload = json.loads(build_ws_sub_payload("005930", ws_contract.tr_id, "1", "approval_tok"))
-    for hk in ws_contract.required_sub_header_keys:
-        assert hk in payload["header"]
-    for ik in ws_contract.required_sub_input_keys:
-        assert ik in payload["body"]["input"]
-    assert payload["body"]["input"]["tr_id"] == ws_contract.tr_id
+    for ws_contract in (c for c in WS_API_CONTRACTS if c.requires_subscribe):
+        payload = json.loads(build_ws_sub_payload("005930", ws_contract.tr_id, "1", "approval_tok"))
+        for hk in ws_contract.required_sub_header_keys:
+            assert hk in payload["header"], f"[{ws_contract.tr_id}] missing header key {hk!r}"
+        for ik in ws_contract.required_sub_input_keys:
+            assert ik in payload["body"]["input"], f"[{ws_contract.tr_id}] missing input key {ik!r}"
+        assert payload["body"]["input"]["tr_id"] == ws_contract.tr_id
 
 
 def test_ws_control_frames_tick_power_and_aes_cni_decryption() -> None:

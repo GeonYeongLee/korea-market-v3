@@ -6,12 +6,10 @@ Covers:
   - `KisVenueResolver` & `KisConditionSearchAdapter`: UN/J isolation, poll exception safety, J-first no-double-fallback.
   - `KisMarketDataAdapter`: 10:00 late-open schedules, weekday staleness fail-safe, and P2-11 missing-feature fallback.
   - `KISRestClient`: EGW00201 / Korean rate-limit retry vs business-500 no-retry, and psearch HTTP 500 tolerance.
-  - `v4/live_cli.py`: `--yes` safety gate.
 """
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import json
 import logging
@@ -381,16 +379,13 @@ def test_venue_condition_search_un_j_isolation_and_no_double_fallback(caplog) ->
         )
         assert seen_divs == ["J", "UN"]
 
-
-def test_condition_search_premarket_only_un_falls_back_to_j() -> None:
-    """P2-2: NXT symbol whose UN minute bars are premarket-only (< 09:00) falls back to J regular bars."""
-    venue = KisVenueResolver({"005930"})
-    client = MagicMock()
-    client.cfg = Settings(env="real")
-    seen_divs: list[str] = []
+    # P2-2: NXT symbol whose UN minute bars are premarket-only (< 09:00) falls back to J regular bars.
+    pm_client = MagicMock()
+    pm_client.cfg = Settings(env="real")
+    pm_divs: list[str] = []
 
     def _bars_side_effect(sym: str, to_hour: str, m_div: str) -> list:
-        seen_divs.append(m_div)
+        pm_divs.append(m_div)
         if m_div == "UN":
             return [
                 {
@@ -415,14 +410,12 @@ def test_condition_search_premarket_only_un_falls_back_to_j() -> None:
             }
         ]
 
-    client.get_today_minute_bars.side_effect = _bars_side_effect
-    adapter = KisConditionSearchAdapter(
-        client=client, venue=venue, rate_limiter=RateLimiter(rate=1000.0, capacity=100.0)
+    pm_client.get_today_minute_bars.side_effect = _bars_side_effect
+    pm_adapter = KisConditionSearchAdapter(
+        client=pm_client, venue=venue, rate_limiter=RateLimiter(rate=1000.0, capacity=100.0)
     )
-    bars = asyncio.run(adapter.get_recent_minute_bars("005930", datetime(2026, 11, 30, 9, 1, 30)))
-
-    assert seen_divs == ["UN", "J"]
-    assert len(bars) == 1
+    bars = asyncio.run(pm_adapter.get_recent_minute_bars("005930", datetime(2026, 11, 30, 9, 1, 30)))
+    assert pm_divs == ["UN", "J"] and len(bars) == 1
     assert bars[0].dt == datetime(2026, 11, 30, 9, 1, 0)
     assert bars[0].open == 10200.0 and bars[0].close == 10350.0
 
@@ -590,12 +583,3 @@ def test_rest_client_egw00201_retry_and_psearch_http500_tolerance(caplog) -> Non
             r.levelno == logging.INFO and "rt_cd=0 msg_cd=MCA00000 returned 0 rows" in r.message
             for r in caplog.records
         )
-
-
-def test_v4_live_cli_safety_gate() -> None:
-    from v4.live_cli import cmd_v4_live
-
-    args = argparse.Namespace(yes=False, capital=10_000_000.0)
-    with pytest.raises(SystemExit) as exc:
-        cmd_v4_live(args)
-    assert exc.value.code == 1

@@ -54,6 +54,7 @@ class AnchorOvernightScannerV4(IScannerComponent):
     """Cross-sectional 15:20 regime-adaptive closing-auction scanner (zero 15:30 lookahead)."""
 
     name: str = "anchor_overnight_scanner"
+    uses_screener: bool = True
 
     def __init__(
         self,

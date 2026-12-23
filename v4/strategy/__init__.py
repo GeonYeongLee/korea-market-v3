@@ -9,10 +9,16 @@ from v4.strategy.anchor_entry import AnchorCloseEntryV4
 from v4.strategy.anchor_exit import AnchorOvernightExitV4
 from v4.strategy.anchor_scanner import AnchorOvernightScannerV4
 from v4.strategy.composite import CompositeStrategyV4
+from v4.strategy.day2_entry import Day2GapDownEntryV4
+from v4.strategy.day2_exit import Day2GapDownExitV4
+from v4.strategy.day2_scanner import Day2GapDownScannerV4
 
 __all__ = [
     "AnchorCloseEntryV4",
     "AnchorOvernightExitV4",
     "AnchorOvernightScannerV4",
     "CompositeStrategyV4",
+    "Day2GapDownEntryV4",
+    "Day2GapDownExitV4",
+    "Day2GapDownScannerV4",
 ]

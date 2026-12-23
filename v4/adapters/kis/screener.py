@@ -66,8 +66,95 @@ class KisScreenerAdapter(IScreenerPort):
         self._daily_60d_cache[key] = val
         return val
 
+    async def _resolve_prev_day_stats(
+        self, symbol: str, features: dict[str, Any], trade_date_str: str
+    ) -> tuple[float, float]:
+        feat = features.get(symbol)
+        if feat is not None and feat.prev_day_turnover > 0.0:
+            return feat.prev_day_change_pct, feat.prev_day_turnover
+        try:
+            bars = await asyncio.to_thread(self.client.get_daily_bars, symbol, 5, "J")
+            rows = sorted(
+                [
+                    (
+                        str(r.get("stck_bsop_date") or "").strip(),
+                        safe_float(r.get("stck_clpr")),
+                        safe_float(r.get("acml_tr_pbmn")),
+                    )
+                    for r in bars
+                ],
+                key=lambda x: x[0],
+                reverse=True,
+            )
+            prior = [r for r in rows if len(r[0]) == 8 and r[0] < trade_date_str and r[1] > 0.0]
+            if len(prior) >= 2 and prior[1][1] > 0.0:
+                chg = (prior[0][1] / prior[1][1] - 1.0) * 100.0
+                return chg, prior[0][2]
+        except Exception as exc:
+            logger.debug("prev_day_stats fallback failed for %s: %s", symbol, exc, exc_info=True)
+        return 0.0, 0.0
+
+    async def _quote_to_candidate(
+        self,
+        sym: str,
+        name: str,
+        as_of: datetime,
+        date_str: str,
+        features: dict[str, Any],
+        *,
+        un_to: float = 0.0,
+        cp_hint: float = 0.0,
+        turnover_rank: int = 0,
+        resolve_prev_stats: bool = False,
+    ) -> ScreenerCandidate | None:
+        try:
+            quote = await asyncio.to_thread(self.client.get_current_price, sym, "J")
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            logger.warning("get_current_price(%s, 'J') failed: %s", sym, exc, exc_info=True)
+            return None
+        d_open = safe_float(quote.get("stck_oprc"))
+        d_high = safe_float(quote.get("stck_hgpr"))
+        d_low = safe_float(quote.get("stck_lwpr"))
+        cp = safe_float(quote.get("stck_prpr")) or cp_hint
+        pc = safe_float(quote.get("stck_sdpr"))
+        if pc <= 0.0 and cp > 0.0:
+            vrss = safe_float(quote.get("prdy_vrss"))
+            if (cp - vrss) > 0.0:
+                pc = cp - vrss
+        if d_open <= 0.0 or cp <= 0.0 or pc <= 0.0:
+            return None
+        j_to = safe_float(quote.get("acml_tr_pbmn"))
+        turnover = max(un_to, j_to) if un_to > 0.0 else j_to
+        h60 = await self._resolve_prev_60d_high(sym, features, date_str)
+        cand = build_screener_candidate(
+            symbol=sym,
+            name=name or str(quote.get("hts_kor_isnm") or "").strip(),
+            as_of=as_of,
+            turnover=turnover,
+            turnover_rank=turnover_rank,
+            day_open=d_open,
+            day_high=d_high,
+            day_low=d_low,
+            current_price=cp,
+            prev_close=pc,
+            prev_60d_high=h60,
+            is_nxt_eligible=self.venue.is_nxt(sym),
+        )
+        feat = features.get(sym)
+        if resolve_prev_stats:
+            p_chg, p_to = await self._resolve_prev_day_stats(sym, features, date_str)
+            cand.metadata["prev_day_change_pct"] = p_chg
+            cand.metadata["prev_day_turnover"] = p_to
+        elif feat is not None:
+            cand.metadata["prev_day_change_pct"] = feat.prev_day_change_pct
+            cand.metadata["prev_day_turnover"] = feat.prev_day_turnover
+        return cand
+
     async def scan_universe(
-        self, as_of: datetime, max_candidates: int = 30
+        self,
+        as_of: datetime,
+        max_candidates: int = 30,
+        extra_symbols: set[str] | None = None,
     ) -> list[ScreenerCandidate]:
         raw_items = await asyncio.to_thread(
             self.client.get_volume_rank, "0000", "3", "UN", "0000101101"
@@ -98,49 +185,44 @@ class KisScreenerAdapter(IScreenerPort):
 
         features = await self.market_data.get_symbol_features(as_of.date())
         date_str = as_of.strftime("%Y%m%d")
+        extra_set = set(extra_symbols) if extra_symbols else set()
         surveyed: list[ScreenerCandidate] = []
         for sym, name, un_to, cp_hint in filtered[:max_scan]:
-            try:
-                quote = await asyncio.to_thread(self.client.get_current_price, sym, "J")
-            except Exception as exc:
-                logger.warning("get_current_price(%s, 'J') failed: %s", sym, exc, exc_info=True)
-                continue
-
-            d_open = safe_float(quote.get("stck_oprc"))
-            d_high = safe_float(quote.get("stck_hgpr"))
-            d_low = safe_float(quote.get("stck_lwpr"))
-            cp = safe_float(quote.get("stck_prpr")) or cp_hint
-            pc = safe_float(quote.get("stck_sdpr"))
-            if pc <= 0.0 and cp > 0.0:
-                vrss = safe_float(quote.get("prdy_vrss"))
-                if (cp - vrss) > 0.0:
-                    pc = cp - vrss
-            if d_open <= 0.0 or cp <= 0.0 or pc <= 0.0:
-                continue
-
-            # Consolidated (UN) turnover drives rerank when available (matching parquet); J as fallback/floor.
-            j_to = safe_float(quote.get("acml_tr_pbmn"))
-            turnover = max(un_to, j_to) if un_to > 0.0 else j_to
-            h60 = await self._resolve_prev_60d_high(sym, features, date_str)
-            surveyed.append(
-                build_screener_candidate(
-                    symbol=sym,
-                    name=name,
-                    as_of=as_of,
-                    turnover=turnover,
-                    turnover_rank=0,
-                    day_open=d_open,
-                    day_high=d_high,
-                    day_low=d_low,
-                    current_price=cp,
-                    prev_close=pc,
-                    prev_60d_high=h60,
-                    is_nxt_eligible=self.venue.is_nxt(sym),
-                )
+            cand = await self._quote_to_candidate(
+                sym,
+                name,
+                as_of,
+                date_str,
+                features,
+                un_to=un_to,
+                cp_hint=cp_hint,
+                resolve_prev_stats=(sym in extra_set),
             )
+            if cand is not None:
+                surveyed.append(cand)
 
         surveyed.sort(key=lambda c: (-c.turnover, c.symbol))
         out = surveyed[:target_n]
+        included_syms = set()
         for rank, cand in enumerate(out, start=1):
             cand.turnover_rank = rank
+            included_syms.add(cand.symbol)
+        if extra_set:
+            extra_idx = 1
+            for sym in sorted(extra_set):
+                if sym in included_syms or not is_valid_krx_common_stock(sym):
+                    continue
+                cand = await self._quote_to_candidate(
+                    sym,
+                    "",
+                    as_of,
+                    date_str,
+                    features,
+                    turnover_rank=target_n + extra_idx,
+                    resolve_prev_stats=True,
+                )
+                if cand is not None:
+                    out.append(cand)
+                    included_syms.add(sym)
+                    extra_idx += 1
         return out

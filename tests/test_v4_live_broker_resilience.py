@@ -57,35 +57,6 @@ class _RecordingAuditSink(IAuditSink):
         return None
 
 
-def test_broker_tick_rounding_no_retry_and_lockout() -> None:
-    client = MagicMock()
-    client.order_cash_buy.return_value = {"rt_cd": "1", "msg1": "INSUFFICIENT_FUNDS"}
-    broker = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=client)
-
-    async def _run() -> None:
-        req = OrderRequest(
-            symbol="005930",
-            side=OrderSide.BUY,
-            order_type=OrderType.LIMIT,
-            quantity=10,
-            price=50050.0,
-        )
-        for _ in range(3):
-            ev = await broker.submit_order(req)
-            assert ev.status == OrderStatus.REJECTED
-        assert client.order_cash_buy.call_count == 3
-        assert client.order_cash_buy.call_args[0][2] == 50000
-
-        ev4 = await broker.submit_order(req)
-        assert (
-            ev4.status == OrderStatus.REJECTED
-            and ev4.message == "BUY_LOCKOUT_CONSECUTIVE_REJECTIONS"
-        )
-        assert client.order_cash_buy.call_count == 3
-
-    asyncio.run(_run())
-
-
 def test_broker_sor_krx_routing_market_exit_and_balance_no_fallback() -> None:
     venue = KisVenueResolver({"005930"})
 
@@ -461,7 +432,9 @@ def test_broker_inflight_ws_fills_on_rest_ack_and_rest_reject() -> None:
     assert b_rej.get_position("005930").quantity == 5
 
 
-def test_broker_cancel_org_no_sell_side_partial_zero_delta_and_open_preserve() -> None:
+def test_broker_cancel_org_no_sell_side_partial_zero_delta_and_open_preserve(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     t0 = datetime(2026, 11, 30, 9, 5, 0)
     client = MagicMock()
     broker = KisLiveBrokerAdapter(
@@ -577,6 +550,29 @@ def test_broker_cancel_org_no_sell_side_partial_zero_delta_and_open_preserve() -
 
     asyncio.run(_run())
 
+    # 4. Verify HTTP 500 JSON error details (msg_cd/msg1) are logged and returned by cancel_rest_order
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "rt_cd": "1",
+        "msg_cd": "APBK0341",
+        "msg1": "정정취소 가능수량이 없습니다.",
+    }
+    http_client = MagicMock()
+    http_client.order_cancel.side_effect = requests.exceptions.HTTPError(
+        "500 Server Error: Internal Server Error", response=mock_resp
+    )
+    http_client.inquire_daily_ccld.return_value = []
+
+    with caplog.at_level("WARNING"):
+        ok, resp, ccld_ok, info = asyncio.run(
+            cancel_rest_order(http_client, "0000002900", "91252", "005930", exchange="NXT")
+        )
+
+    assert ok is False and ccld_ok is True and info is None
+    assert resp["msg_cd"] == "APBK0341"
+    assert is_already_cancelled_response(resp) is True
+    assert "APBK0341" in caplog.text
+
 
 def test_order_executor_terminal_event_deduplication() -> None:
     """Defense-in-depth: terminal OrderEvent is processed once; duplicate FILLED & post-FILLED PARTIALLY_FILLED ignored."""
@@ -644,37 +640,8 @@ def test_order_executor_terminal_event_deduplication() -> None:
     assert len(order_audits) == 1 and order_audits[0]["status"] == "FILLED"
 
 
-def test_cancel_rest_order_surfaces_http_500_json_body(caplog: pytest.LogCaptureFixture) -> None:
-    """Verify HTTP 500 JSON error details (msg_cd/msg1) are logged and returned in resp."""
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {
-        "rt_cd": "1",
-        "msg_cd": "APBK0341",
-        "msg1": "정정취소 가능수량이 없습니다.",
-    }
-    http_err = requests.exceptions.HTTPError(
-        "500 Server Error: Internal Server Error", response=mock_resp
-    )
-
-    client = MagicMock()
-    client.order_cancel.side_effect = http_err
-    client.inquire_daily_ccld.return_value = []
-
-    with caplog.at_level("WARNING"):
-        ok, resp, ccld_ok, info = asyncio.run(
-            cancel_rest_order(client, "0000002900", "91252", "005930", exchange="NXT")
-        )
-
-    assert ok is False
-    assert ccld_ok is True
-    assert info is None
-    assert resp["msg_cd"] == "APBK0341"
-    assert is_already_cancelled_response(resp) is True
-    assert "APBK0341" in caplog.text
-
-
-def test_per_strategy_buy_lockout_isolation_and_balance_reconcile_min_cash() -> None:
-    """12-09 regression: all_weather 3x BUY reject must not lock out anchor_overnight; cash uses min(prvs, dnca)."""
+def test_broker_tick_rounding_per_strategy_lockout_and_min_cash() -> None:
+    """KRX BUY floor tick rounding, no-retry 3x per-strategy lockout isolation, and min cash."""
     client = MagicMock()
     client.order_cash_buy.side_effect = [
         {"rt_cd": "7", "msg_cd": "APBK0952", "msg1": "주문가능금액을 초과 했습니다"},
@@ -695,16 +662,20 @@ def test_per_strategy_buy_lockout_isolation_and_balance_reconcile_min_cash() -> 
 
     async def _run() -> None:
         aw_req = OrderRequest(
-            "430690", OrderSide.BUY, OrderType.LIMIT, 362, price=5830.0, strategy_id="all_weather"
+            "430690", OrderSide.BUY, OrderType.LIMIT, 362, price=5834.0, strategy_id="all_weather"
         )
         for _ in range(3):
             ev = await broker.submit_order(aw_req)
             assert ev.status == OrderStatus.REJECTED
+        assert client.order_cash_buy.call_count == 3
+        assert client.order_cash_buy.call_args_list[0][0][2] == 5830  # BUY floor tick
+
         ev4 = await broker.submit_order(aw_req)
         assert (
             ev4.status == OrderStatus.REJECTED
             and ev4.message == "BUY_LOCKOUT_CONSECUTIVE_REJECTIONS"
         )
+        assert client.order_cash_buy.call_count == 3
 
         # Separate strategy_id ("anchor_overnight") must NOT be locked out
         ao_req = OrderRequest(
@@ -747,9 +718,10 @@ def test_composite_balance_rejection_locks_symbol_without_retry_spam() -> None:
     assert strat.effective_capital == pytest.approx(2_000_000.0 * 0.995)
 
 
-def test_reconcile_balance_state_orderable_sizing_basis() -> None:
-    """Cash stays ord_psbl_cash; sizing_cash prefers the psbl-derived orderable basis."""
+def test_refresh_balance_merges_nrcvb_buy_amt_into_sizing_basis() -> None:
+    """reconcile_balance_state & _refresh_balance: cash=ord_psbl_cash, sizing=nrcvb_buy_amt (max fallback, else cash)."""
     t0 = datetime(2026, 12, 10, 15, 40, 0)
+
     bal = reconcile_balance_state(
         {},
         {
@@ -772,11 +744,6 @@ def test_reconcile_balance_state_orderable_sizing_basis() -> None:
     )
     assert bal_fallback.orderable_cash is None
     assert bal_fallback.sizing_cash == pytest.approx(bal_fallback.cash)
-
-
-def test_refresh_balance_merges_nrcvb_buy_amt_into_sizing_basis() -> None:
-    """_refresh_balance: cash=ord_psbl_cash, sizing=nrcvb_buy_amt (max fallback, else cash)."""
-    t0 = datetime(2026, 12, 10, 15, 40, 0)
 
     async def _refresh(psbl: dict[str, Any]) -> KisLiveBrokerAdapter:
         client = MagicMock()

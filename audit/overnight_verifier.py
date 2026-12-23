@@ -6,26 +6,14 @@ bounds, single-fire/rollback, Day-0 hold, premarket no-intervention, KRX-open ga
 
 from __future__ import annotations
 
-import ast
-from dataclasses import dataclass, field
 from datetime import date, datetime, time
-from pathlib import Path
-from typing import Any
 
+from audit._common import ContractCheckResult, verify_strategy_modules_ast_dip
 from core.krx_ticks import get_krx_tick_size
 from v4.models import ExitSignal, MinuteBar, OrderType, Position, ScreenerCandidate, SessionSchedule
 from v4.strategy.composite import CompositeStrategyV4
 
-
-@dataclass(slots=True)
-class ContractCheckResult:
-    """Individual contract verification result."""
-
-    category: str
-    name: str
-    passed: bool
-    message: str
-    details: dict[str, Any] = field(default_factory=dict)
+__all__ = ["ContractCheckResult", "OvernightStrategyVerifier"]
 
 
 def _make_cand(
@@ -326,11 +314,8 @@ class OvernightStrategyVerifier:
 
         (a) gap>=0: the 09:00 bar exits MARKET at bar.open = recorded open.
         (b) gap<0 (but above the deep-gap threshold when configured): held
-            until open+hold_minutes, then MARKET@close. The profile default is
-            30 for standalone anchor_overnight and 0 for combined (09:00 cash
-            release for all_weather's 09:01 window — see
-            reports/anchor_hold_review/); the contract must hold for whichever
-            value the strategy was built with.
+            until open+hold_minutes, then MARKET@close (Champion default: 0,
+            KRX 08:55 opening-call auction exit regardless of gap sign).
         (c) gap at/below ``deep_gap_exit_pct`` (standalone default -5.0):
             immediate MARKET exit at the open, never held.
         (d) 10:00 regular open shifts the hold expiry by the same offset.
@@ -525,51 +510,11 @@ class OvernightStrategyVerifier:
         )
 
     def verify_ast_dip_and_size(self) -> ContractCheckResult:
-        forbidden = {
-            "pandas",
-            "pyarrow",
-            "os",
-            "pathlib",
-            "engine",
-            "v4.reporting",
-            "v4.adapters",
-            "core.telemetry",
-            "core.rest_client",
-        }
-        root = Path(__file__).resolve().parent.parent / "v4" / "strategy"
-        for name in ("anchor_scanner.py", "anchor_scoring.py", "anchor_entry.py", "anchor_exit.py"):
-            txt = (root / name).read_text(encoding="utf-8")
-            if len(txt.splitlines()) > 300:
-                return ContractCheckResult(
-                    "Architecture",
-                    "Pure Sync DIP & <=300 Lines",
-                    False,
-                    f"{name} exceeds 300 lines.",
-                )
-            for node in ast.walk(ast.parse(txt)):
-                if isinstance(node, ast.Import) and any(a.name in forbidden for a in node.names):
-                    return ContractCheckResult(
-                        "Architecture",
-                        "Pure Sync DIP & <=300 Lines",
-                        False,
-                        f"Forbidden import in {name}.",
-                    )
-                if (
-                    isinstance(node, ast.ImportFrom)
-                    and node.module
-                    and any(node.module == f or node.module.startswith(f + ".") for f in forbidden)
-                ):
-                    return ContractCheckResult(
-                        "Architecture",
-                        "Pure Sync DIP & <=300 Lines",
-                        False,
-                        f"Forbidden import {node.module} in {name}.",
-                    )
-        return ContractCheckResult(
-            "Architecture",
-            "Pure Sync DIP & <=300 Lines",
-            True,
-            "Anchor strategy modules pass AST zero-I/O DIP and <= 300-line checks.",
+        return verify_strategy_modules_ast_dip(
+            ("anchor_scanner.py", "anchor_scoring.py", "anchor_entry.py", "anchor_exit.py"),
+            category="Architecture",
+            name="Pure Sync DIP & <=300 Lines",
+            ok_message="Anchor strategy modules pass AST zero-I/O DIP and <= 300-line checks.",
         )
 
     def run_all_checks(self, strategy: CompositeStrategyV4) -> list[ContractCheckResult]:

@@ -21,7 +21,7 @@ logger = logging.getLogger("korea_market.v4.adapters.backtest.screener")
 
 
 class BacktestScreenerAdapter(IScreenerPort):
-    """Cross-sectional screener scanning `DayBarIndex` strictly before `as_of` (<= 15:19)."""
+    """Cross-sectional screener scanning `DayBarIndex` strictly before `as_of`."""
 
     def __init__(
         self,
@@ -33,7 +33,7 @@ class BacktestScreenerAdapter(IScreenerPort):
         self.day_store = day_store
         self.market_data = market_data
         self.data_dir = data_dir or market_data.data_dir
-        self._last_scan_key: tuple[datetime, int] | None = None
+        self._last_scan_key: tuple[datetime, int, frozenset[str]] | None = None
         self._last_scan_result: list[ScreenerCandidate] | None = None
         try:
             self._name_map: dict[str, str] = {
@@ -56,11 +56,48 @@ class BacktestScreenerAdapter(IScreenerPort):
             end_row = max(end_row, sl_end)
         return end_row
 
+    @staticmethod
+    def _build_cand(
+        sym: str,
+        as_of: datetime,
+        to_val: float,
+        rank_idx: int,
+        reg_open: dict[str, float],
+        reg_high: dict[str, float],
+        reg_low: dict[str, float],
+        reg_close: dict[str, float],
+        prev_closes: dict[str, float],
+        features: dict[str, object],
+    ) -> ScreenerCandidate:
+        feat = features.get(sym)
+        h60 = getattr(feat, "prev_60d_high", 0.0) if feat is not None else 0.0
+        cand = build_screener_candidate(
+            symbol=sym,
+            as_of=as_of,
+            turnover=to_val,
+            turnover_rank=rank_idx,
+            day_open=reg_open[sym],
+            day_high=reg_high[sym],
+            day_low=reg_low[sym],
+            current_price=reg_close[sym],
+            prev_close=prev_closes[sym],
+            prev_60d_high=h60,
+            is_nxt_eligible=getattr(feat, "is_nxt_eligible", None) if feat is not None else None,
+        )
+        if feat is not None:
+            cand.metadata["prev_day_change_pct"] = float(getattr(feat, "prev_day_change_pct", 0.0))
+            cand.metadata["prev_day_turnover"] = float(getattr(feat, "prev_day_turnover", 0.0))
+        return cand
+
     async def scan_universe(
-        self, as_of: datetime, max_candidates: int = 30
+        self,
+        as_of: datetime,
+        max_candidates: int = 30,
+        extra_symbols: set[str] | None = None,
     ) -> list[ScreenerCandidate]:
         limit = max(1, int(max_candidates))
-        cache_key = (as_of, limit)
+        extra_key = frozenset(extra_symbols) if extra_symbols else frozenset()
+        cache_key = (as_of, limit, extra_key)
         if self._last_scan_key == cache_key and self._last_scan_result is not None:
             return [replace(c, metadata=dict(c.metadata)) for c in self._last_scan_result]
 
@@ -79,14 +116,6 @@ class BacktestScreenerAdapter(IScreenerPort):
         prev_closes = await self.market_data.get_prev_closes(d)
         features = await self.market_data.get_symbol_features(d)
 
-        syms = day_idx.syms
-        opens = day_idx.opens
-        highs = day_idx.highs
-        lows = day_idx.lows
-        closes = day_idx.closes
-        tos = day_idx.tos
-        is_pms = day_idx.is_pms
-
         tot_to: dict[str, float] = {}
         reg_open: dict[str, float] = {}
         reg_high: dict[str, float] = {}
@@ -94,14 +123,11 @@ class BacktestScreenerAdapter(IScreenerPort):
         reg_close: dict[str, float] = {}
 
         for i in range(end_row):
-            sym = syms[i]
-            if is_pms[i]:
+            if day_idx.is_pms[i]:
                 continue
-            tot_to[sym] = tot_to.get(sym, 0.0) + tos[i]
-            o = opens[i]
-            h = highs[i]
-            lo = lows[i]
-            c = closes[i]
+            sym = day_idx.syms[i]
+            tot_to[sym] = tot_to.get(sym, 0.0) + day_idx.tos[i]
+            o, h, lo, c = day_idx.opens[i], day_idx.highs[i], day_idx.lows[i], day_idx.closes[i]
             if o <= 0.0 or c <= 0.0:
                 continue
             if sym not in reg_open:
@@ -115,41 +141,26 @@ class BacktestScreenerAdapter(IScreenerPort):
                     reg_low[sym] = lo
                 reg_close[sym] = c
 
-        ranked: list[tuple[float, str]] = []
-        for sym, to_val in tot_to.items():
-            if to_val <= 0.0 or sym not in reg_open:
-                continue
-            if not is_valid_krx_common_stock(sym, self._name_map.get(sym, "")):
-                continue
-            if prev_closes.get(sym, 0.0) <= 0.0:
-                continue
-            ranked.append((to_val, sym))
-        ranked.sort(key=lambda item: (-item[0], item[1]))
+        ranked = sorted(
+            (
+                (to_val, sym)
+                for sym, to_val in tot_to.items()
+                if to_val > 0.0
+                and sym in reg_open
+                and is_valid_krx_common_stock(sym, self._name_map.get(sym, ""))
+                and prev_closes.get(sym, 0.0) > 0.0
+            ),
+            key=lambda item: (-item[0], item[1]),
+        )
 
-        out: list[ScreenerCandidate] = []
-        for rank_idx, (to_val, sym) in enumerate(ranked[:limit], start=1):
-            pc = prev_closes[sym]
-            d_open = reg_open[sym]
-            d_high = reg_high[sym]
-            d_low = reg_low[sym]
-            cp = reg_close[sym]
-            feat = features.get(sym)
-            h60 = feat.prev_60d_high if feat is not None else 0.0
-            out.append(
-                build_screener_candidate(
-                    symbol=sym,
-                    as_of=as_of,
-                    turnover=to_val,
-                    turnover_rank=rank_idx,
-                    day_open=d_open,
-                    day_high=d_high,
-                    day_low=d_low,
-                    current_price=cp,
-                    prev_close=pc,
-                    prev_60d_high=h60,
-                    is_nxt_eligible=feat.is_nxt_eligible if feat is not None else None,
-                )
+        out = [
+            self._build_cand(
+                sym, as_of, to_val, rank_idx,
+                reg_open, reg_high, reg_low, reg_close, prev_closes, features,
             )
+            for rank_idx, (to_val, sym) in enumerate(ranked, start=1)
+            if rank_idx <= limit or sym in extra_key
+        ]
         self._last_scan_key = cache_key
         self._last_scan_result = [replace(c, metadata=dict(c.metadata)) for c in out]
         return out

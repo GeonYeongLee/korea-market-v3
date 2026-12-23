@@ -29,7 +29,7 @@ logger = logging.getLogger("korea_market.v4.strategy.composite")
 
 
 class CompositeStrategyV4:
-    """Unified composite strategy orchestrator (`anchor_overnight`)."""
+    """Unified composite strategy orchestrator (`anchor_overnight`, `day2_gapdown`, `combined`)."""
 
     def __init__(
         self,
@@ -91,6 +91,10 @@ class CompositeStrategyV4:
             return True
         return self._slots_in_use >= self.max_daily_positions
 
+    @property
+    def uses_screener(self) -> bool:
+        return bool(self.allow_overnight or getattr(self.scanner, "uses_screener", False))
+
     def should_continue_day(self, t: time) -> bool:
         """Returns True while this strategy may still scan/enter/hold to session cutoff."""
         return (
@@ -100,7 +104,7 @@ class CompositeStrategyV4:
     def plan_screener_entries(
         self, raw_candidates: list[ScreenerCandidate], dt: datetime
     ) -> list[tuple[ScreenerCandidate, EntrySignal]]:
-        """Selects cross-sectional screener winners and builds closing-auction EntrySignals."""
+        """Selects cross-sectional screener winners and builds EntrySignals."""
         selected = self.scanner.select_from_screener(raw_candidates)
         if not selected:
             return []

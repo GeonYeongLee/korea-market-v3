@@ -54,21 +54,17 @@ def _open_auction_sell_req(symbol: str = "005930", price: float = 50_000.0) -> O
     )
 
 
-def test_open_auction_sell_queues_and_fills_on_first_regular_tick_without_premarket() -> None:
-    broker = BacktestBrokerAdapter(
-        initial_capital=10_000_000.0,
-        auction_slippage_rate=0.0,
-        touch_limit_fills=True,
+def test_open_auction_sell_queue_and_premarket_isolation() -> None:
+    # 1. Tick mode without premarket fills on first regular tick
+    b1 = BacktestBrokerAdapter(
+        initial_capital=10_000_000.0, auction_slippage_rate=0.0, touch_limit_fills=True
     )
-    _seed_overnight_position(broker)
-    broker.current_dt = datetime(2026, 3, 3, 8, 55)
-
-    ev = asyncio.run(broker.submit_order(_open_auction_sell_req()))
-    assert ev.status == OrderStatus.PENDING
-    assert ev.message == "PENDING_OPEN_AUCTION"
-    assert len(broker.completed_trades) == 0
-
-    broker.on_tick(
+    _seed_overnight_position(b1)
+    b1.current_dt = datetime(2026, 3, 3, 8, 55)
+    ev1 = asyncio.run(b1.submit_order(_open_auction_sell_req()))
+    assert ev1.status == OrderStatus.PENDING and ev1.message == "PENDING_OPEN_AUCTION"
+    assert len(b1.completed_trades) == 0
+    b1.on_tick(
         TickEvent(
             symbol="005930",
             dt=datetime(2026, 3, 3, 9, 0, 1),
@@ -78,21 +74,16 @@ def test_open_auction_sell_queues_and_fills_on_first_regular_tick_without_premar
             krx_day_open=51_000.0,
         )
     )
-    assert len(broker.pending_orders) == 0
-    assert len(broker.completed_trades) == 1
-    assert broker.completed_trades[0].exit_price == 51_000.0
-    assert broker.completed_trades[0].exit_reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
+    assert len(b1.pending_orders) == 0 and len(b1.completed_trades) == 1
+    assert b1.completed_trades[0].exit_price == 51_000.0
+    assert b1.completed_trades[0].exit_reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
 
-
-def test_open_auction_sell_ignores_premarket_tick_and_fills_at_krx_open() -> None:
-    broker = BacktestBrokerAdapter(
-        initial_capital=10_000_000.0,
-        auction_slippage_rate=0.0,
-        touch_limit_fills=True,
+    # 2. Tick mode ignores premarket tick and fills at KRX open
+    b2 = BacktestBrokerAdapter(
+        initial_capital=10_000_000.0, auction_slippage_rate=0.0, touch_limit_fills=True
     )
-    _seed_overnight_position(broker)
-
-    broker.on_tick(
+    _seed_overnight_position(b2)
+    b2.on_tick(
         TickEvent(
             symbol="005930",
             dt=datetime(2026, 3, 3, 8, 49, 0),
@@ -102,12 +93,10 @@ def test_open_auction_sell_ignores_premarket_tick_and_fills_at_krx_open() -> Non
             krx_day_open=0.0,
         )
     )
-    ev = asyncio.run(broker.submit_order(_open_auction_sell_req(price=48_000.0)))
-    assert ev.status == OrderStatus.PENDING
-    assert ev.message == "PENDING_OPEN_AUCTION"
-    assert len(broker.completed_trades) == 0
-
-    broker.on_tick(
+    ev2 = asyncio.run(b2.submit_order(_open_auction_sell_req(price=48_000.0)))
+    assert ev2.status == OrderStatus.PENDING and ev2.message == "PENDING_OPEN_AUCTION"
+    assert len(b2.completed_trades) == 0
+    b2.on_tick(
         TickEvent(
             symbol="005930",
             dt=datetime(2026, 3, 3, 9, 0, 0),
@@ -117,25 +106,18 @@ def test_open_auction_sell_ignores_premarket_tick_and_fills_at_krx_open() -> Non
             krx_day_open=50_500.0,
         )
     )
-    assert len(broker.completed_trades) == 1
-    assert broker.completed_trades[0].exit_price == 50_500.0
-    assert len(broker.pending_orders) == 0
+    assert len(b2.pending_orders) == 0 and len(b2.completed_trades) == 1
+    assert b2.completed_trades[0].exit_price == 50_500.0
 
-
-def test_open_auction_sell_bar_only_ignores_premarket_bar_and_fills_on_regular_bar() -> None:
-    broker = BacktestBrokerAdapter(
-        initial_capital=10_000_000.0,
-        auction_slippage_rate=0.0,
-        touch_limit_fills=False,
+    # 3. Bar-only mode ignores premarket bar and fills on regular bar
+    b3 = BacktestBrokerAdapter(
+        initial_capital=10_000_000.0, auction_slippage_rate=0.0, touch_limit_fills=False
     )
-    _seed_overnight_position(broker)
-    broker.current_dt = datetime(2026, 3, 3, 8, 55)
-
-    ev = asyncio.run(broker.submit_order(_open_auction_sell_req()))
-    assert ev.status == OrderStatus.PENDING
-    assert ev.message == "PENDING_OPEN_AUCTION"
-
-    broker.on_bar(
+    _seed_overnight_position(b3)
+    b3.current_dt = datetime(2026, 3, 3, 8, 55)
+    ev3 = asyncio.run(b3.submit_order(_open_auction_sell_req()))
+    assert ev3.status == OrderStatus.PENDING and ev3.message == "PENDING_OPEN_AUCTION"
+    b3.on_bar(
         MinuteBar(
             symbol="005930",
             dt=datetime(2026, 3, 3, 8, 56),
@@ -147,9 +129,8 @@ def test_open_auction_sell_bar_only_ignores_premarket_bar_and_fills_on_regular_b
             is_premarket=True,
         )
     )
-    assert len(broker.completed_trades) == 0
-
-    broker.on_bar(
+    assert len(b3.completed_trades) == 0
+    b3.on_bar(
         MinuteBar(
             symbol="005930",
             dt=datetime(2026, 3, 3, 9, 0),
@@ -161,9 +142,8 @@ def test_open_auction_sell_bar_only_ignores_premarket_bar_and_fills_on_regular_b
             is_premarket=False,
         )
     )
-    assert len(broker.completed_trades) == 1
-    assert broker.completed_trades[0].exit_price == 52_000.0
-    assert len(broker.pending_orders) == 0
+    assert len(b3.pending_orders) == 0 and len(b3.completed_trades) == 1
+    assert b3.completed_trades[0].exit_price == 52_000.0
 
 
 def _make_cand(
@@ -233,14 +213,7 @@ def test_scanner_champion_thresholds_and_regime_exclusions() -> None:
     assert scanner.select_from_screener(cands_bleed) == []
 
 
-def test_entry_split_dyn_notional() -> None:
-    entry = AnchorCloseEntryV4()
-    assert entry.resolve_slot_notional(1, 10_000_000.0, 5_000_000.0) == 10_000_000.0
-    assert entry.resolve_slot_notional(2, 10_000_000.0, 5_000_000.0) == 5_000_000.0
-    assert entry.resolve_slot_notional(3, 9_000_000.0, 3_000_000.0) == 3_000_000.0
-
-
-def test_exit_nxt_premarket_profit_limit_loss_hold_and_non_nxt_blocked() -> None:
+def test_anchor_exit_premarket_rules_and_retry_cap() -> None:
     exit_pol = AnchorOvernightExitV4(
         hold_minutes=0,
         premarket_exit_time=time(8, 30),
@@ -331,6 +304,30 @@ def test_exit_nxt_premarket_profit_limit_loss_hold_and_non_nxt_blocked() -> None
     )
     assert exit_pol.evaluate_exit(krx_only, bar=pm_bar_krx) is None
 
+    # Retry cap: 3 NXT rejections defer cleanly to 08:55 KRX opening-call reserve.
+    retry_pol = AnchorOvernightExitV4(
+        hold_minutes=0,
+        premarket_exit_time=time(8, 30),
+        premarket_profit_only=True,
+        premarket_collar_pct=0.002,
+    )
+    retry_pol.on_day_open(date(2026, 3, 3))
+    for sec in (0, 10, 20):
+        dt = datetime(2026, 3, 3, 8, 30, sec)
+        tick = TickEvent(symbol="005930", dt=dt, price=51_000.0, volume=10)
+        r_sig = retry_pol.evaluate_exit(nxt_profit, tick=tick)
+        assert r_sig is not None and r_sig.reason == "NXT_PREMARKET_PROFIT_EXIT"
+        retry_pol.rollback_live_exit("005930", is_krx_open=False, at=dt)
+
+    tick_4 = TickEvent(symbol="005930", dt=datetime(2026, 3, 3, 8, 31, 0), price=51_200.0, volume=10)
+    assert retry_pol.evaluate_exit(nxt_profit, tick=tick_4) is None
+
+    reserve = retry_pol.planned_live_exit_actions({"005930": nxt_profit}, datetime(2026, 3, 3, 8, 55))
+    assert len(reserve) == 1
+    res_sig2, cancel_sells2 = reserve[0]
+    assert res_sig2.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
+    assert res_sig2.is_auction is True and cancel_sells2 is True
+
 
 def test_parquet_loader_premarket_merge_isolates_regular_cum_turnover(tmp_path) -> None:
     d = date(2026, 3, 3)
@@ -389,61 +386,21 @@ def test_parquet_loader_premarket_merge_isolates_regular_cum_turnover(tmp_path) 
     assert reg_with_pm == reg_no_pm
 
 
-def test_exit_nxt_premarket_retry_cap_defers_cleanly_to_krx_0855() -> None:
-    exit_pol = AnchorOvernightExitV4(
-        hold_minutes=0,
-        premarket_exit_time=time(8, 30),
-        premarket_profit_only=True,
-        premarket_collar_pct=0.002,
-    )
-    exit_pol.on_day_open(date(2026, 3, 3))
-    pos = Position(
-        symbol="005930",
-        quantity=10,
-        avg_price=50_000.0,
-        current_price=51_000.0,
-        entry_dt=datetime(2026, 3, 2, 15, 30),
-        strategy_id="anchor_overnight",
-        metadata={"is_nxt_eligible": True},
-    )
+def test_anchor_entry_sizing_and_nxt_metadata() -> None:
+    entry = AnchorCloseEntryV4()
+    assert entry.resolve_slot_notional(1, 10_000_000.0, 5_000_000.0) == 10_000_000.0
+    assert entry.resolve_slot_notional(2, 10_000_000.0, 5_000_000.0) == 5_000_000.0
+    assert entry.resolve_slot_notional(3, 9_000_000.0, 3_000_000.0) == 3_000_000.0
 
-    for sec in (0, 10, 20):
-        dt = datetime(2026, 3, 3, 8, 30, sec)
-        tick = TickEvent(symbol="005930", dt=dt, price=51_000.0, volume=10)
-        sig = exit_pol.evaluate_exit(pos, tick=tick)
-        assert sig is not None
-        assert sig.reason == "NXT_PREMARKET_PROFIT_EXIT"
-        exit_pol.rollback_live_exit("005930", is_krx_open=False, at=dt)
-
-    # 4th tick after 3 rejections must NOT emit another NXT premarket order.
-    tick_4 = TickEvent(symbol="005930", dt=datetime(2026, 3, 3, 8, 31, 0), price=51_200.0, volume=10)
-    assert exit_pol.evaluate_exit(pos, tick=tick_4) is None
-
-    # 08:55 KRX opening-call reserve must still fire immediately with zero backoff.
-    reserve = exit_pol.planned_live_exit_actions({"005930": pos}, datetime(2026, 3, 3, 8, 55))
-    assert len(reserve) == 1
-    res_sig, cancel_sells = reserve[0]
-    assert res_sig.reason == "KRX_OPEN_AUCTION_RESERVE_EXIT"
-    assert res_sig.is_auction is True
-    assert cancel_sells is True
-
-
-def test_screener_entry_preserves_is_nxt_eligible_on_position_metadata() -> None:
+    from tests.fakes_v4 import FakeClock
     from v4.models import EntrySignal
     from v4.order_executor import OrderExecutor
     from v4.risk import DailyRiskGuard
     from v4.strategy.composite import CompositeStrategyV4
 
-    class _ManualClock:
-        def now(self) -> datetime:
-            return datetime(2026, 3, 2, 15, 25)
-
-        def sync_time(self, dt: datetime) -> None:
-            return None
-
     strat = CompositeStrategyV4(
         scanner=AnchorOvernightScannerV4(),
-        entry=AnchorCloseEntryV4(),
+        entry=entry,
         exit_policy=AnchorOvernightExitV4(),
         total_capital=10_000_000.0,
         max_daily_positions=2,
@@ -458,7 +415,7 @@ def test_screener_entry_preserves_is_nxt_eligible_on_position_metadata() -> None
     executor = OrderExecutor(
         strategy=strat,
         broker=broker,
-        clock=_ManualClock(),
+        clock=FakeClock(datetime(2026, 3, 2, 15, 25)),
         risk_guard=DailyRiskGuard.for_strategy(strat),
     )
 

@@ -17,7 +17,10 @@ class IScreenerPort(ABC):
 
     @abstractmethod
     async def scan_universe(
-        self, as_of: datetime, max_candidates: int = 30
+        self,
+        as_of: datetime,
+        max_candidates: int = 30,
+        extra_symbols: set[str] | None = None,
     ) -> list[ScreenerCandidate]:
         """Returns causal point-in-time candidates strictly using data < `as_of`."""
 

@@ -23,6 +23,11 @@ class DailyRiskGuard(IRiskGuard):
                 max_daily_loss=float(getattr(strategy, "total_capital", 10_000_000.0)),
                 max_consecutive_losses=999,
             )
+        if getattr(strategy, "strategy_id", "") == "day2_gapdown":
+            return cls(
+                max_daily_loss=float(getattr(strategy, "total_capital", 10_000_000.0)) * 0.12,
+                max_consecutive_losses=2,
+            )
         return cls()
 
     def __init__(

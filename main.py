@@ -193,6 +193,40 @@ def _add_anchor_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_day2_args(parser: argparse.ArgumentParser) -> None:
+    """Shared Day-2 gap-down mean-reversion tuning flags for backtest/live subparsers."""
+    parser.add_argument(
+        "--day2-sl-pct",
+        type=float,
+        default=0.06,
+        help="Day-2 stop-loss fraction (default: 0.06 = -6%%; low-MDD alt: 0.05)",
+    )
+    parser.add_argument(
+        "--day2-tp-pct",
+        type=float,
+        default=0.10,
+        help="Day-2 take-profit LIMIT fraction (default: 0.10 = +10%%)",
+    )
+    parser.add_argument(
+        "--day2-hold-minutes",
+        type=int,
+        default=120,
+        help="Day-2 hard hold timeout in minutes from 09:15 entry (default: 120 = 11:15)",
+    )
+    parser.add_argument(
+        "--day2-slots",
+        type=int,
+        default=2,
+        help="Day-2 max daily slots with STATIC equal capital split (default: 2)",
+    )
+    parser.add_argument(
+        "--day2-min-mkt-med",
+        type=float,
+        default=0.0,
+        help="Day-2 min top-20 turnover median change_pct %% at 09:15 (default: 0.0)",
+    )
+
+
 def _add_strategy_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--strategy",
@@ -244,6 +278,7 @@ def _add_backtest_args(bt_parser: argparse.ArgumentParser) -> None:
         help="Emit structured JSONL audit log for reconciliation",
     )
     _add_anchor_args(bt_parser)
+    _add_day2_args(bt_parser)
     bt_parser.add_argument(
         "--anchor-skip-bull-leader", action="store_true", help="Skip BULL_LEADER entries in replay"
     )
@@ -294,6 +329,7 @@ def main() -> None:
         help="Run pre-market sync only without starting event loop",
     )
     _add_anchor_args(live_parser)
+    _add_day2_args(live_parser)
 
     # check-live
     check_parser = subparsers.add_parser("check-live", help="Run pre-flight live readiness checks")

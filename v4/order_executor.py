@@ -259,12 +259,21 @@ class OrderExecutor:
             self.strategy.entry.rollback_entered_symbol(symbol)
             return None
 
+        req_price = (
+            signal.trigger_price
+            if (
+                signal.order_type == OrderType.MARKET
+                and not signal.is_auction
+                and signal.trigger_price > 0.0
+            )
+            else signal.collar_cap_price
+        )
         req = OrderRequest(
             symbol=symbol,
             side=OrderSide.BUY,
             order_type=signal.order_type,
             quantity=qty,
-            price=signal.collar_cap_price,
+            price=req_price,
             tag=signal.reason,
             created_at=entry_dt,
             exchange=signal.exchange,

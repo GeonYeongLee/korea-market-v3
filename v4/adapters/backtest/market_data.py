@@ -58,6 +58,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._prev_closes_by_date: dict[str, dict[str, float]] = {}
         self._prev_60d_high_by_date: dict[str, dict[str, float]] = {}
         self._prev_20d_high_by_date: dict[str, dict[str, float]] = {}
+        self._prev_day_stats_by_date: dict[str, dict[str, tuple[float, float]]] = {}
         self._last_feat_date: date | None = None
         self._last_feat_dict: dict[str, SymbolFeatures] | None = None
         self._session_bounds: dict[date, tuple[time, time]] = {}
@@ -129,15 +130,18 @@ class BacktestMarketDataAdapter(IMarketDataPort):
             return
 
         cutoff = choose_cutoff(self.daily_file, self.start_date, target_date)
-        cols = ["date", "symbol", "high", "low", "close", "prev_close", "turnover", "adto20"]
+        cols = [
+            "date", "symbol", "high", "low", "close", "prev_close",
+            "change_pct", "turnover", "adto20",
+        ]
         df = read_filtered_daily(self.daily_file, cols, cutoff, self.end_date)
         populate_features_and_prev_closes(
             df,
             self.feature_provider,
             self._prev_closes_by_date,
             self._prev_60d_high_by_date,
-            None,
             self._prev_20d_high_by_date,
+            self._prev_day_stats_by_date,
         )
         self._last_feat_date = None
         self._last_feat_dict = None
@@ -189,32 +193,24 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         prev_closes = self._prev_closes_by_date.get(d_str, {})
         prev_60d_highs = self._prev_60d_high_by_date.get(d_str, {})
         prev_20d_highs = self._prev_20d_high_by_date.get(d_str, {})
+        prev_day_stats = self._prev_day_stats_by_date.get(d_str, {})
         nxt = self.nxt_symbols
 
         out: dict[str, SymbolFeatures] = {}
-        for sym, f in dyn_feats.items():
-            nxt_flag = (sym in nxt) if nxt is not None else None
+        for sym in dict.fromkeys((*dyn_feats, *prev_closes)):
+            f = dyn_feats.get(sym)
+            p_chg, p_to = prev_day_stats.get(sym, (0.0, 0.0))
             out[sym] = SymbolFeatures(
                 symbol=sym,
-                prior_atr20_pct=f.prior_atr20_pct,
-                prior_adto20=f.prior_adto20,
+                prior_atr20_pct=f.prior_atr20_pct if f is not None else 0.0,
+                prior_adto20=f.prior_adto20 if f is not None else 0.0,
                 prev_close=prev_closes.get(sym, 0.0),
-                is_nxt_eligible=nxt_flag,
+                is_nxt_eligible=(sym in nxt) if nxt is not None else None,
                 prev_60d_high=prev_60d_highs.get(sym, 0.0),
                 prev_20d_high=prev_20d_highs.get(sym, 0.0),
+                prev_day_change_pct=p_chg,
+                prev_day_turnover=p_to,
             )
-        for sym, pc in prev_closes.items():
-            if sym not in out:
-                nxt_flag = (sym in nxt) if nxt is not None else None
-                out[sym] = SymbolFeatures(
-                    symbol=sym,
-                    prior_atr20_pct=0.0,
-                    prior_adto20=0.0,
-                    prev_close=pc,
-                    is_nxt_eligible=nxt_flag,
-                    prev_60d_high=prev_60d_highs.get(sym, 0.0),
-                    prev_20d_high=prev_20d_highs.get(sym, 0.0),
-                )
         self._last_feat_date = d
         self._last_feat_dict = out
         return out
