@@ -91,6 +91,7 @@ class KISRestClient:
                     resp = self.session.post(url, headers=headers, json=json, timeout=timeout)
                 else:
                     resp = self.session.get(url, headers=headers, params=params, timeout=timeout)
+                self.limiter.record_completion()
                 status_code = getattr(resp, "status_code", 0)
                 rt_cd, msg_cd, msg1 = "", "", ""
                 try:
@@ -112,6 +113,7 @@ class KISRestClient:
 
                 if is_rate_limited and attempt < max_attempts:
                     delay = 0.35 * (2 ** (attempt - 1)) + random.uniform(0.05, 0.20)
+                    self.limiter.record_rate_limit_hit(delay)
                     logger.warning(
                         f"KIS rate limit hit (HTTP {status_code}, msg_cd={msg_cd}, msg1={msg1}) "
                         f"on {method} {url} (attempt {attempt}/{max_attempts}). Retrying in {delay:.2f}s..."

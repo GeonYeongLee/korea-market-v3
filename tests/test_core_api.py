@@ -60,19 +60,36 @@ def test_settings_dual_environment():
 
 def test_rate_limiter_token_bucket_and_thread_safety():
     reset_rate_limiters()
-    # VTS rate limiter singleton: 1.8 TPS, capacity 1.0
+    # VTS rate limiter singleton: 1.8 TPS, capacity 1.0, sliding <= 2 / 1.10s
     limiter_vts = get_rate_limiter("vts")
     assert limiter_vts is get_rate_limiter("VTS")
     assert limiter_vts.rate == pytest.approx(1.8)
     assert limiter_vts.capacity == pytest.approx(1.0)
+    assert limiter_vts.min_interval_sec == pytest.approx(0.55)
+    assert limiter_vts.min_post_response_sec == pytest.approx(0.35)
+    assert limiter_vts.window_max_calls == 2
 
-    # REAL rate limiter singleton: 12.0 TPS, capacity 2.0, 80ms micro-burst spacing
+    # REAL rate limiter singleton: 7.0 TPS, capacity 1.0, 145ms spacing, 100ms post-response, <= 7 / 1.05s
     limiter_real = get_rate_limiter("real")
     assert limiter_real is get_rate_limiter("REAL")
     assert limiter_real is not limiter_vts
-    assert limiter_real.rate == pytest.approx(12.0)
-    assert limiter_real.capacity == pytest.approx(2.0)
-    assert limiter_real.min_interval_sec == pytest.approx(0.08)
+    assert limiter_real.rate == pytest.approx(7.0)
+    assert limiter_real.capacity == pytest.approx(1.0)
+    assert limiter_real.min_interval_sec == pytest.approx(0.145)
+    assert limiter_real.min_post_response_sec == pytest.approx(0.10)
+    assert limiter_real.window_max_calls == 7
+    assert limiter_real.window_sec == pytest.approx(1.05)
+
+    # Post-response spacing & sliding-window enforcement
+    win_lim = RateLimiter(
+        rate=100.0, capacity=10.0, min_post_response_sec=0.2, window_max_calls=2, window_sec=1.0
+    )
+    assert win_lim._try_acquire(1.0) == 0.0
+    win_lim.record_completion()
+    assert win_lim._try_acquire(1.0) > 0.1  # blocked by min_post_response_sec
+    win_lim._last_complete = 0.0
+    assert win_lim._try_acquire(1.0) == 0.0
+    assert win_lim._try_acquire(1.0) > 0.5  # blocked by sliding window (2 calls in 1.0s)
 
     # Sync + async acquire and thread safety
     limiter = RateLimiter(rate=50.0, capacity=50.0)

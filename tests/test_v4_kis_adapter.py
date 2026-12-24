@@ -532,10 +532,11 @@ def test_rest_client_egw00201_retry_and_psearch_http500_tolerance(caplog) -> Non
     r_ok = _mock_http_resp(200, {"rt_cd": "0", "output": {"stck_prpr": "50000"}})
     with (
         patch.object(client.session, "get", side_effect=[r_egw, r_kor, r_ok]) as m_get,
+        patch.object(client.limiter, "record_rate_limit_hit") as m_rl,
         patch("core.rest_client.time.sleep") as m_sleep,
     ):
         assert client._send_request("GET", f"{client.base_url}/test") is r_ok
-        assert m_get.call_count == 3 and m_sleep.call_count == 2
+        assert m_get.call_count == 3 and m_sleep.call_count == 2 and m_rl.call_count == 2
 
     r_biz = _mock_http_resp(500, {"rt_cd": "1", "msg_cd": "APBK0656", "msg1": "주문가능금액 부족"})
     with (
