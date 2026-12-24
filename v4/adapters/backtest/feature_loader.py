@@ -132,8 +132,9 @@ def populate_features_and_prev_closes(
     prev_60d_high_by_date: dict[str, dict[str, float]] | None = None,
     prev_20d_high_by_date: dict[str, dict[str, float]] | None = None,
     prev_day_stats_by_date: dict[str, dict[str, tuple[float, float]]] | None = None,
+    prev_4d_ret_by_date: dict[str, dict[str, float]] | None = None,
 ) -> None:
-    """Computes strictly causal t-1 ATR20% / ADTO20 / 20d&60d-high / Day-1 features and prev_closes."""
+    """Computes strictly causal t-1 ATR20% / ADTO20 / 20d&60d-high / Day-1 / 4d-ret features and prev_closes."""
     prev_closes_by_date.clear()
     if prev_60d_high_by_date is not None:
         prev_60d_high_by_date.clear()
@@ -141,6 +142,8 @@ def populate_features_and_prev_closes(
         prev_20d_high_by_date.clear()
     if prev_day_stats_by_date is not None:
         prev_day_stats_by_date.clear()
+    if prev_4d_ret_by_date is not None:
+        prev_4d_ret_by_date.clear()
     feature_provider._stock_features_by_date.clear()
     if df.empty:
         feature_provider._sorted_stock_dates = []
@@ -187,6 +190,17 @@ def populate_features_and_prev_closes(
         ):
             if np.isfinite(chg_v) and np.isfinite(to_v) and to_v > 0.0:
                 prev_day_stats_by_date.setdefault(d_str, {})[sym] = (float(chg_v), float(to_v))
+    if prev_4d_ret_by_date is not None and "close" in df.columns:
+        p4d = ((grp["close"].shift(1) / grp["close"].shift(5)) - 1.0) * 100.0
+        p4_df = df[["date_str", "symbol"]].assign(_p4d=p4d).dropna(subset=["_p4d"])
+        for d_str, sym, val in zip(
+            p4_df["date_str"].tolist(),
+            p4_df["symbol"].astype(str).tolist(),
+            p4_df["_p4d"].tolist(),
+            strict=True,
+        ):
+            if np.isfinite(val):
+                prev_4d_ret_by_date.setdefault(d_str, {})[sym] = float(val)
     clean = df.dropna(subset=["prior_atr20_pct", "prior_adto20"])
 
     by_date = feature_provider._stock_features_by_date

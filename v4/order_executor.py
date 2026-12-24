@@ -170,7 +170,16 @@ class OrderExecutor:
         return True
 
     async def cancel_stale_buy_orders(self, now_dt: datetime) -> None:
-        if not self.strategy.allow_overnight or now_dt.time() < time(15, 20):
+        now_t = now_dt.time()
+        if not self.strategy.allow_overnight and time(9, 1) <= now_t < time(15, 20):
+            for pend in self.broker.get_pending_orders():
+                if pend.side == OrderSide.BUY and (
+                    pend.order_id in self._auction_order_ids
+                    or "OPEN_AUCTION" in (pend.tag or "").upper()
+                ):
+                    await self.broker.cancel_order(pend.order_id, symbol=pend.symbol)
+                    await self.drain_order_events()
+        if not self.strategy.allow_overnight or now_t < time(15, 20):
             for pend in self.broker.get_pending_orders():
                 if (
                     pend.side == OrderSide.BUY
@@ -229,6 +238,30 @@ class OrderExecutor:
         # basis (bal.sizing_cash) minus this executor's reserved buy notional.
         avail_cash = max(0.0, bal.sizing_cash - reserved) if bal is not None else None
         override_notional = signal.metadata.get("slot_notional_override")
+        root_broker = getattr(self.broker, "inner", self.broker)
+        other_invested = sum(
+            p.avg_price * p.quantity * p.contract_multiplier
+            for p in root_broker.get_positions().values()
+            if p
+            and p.quantity > 0
+            and p.strategy_id
+            and p.strategy_id != self.strategy.strategy_id
+        )
+        if other_invested > 0.0:
+            fixed_budget_left = max(0.0, self.strategy.total_capital - other_invested - reserved)
+            slot_ref = (
+                float(override_notional)
+                if (override_notional is not None and float(override_notional) > 0.0)
+                else self.strategy.current_slot_notional
+            )
+            if fixed_budget_left < 0.5 * slot_ref:
+                avail_cash = 0.0
+            else:
+                avail_cash = (
+                    min(avail_cash, fixed_budget_left)
+                    if avail_cash is not None
+                    else fixed_budget_left
+                )
         qty = self.strategy.compute_order_quantity(
             signal.collar_cap_price, avail_cash, target_notional=override_notional
         )

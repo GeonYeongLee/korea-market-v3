@@ -49,7 +49,7 @@ def parse_tick_records(tr_id: str, cnt: int, data_str: str, base_dt: datetime) -
         stride = (
             (len(fields) // n_cnt)
             if (len(fields) >= n_cnt * 18 and len(fields) % n_cnt == 0)
-            else 46
+            else 47
         )
         records = [fields[i * stride : (i + 1) * stride] for i in range(n_cnt)]
     else:
@@ -135,7 +135,8 @@ def parse_execution_notice(
 
     fields = payload.split("^")
     sym = ""
-    for idx in (7, 8, 3):
+    # Official H0STCNI0/H0STCNI9 schema: [8]=STCK_SHRN_ISCD ([7]=ODER_COND, [3]=OODER_NO).
+    for idx in (8, 7):
         if idx < len(fields):
             cand = fields[idx].strip().lstrip("A")
             if len(cand) == 6 and cand.isdigit():

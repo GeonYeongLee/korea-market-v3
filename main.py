@@ -227,6 +227,52 @@ def _add_day2_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_open_panic_args(parser: argparse.ArgumentParser) -> None:
+    """Shared open_panic_mr tuning flags for backtest/audit/live subparsers."""
+    parser.add_argument(
+        "--open-p4d-max",
+        type=float,
+        default=-12.0,
+        help="Open-Panic max prior 4-trading-day return %% (default: -12.0)",
+    )
+    parser.add_argument(
+        "--open-gap-max",
+        type=float,
+        default=-6.0,
+        help="Open-Panic max 09:00 opening gap %% (default: -6.0)",
+    )
+    parser.add_argument(
+        "--open-min-adto20",
+        type=float,
+        default=5_000_000_000.0,
+        help="Open-Panic min prior 20-day avg turnover KRW (default: 5,000,000,000)",
+    )
+    parser.add_argument(
+        "--open-hold-minutes",
+        type=int,
+        default=10,
+        help="Open-Panic hold timeout in minutes from 09:00 fill (default: 10 = 09:10)",
+    )
+    parser.add_argument(
+        "--open-slots",
+        type=int,
+        default=2,
+        help="Open-Panic max daily slots with STATIC equal capital split (default: 2)",
+    )
+    parser.add_argument(
+        "--open-sl-pct",
+        type=float,
+        default=0.0,
+        help="Open-Panic optional stop-loss fraction (default: 0.0 = disabled)",
+    )
+    parser.add_argument(
+        "--open-tp-pct",
+        type=float,
+        default=0.0,
+        help="Open-Panic optional take-profit LIMIT fraction (default: 0.0 = disabled)",
+    )
+
+
 def _add_strategy_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--strategy",
@@ -279,6 +325,7 @@ def _add_backtest_args(bt_parser: argparse.ArgumentParser) -> None:
     )
     _add_anchor_args(bt_parser)
     _add_day2_args(bt_parser)
+    _add_open_panic_args(bt_parser)
     bt_parser.add_argument(
         "--anchor-skip-bull-leader", action="store_true", help="Skip BULL_LEADER entries in replay"
     )
@@ -305,6 +352,7 @@ def main() -> None:
         default="pessimistic",
         help="Ambiguity mode to test",
     )
+    _add_open_panic_args(audit_parser)
 
     # review-failures
     subparsers.add_parser("review-failures", help="Show past issues and failure checklist")
@@ -330,6 +378,7 @@ def main() -> None:
     )
     _add_anchor_args(live_parser)
     _add_day2_args(live_parser)
+    _add_open_panic_args(live_parser)
 
     # check-live
     check_parser = subparsers.add_parser("check-live", help="Run pre-flight live readiness checks")

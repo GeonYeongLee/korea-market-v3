@@ -132,7 +132,7 @@ async def handle_minute_pulse(runner: UnifiedTradingRunner, ev: MinutePulseEvent
                     rb(sig.symbol, is_krx_open=cancel_sells, at=ev.dt)
         open_sync_t = shift_from_0900(time(9, 0, 15), runner._market_open_time)
         if (
-            runner.strategy.allow_overnight
+            (runner.strategy.allow_overnight or bool(runner.broker.get_pending_orders()))
             and ev.time >= open_sync_t
             and not runner._post_open_reconciled
             and (runner.broker.get_positions() or runner.broker.get_pending_orders())

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any
 
 from core.rest_client import KISRestClient
@@ -20,6 +20,14 @@ from v4.interfaces import IScreenerPort
 from v4.models import ScreenerCandidate, build_screener_candidate
 
 logger = logging.getLogger("korea_market.v4.adapters.kis.screener")
+
+
+def _signed_vrss(raw_vrss: Any, raw_sign: Any) -> float:
+    """Applies KIS diff sign code (`4`=하한, `5`=하락) when `vrss` arrives unsigned."""
+    vrss = safe_float(raw_vrss)
+    if str(raw_sign or "").strip() in ("4", "5") and vrss > 0.0:
+        return -vrss
+    return vrss
 
 
 class KisScreenerAdapter(IScreenerPort):
@@ -94,6 +102,97 @@ class KisScreenerAdapter(IScreenerPort):
             logger.debug("prev_day_stats fallback failed for %s: %s", symbol, exc, exc_info=True)
         return 0.0, 0.0
 
+    async def _resolve_prev_open_stats(
+        self, symbol: str, features: dict[str, Any], trade_date_str: str
+    ) -> tuple[float, float]:
+        """Returns causal `(prev_4d_ret, prior_adto20)` from features with `get_daily_bars` fallback."""
+        feat = features.get(symbol)
+        p4d = float(getattr(feat, "prev_4d_ret", 0.0)) if feat is not None else 0.0
+        adto = float(getattr(feat, "prior_adto20", 0.0)) if feat is not None else 0.0
+        if p4d != 0.0 and adto > 0.0:
+            return p4d, adto
+        try:
+            bars = await asyncio.to_thread(self.client.get_daily_bars, symbol, 30, "J")
+            rows = sorted(
+                [
+                    (
+                        str(r.get("stck_bsop_date") or "").strip(),
+                        safe_float(r.get("stck_clpr")),
+                        safe_float(r.get("acml_tr_pbmn")),
+                    )
+                    for r in bars
+                ],
+                key=lambda x: x[0],
+                reverse=True,
+            )
+            prior = [r for r in rows if len(r[0]) == 8 and r[0] < trade_date_str and r[1] > 0.0]
+            if p4d == 0.0 and len(prior) >= 5 and prior[4][1] > 0.0:
+                p4d = (prior[0][1] / prior[4][1] - 1.0) * 100.0
+            if adto <= 0.0 and prior:
+                tos = [r[2] for r in prior[:20] if r[2] > 0.0]
+                if tos:
+                    adto = sum(tos) / len(tos)
+        except Exception as exc:
+            logger.debug("prev_open_stats fallback failed for %s: %s", symbol, exc, exc_info=True)
+        return p4d, adto
+
+    async def _scan_preopen_expected_opens(
+        self, as_of: datetime, extra_symbols: set[str] | None
+    ) -> list[ScreenerCandidate]:
+        """Pre-open (08:58~08:59) expected-open scan using `FHKST01010200` `output2`."""
+        if not extra_symbols:
+            return []
+        features = await self.market_data.get_symbol_features(as_of.date())
+        prev_closes = await self.market_data.get_prev_closes(as_of.date())
+        date_str = as_of.strftime("%Y%m%d")
+        out: list[ScreenerCandidate] = []
+        rank_idx = 0
+        for sym in sorted(extra_symbols):
+            if not is_valid_krx_common_stock(sym):
+                continue
+            try:
+                exp = await asyncio.to_thread(self.client.get_expected_open_price, sym, "J")
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                logger.warning("get_expected_open_price(%s, 'J') failed: %s", sym, exc, exc_info=True)
+                continue
+            exp_px = safe_float(exp.get("antc_cnpr"))
+            if exp_px <= 0.0:
+                continue
+            vrss = _signed_vrss(exp.get("antc_cntg_vrss"), exp.get("antc_cntg_vrss_sign"))
+            exp_vol = safe_float(exp.get("antc_vol"))
+            pc = safe_float(exp.get("stck_sdpr"))
+            if pc <= 0.0:
+                pc = float(prev_closes.get(sym, 0.0) or 0.0)
+            if pc <= 0.0 and (exp_px - vrss) > 0.0:
+                pc = exp_px - vrss
+            if pc <= 0.0:
+                try:
+                    q = await asyncio.to_thread(self.client.get_current_price, sym, "J")
+                    pc = safe_float(q.get("stck_sdpr"))
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                    pc = 0.0
+            if pc <= 0.0:
+                continue
+            p4d, adto = await self._resolve_prev_open_stats(sym, features, date_str)
+            rank_idx += 1
+            cand = build_screener_candidate(
+                symbol=sym,
+                as_of=as_of,
+                turnover=max(0.0, exp_px * exp_vol),
+                turnover_rank=rank_idx,
+                day_open=exp_px,
+                day_high=exp_px,
+                day_low=exp_px,
+                current_price=exp_px,
+                prev_close=pc,
+                prev_60d_high=0.0,
+                is_nxt_eligible=self.venue.is_nxt(sym),
+            )
+            cand.metadata["prev_4d_ret"] = p4d
+            cand.metadata["prior_adto20"] = adto
+            out.append(cand)
+        return out
+
     async def _quote_to_candidate(
         self,
         sym: str,
@@ -118,7 +217,7 @@ class KisScreenerAdapter(IScreenerPort):
         cp = safe_float(quote.get("stck_prpr")) or cp_hint
         pc = safe_float(quote.get("stck_sdpr"))
         if pc <= 0.0 and cp > 0.0:
-            vrss = safe_float(quote.get("prdy_vrss"))
+            vrss = _signed_vrss(quote.get("prdy_vrss"), quote.get("prdy_vrss_sign"))
             if (cp - vrss) > 0.0:
                 pc = cp - vrss
         if d_open <= 0.0 or cp <= 0.0 or pc <= 0.0:
@@ -148,6 +247,9 @@ class KisScreenerAdapter(IScreenerPort):
         elif feat is not None:
             cand.metadata["prev_day_change_pct"] = feat.prev_day_change_pct
             cand.metadata["prev_day_turnover"] = feat.prev_day_turnover
+        if feat is not None:
+            cand.metadata["prev_4d_ret"] = feat.prev_4d_ret
+            cand.metadata["prior_adto20"] = feat.prior_adto20
         return cand
 
     async def scan_universe(
@@ -156,6 +258,8 @@ class KisScreenerAdapter(IScreenerPort):
         max_candidates: int = 30,
         extra_symbols: set[str] | None = None,
     ) -> list[ScreenerCandidate]:
+        if as_of.time() < time(9, 0):
+            return await self._scan_preopen_expected_opens(as_of, extra_symbols)
         raw_items = await asyncio.to_thread(
             self.client.get_volume_rank, "0000", "3", "UN", "0000101101"
         )

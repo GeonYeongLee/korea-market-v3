@@ -249,6 +249,19 @@ def test_dry_run_sync_and_reconcile(tmp_path) -> None:
     assert priv_pend.strategy_id == "anchor_overnight"
     assert priv_broker._order_strategy_ids["ord_1"] == "anchor_overnight"
 
+    # 3. `all` profile wires cleanly in live dry-run without errors
+    all_feed = FakeFeed([])
+    all_broker = FakeBroker(initial_capital=10_000_000.0)
+    all_adapters = _make_adapters(
+        clock=AdvancingClock(datetime(2026, 12, 7, 7, 30, 0)),
+        broker=all_broker,
+        feed=all_feed,
+        position_store=FakePositionStore(),
+        logs_dir=str(tmp_path),
+    )
+    asyncio.run(run_v4_live_async(_make_args(strategy="all", dry_run=True), adapters=all_adapters))
+    assert all_feed.started is False
+
 
 def _adapters_with_open_gap_events(
     tmp_path, clock_dt: datetime, *, krx_open_price: float

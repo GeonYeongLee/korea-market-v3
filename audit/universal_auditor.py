@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from rich.table import Table
 
 from audit.intraday_verifier import IntradayStrategyVerifier
+from audit.open_panic_verifier import OpenPanicStrategyVerifier
 from audit.overnight_verifier import ContractCheckResult, OvernightStrategyVerifier
 from v4.strategy.composite import CompositeStrategyV4
 
@@ -71,6 +72,9 @@ class UniversalStrategyAuditor:
             entry_name=strategy.entry.name,
             exit_name=strategy.exit_policy.name,
         )
+        if getattr(strategy, "strategy_id", "") == "open_panic_mr":
+            report.results.extend(OpenPanicStrategyVerifier().run_all_checks(strategy))
+            return report
         if not getattr(strategy, "allow_overnight", False):
             report.results.extend(IntradayStrategyVerifier().run_all_checks(strategy))
             return report

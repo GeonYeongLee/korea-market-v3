@@ -58,6 +58,7 @@ CHECKED_READ_ONLY_APIS = frozenset(
         "inquire_psbl_order",
         "get_current_price",
         "get_orderbook",
+        "get_expected_open_price",
         "get_volume_rank",
         "get_daily_bars",
         "get_today_minute_bars",
@@ -222,6 +223,24 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
     except Exception as e:
         all_ok = False
         results["orderbook"] = {"status": "FAIL", "error": str(e)}
+
+    # 5a-2. Expected Open Price (FHKST01010200 output2 — 08:59 opening-auction scan)
+    t0 = time.time()
+    try:
+        exp = client.get_expected_open_price("005930", market_div="J")
+        t_el = (time.time() - t0) * 1000
+        if not isinstance(exp, dict):
+            raise RuntimeError("Unexpected expected_open_price response type")
+        results["expected_open_price"] = {
+            "status": "PASS",
+            "latency_ms": round(t_el, 1),
+            "antc_cnpr": exp.get("antc_cnpr"),
+            "antc_cntg_vrss": exp.get("antc_cntg_vrss"),
+            "antc_vol": exp.get("antc_vol"),
+        }
+    except Exception as e:
+        all_ok = False
+        results["expected_open_price"] = {"status": "FAIL", "error": str(e)}
 
     # 5b. Daily Bars (FHKST03010100 — 60d-high live fallback for anchor_overnight)
     t0 = time.time()
@@ -592,6 +611,22 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
         checklist.append(("현재가 시세 API (J/UN)", "FAIL", px_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 현재가 시세 API 실패: {px_data.get('error')}")
 
+    exp_data = mkt_res.get("expected_open_price", {})
+    if exp_data.get("status") == "PASS":
+        checklist.append(
+            (
+                "예상체결가 시세 API (J)",
+                "PASS",
+                f"{exp_data.get('latency_ms')}ms (예상가: {exp_data.get('antc_cnpr')})",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] 예상체결가 시세 API (FHKST01010200 output2) 수신 성공 ({exp_data.get('latency_ms')}ms)"
+        )
+    else:
+        checklist.append(("예상체결가 시세 API (J)", "FAIL", exp_data.get("error", "오류")))
+        console.print(f"  [red]✗[/red] 예상체결가 시세 API 실패: {exp_data.get('error')}")
+
     v_data = mkt_res.get("volume_rank", {})
     if v_data.get("status") == "PASS":
         checklist.append(
@@ -742,7 +777,8 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
         Panel.fit(
             f"종합 판정: {status_text}\n"
             f"가동 명령어:\n"
-            f"  - 실전투자 가동 (v4): [bold red]python main.py live --yes[/bold red]",
+            f"  - 3전략 통합 실전 가동 (v4): [bold red]python main.py live --strategy all --yes[/bold red]\n"
+            f"  - 단일/부분 실행 예시      : python main.py live --strategy anchor_overnight --yes",
             border_style="green" if all_passed else "red",
         )
     )

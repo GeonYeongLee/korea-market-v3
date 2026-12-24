@@ -29,6 +29,17 @@ def render_init_banner(
     strat_name = resolve_strategy_name(args)
     if strat_name == "day2_gapdown":
         slots_info = f"Fixed ({int(getattr(args, 'day2_slots', 2) or 2)} slots)"
+    elif strat_name == "open_panic_mr":
+        slots_info = f"Fixed ({int(getattr(args, 'open_slots', 2) or 2)} slots)"
+    elif strat_name == "intraday_combined":
+        o_s = int(getattr(args, "open_slots", 2) or 2)
+        d_s = int(getattr(args, "day2_slots", 2) or 2)
+        slots_info = f"Fixed (open {o_s} / day2 {d_s} slots)"
+    elif strat_name == "all":
+        a_s = int(getattr(args, "anchor_slots", 2) or 2)
+        o_s = int(getattr(args, "open_slots", 2) or 2)
+        d_s = int(getattr(args, "day2_slots", 2) or 2)
+        slots_info = f"Fixed (anchor {a_s} / open {o_s} / day2 {d_s} slots)"
     elif strat_name == "combined":
         a_s = int(getattr(args, "anchor_slots", 2) or 2)
         d_s = int(getattr(args, "day2_slots", 2) or 2)

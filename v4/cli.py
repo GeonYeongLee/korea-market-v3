@@ -80,6 +80,9 @@ def build_v4_coordinator(
         else None
     )
 
+    preopen_times = [
+        s.scanner.start_time for s in strategies if s.scanner.start_time < time(9, 0)
+    ]
     coord_ref: list[PortfolioCoordinator] = []
     feed = BacktestTickFeed(
         data_dir=data_dir,
@@ -95,6 +98,7 @@ def build_v4_coordinator(
         enable_premarket=any(s.enable_premarket for s in strategies),
         preserve_protected_across_days=has_overnight,
         close_price_fallback_fn=None,
+        preopen_scan_time=min(preopen_times) if preopen_times else None,
         execution_mode=execution_mode,
     )
 

@@ -43,6 +43,7 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
         enable_premarket: bool = False,
         preserve_protected_across_days: bool = False,
         close_price_fallback_fn: Callable[[date, str], float] | None = None,
+        preopen_scan_time: time | None = None,
     ) -> None:
         self.data_dir = resolve_data_dir(data_dir)
         self.start_date = parse_date_arg(start_date)
@@ -60,6 +61,7 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
         self.enable_premarket = bool(enable_premarket)
         self.preserve_protected_across_days = bool(preserve_protected_across_days)
         self.close_price_fallback_fn = close_price_fallback_fn
+        self.preopen_scan_time = preopen_scan_time
 
         self._subscriptions: OrderedDict[str, bool | None] = OrderedDict()
         self._stopped: bool = False
@@ -111,6 +113,16 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
         """Events emitted for one subscribed symbol-minute (hook for the tick feed subclass)."""
         raise NotImplementedError
 
+    def _day_start_time(self, m_open: time, has_carried: bool) -> time:
+        start_t = (
+            time(8, 0)
+            if (self.enable_premarket and m_open == time(9, 0) and has_carried)
+            else m_open
+        )
+        if self.preopen_scan_time is not None and self.preopen_scan_time < m_open:
+            return min(start_t, self.preopen_scan_time)
+        return start_t
+
     async def stream_events(
         self, start_date: date | None = None, end_date: date | None = None
     ) -> AsyncIterator[MarketEvent]:
@@ -157,11 +169,7 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
                 if self.preserve_protected_across_days and self.protected_symbols_fn
                 else False
             )
-            start_t = (
-                time(8, 0)
-                if (self.enable_premarket and m_open == time(9, 0) and has_carried)
-                else m_open
-            )
+            start_t = self._day_start_time(m_open, has_carried)
 
             cur_dt = datetime.combine(d, start_t)
             end_dt = datetime.combine(d, m_close)
@@ -182,12 +190,16 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
                     self.condition_emulator.advance_minute(day_idx, cur_dt - timedelta(minutes=1))
 
                 cur_t = cur_dt.time()
+                in_preopen_scan = (
+                    self.preopen_scan_time is not None
+                    and self.preopen_scan_time <= cur_t < m_open
+                )
                 in_scan = m_open <= cur_t <= eff_scan_end
                 has_active = bool(self._subscriptions)
                 in_auction = cur_t >= close_auction_start
                 is_end = cur_t >= m_close
 
-                if in_scan or has_active or in_auction:
+                if in_preopen_scan or in_scan or has_active or in_auction:
                     emitted_any = True
                     yield MinutePulseEvent(
                         dt=cur_dt, is_minute_boundary=True, is_session_end=is_end

@@ -171,6 +171,8 @@ def _extract_ccld_fields(rec: dict[str, Any]) -> dict[str, Any]:
     org_no = str(
         rec.get("ord_gno_brno")
         or rec.get("ORD_GNO_BRNO")
+        or rec.get("ord_orgno")
+        or rec.get("ORD_ORGNO")
         or rec.get("krx_fwdg_ord_orgno")
         or rec.get("KRX_FWDG_ORD_ORGNO")
         or ""
@@ -200,7 +202,8 @@ def _extract_ccld_fields(rec: dict[str, Any]) -> dict[str, Any]:
         ),
         "rmn_qty": rmn_qty,
         "exchange": str(
-            rec.get("excg_id_dvsn_cd")
+            rec.get("excg_id_dvsn_Cd")
+            or rec.get("excg_id_dvsn_cd")
             or rec.get("EXCG_ID_DVSN_CD")
             or rec.get("ord_excg_id_dvsn_cd")
             or ""

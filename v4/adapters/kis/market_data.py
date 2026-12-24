@@ -85,6 +85,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         self._prev_60d_highs: dict[str, float] = {}
         self._prev_20d_highs: dict[str, float] = {}
         self._prev_day_stats: dict[str, tuple[float, float]] = {}
+        self._prev_4d_rets: dict[str, float] = {}
 
     def _check_parquet_staleness(self, d: date) -> bool:
         """Returns True if daily parquet max date is older than expected prior weekday; logs WARNING."""
@@ -173,6 +174,16 @@ class KisMarketDataAdapter(IMarketDataPort):
                                 if math.isfinite(chg_val):
                                     parsed_stats[str(sym)] = (chg_val, to_val)
                             self._prev_day_stats = parsed_stats
+                    if "symbol" in df.columns and "close" in df.columns:
+                        df_c = df.sort_values(["symbol", "date"])
+                        parsed_p4d: dict[str, float] = {}
+                        for sym, s in df_c.groupby("symbol", sort=False)["close"]:
+                            vals = s.dropna().tail(5)
+                            if len(vals) >= 5:
+                                c0, c1 = float(vals.iloc[0]), float(vals.iloc[-1])
+                                if math.isfinite(c0) and math.isfinite(c1) and c0 > 0.0 and c1 > 0.0:
+                                    parsed_p4d[str(sym)] = (c1 / c0 - 1.0) * 100.0
+                        self._prev_4d_rets = parsed_p4d
             except Exception as exc:
                 logger.warning(
                     f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}",
@@ -224,6 +235,7 @@ class KisMarketDataAdapter(IMarketDataPort):
                 prev_day_turnover=(
                     self._prev_day_stats.get(sym, (0.0, 0.0))[1] if include_h60 else 0.0
                 ),
+                prev_4d_ret=(self._prev_4d_rets.get(sym, 0.0) if include_h60 else 0.0),
             )
             for sym, f in dyn_feats.items()
         }

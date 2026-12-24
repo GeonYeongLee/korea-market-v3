@@ -87,7 +87,51 @@ class BacktestScreenerAdapter(IScreenerPort):
         if feat is not None:
             cand.metadata["prev_day_change_pct"] = float(getattr(feat, "prev_day_change_pct", 0.0))
             cand.metadata["prev_day_turnover"] = float(getattr(feat, "prev_day_turnover", 0.0))
+            cand.metadata["prev_4d_ret"] = float(getattr(feat, "prev_4d_ret", 0.0))
+            cand.metadata["prior_adto20"] = float(getattr(feat, "prior_adto20", 0.0))
         return cand
+
+    async def _scan_preopen_opens(
+        self,
+        day_idx: DayBarIndex,
+        as_of: datetime,
+        extra_key: frozenset[str],
+    ) -> list[ScreenerCandidate]:
+        """Causal pre-open opening-auction scan exposing ONLY the `m_open` bar's `open` price."""
+        if not extra_key:
+            return []
+        m_open = day_idx.market_open_time
+        open_dt = datetime.combine(as_of.date(), m_open)
+        start_i, end_i = day_idx.get_minute_range(open_dt)
+        if end_i <= start_i:
+            return []
+        prev_closes = await self.market_data.get_prev_closes(as_of.date())
+        features = await self.market_data.get_symbol_features(as_of.date())
+        seen_open: dict[str, float] = {}
+        for i in range(start_i, end_i):
+            if day_idx.is_pms[i] or day_idx.dts[i].time() != m_open:
+                continue
+            sym = day_idx.syms[i]
+            if sym not in extra_key or sym in seen_open:
+                continue
+            o = day_idx.opens[i]
+            if day_idx.vols[i] > 0 and o > 0.0:
+                seen_open[sym] = o
+        out: list[ScreenerCandidate] = []
+        rank_idx = 0
+        for sym in sorted(extra_key):
+            o = seen_open.get(sym, 0.0)
+            pc = prev_closes.get(sym, 0.0)
+            if o <= 0.0 or pc <= 0.0 or not is_valid_krx_common_stock(sym, self._name_map.get(sym, "")):
+                continue
+            rank_idx += 1
+            px_map = {sym: o}
+            out.append(
+                self._build_cand(
+                    sym, as_of, 0.0, rank_idx, px_map, px_map, px_map, px_map, prev_closes, features
+                )
+            )
+        return out
 
     async def scan_universe(
         self,
@@ -108,6 +152,12 @@ class BacktestScreenerAdapter(IScreenerPort):
             day_idx = self.day_store.get_or_load(day_dir, d)
         if not day_idx.sorted_minutes:
             return []
+
+        if as_of.time() < day_idx.market_open_time:
+            out = await self._scan_preopen_opens(day_idx, as_of, extra_key)
+            self._last_scan_key = cache_key
+            self._last_scan_result = [replace(c, metadata=dict(c.metadata)) for c in out]
+            return out
 
         end_row = self._find_cutoff_row(day_idx, as_of)
         if end_row <= 0:

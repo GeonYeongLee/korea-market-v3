@@ -99,6 +99,7 @@ class SymbolFeatures:
     prev_20d_high: float = 0.0
     prev_day_change_pct: float = 0.0
     prev_day_turnover: float = 0.0
+    prev_4d_ret: float = 0.0
 
 
 @dataclass(slots=True)

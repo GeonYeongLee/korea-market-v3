@@ -17,8 +17,18 @@ from v4.strategy.composite import CompositeStrategyV4
 from v4.strategy.day2_entry import Day2GapDownEntryV4
 from v4.strategy.day2_exit import Day2GapDownExitV4
 from v4.strategy.day2_scanner import Day2GapDownScannerV4
+from v4.strategy.open_panic_entry import OpenPanicEntryV4
+from v4.strategy.open_panic_exit import OpenPanicExitV4
+from v4.strategy.open_panic_scanner import OpenPanicScannerV4
 
-STRATEGY_PROFILES = ("anchor_overnight", "day2_gapdown", "combined")
+STRATEGY_PROFILES = (
+    "anchor_overnight",
+    "day2_gapdown",
+    "open_panic_mr",
+    "combined",
+    "intraday_combined",
+    "all",
+)
 
 
 def resolve_strategy_name(args: argparse.Namespace) -> str:
@@ -125,6 +135,49 @@ def build_anchor_overnight_strategy(
     )
 
 
+def build_open_panic_mr_strategy(
+    args: argparse.Namespace,
+    execution_mode: ExecutionMode,
+) -> CompositeStrategyV4:
+    slots = max(1, int(getattr(args, "open_slots", 2) or 2))
+    max_p4d = float(getattr(args, "open_p4d_max", -12.0))
+    max_gap = float(getattr(args, "open_gap_max", -6.0))
+    min_adto20 = float(getattr(args, "open_min_adto20", 5_000_000_000.0))
+    hold_minutes = max(1, int(getattr(args, "open_hold_minutes", 10)))
+    sl_pct = max(0.0, float(getattr(args, "open_sl_pct", 0.0)))
+    tp_pct = max(0.0, float(getattr(args, "open_tp_pct", 0.0)))
+    return CompositeStrategyV4(
+        scanner=OpenPanicScannerV4(
+            scan_time=time(8, 59),
+            max_prev_4d_ret=max_p4d,
+            min_prior_adto20=min_adto20,
+            max_opening_gap_pct=max_gap,
+            min_price=2_000.0,
+            max_universe_size=slots,
+            skip_late_open=True,
+            execution_mode=execution_mode,
+        ),
+        entry=OpenPanicEntryV4(scan_time=time(8, 59), collar_cap_pct=0.015),
+        exit_policy=OpenPanicExitV4(
+            hold_minutes=hold_minutes,
+            hard_timeout=time(9, 14),
+            sl_pct=sl_pct,
+            tp_pct=tp_pct,
+            execution_mode=execution_mode,
+        ),
+        total_capital=float(getattr(args, "capital", 10_000_000.0)),
+        max_daily_positions=slots,
+        base_slots=slots,
+        dynamic_slots=False,
+        execution_mode=execution_mode,
+        name="Composite_open_panic_mr_v4",
+        strategy_id="open_panic_mr",
+        allow_overnight=False,
+        enable_premarket=False,
+        market_rules=KrxEquityMarketRules(),
+    )
+
+
 def build_v4_strategies(
     args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic"
 ) -> list[CompositeStrategyV4]:
@@ -132,6 +185,19 @@ def build_v4_strategies(
     profile = resolve_strategy_name(args)
     if profile == "day2_gapdown":
         return [build_day2_gapdown_strategy(args, execution_mode)]
+    if profile == "open_panic_mr":
+        return [build_open_panic_mr_strategy(args, execution_mode)]
+    if profile == "intraday_combined":
+        return [
+            build_open_panic_mr_strategy(args, execution_mode),
+            build_day2_gapdown_strategy(args, execution_mode),
+        ]
+    if profile == "all":
+        return [
+            build_anchor_overnight_strategy(args, execution_mode),
+            build_open_panic_mr_strategy(args, execution_mode),
+            build_day2_gapdown_strategy(args, execution_mode),
+        ]
     if profile == "combined":
         return [
             build_anchor_overnight_strategy(args, execution_mode),

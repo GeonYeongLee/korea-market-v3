@@ -295,6 +295,29 @@ REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
         verify_result=lambda res: _assert(res["askp1"] == "76000" and res["bidp1"] == "75900"),
     ),
     RestContractCase(
+        name="get_expected_open_price",
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.get_expected_open_price("005930", market_div="J")
+        ),
+        mock_payload={
+            "rt_cd": "0",
+            "output2": {
+                "stck_sdpr": "79000",
+                "antc_cnpr": "74000",
+                "antc_cntg_vrss": "-5000",
+                "antc_cntg_vrss_sign": "5",
+                "antc_vol": "12000",
+            },
+        },
+        verify_result=lambda res: _assert(
+            res["stck_sdpr"] == "79000"
+            and res["antc_cnpr"] == "74000"
+            and res["antc_cntg_vrss"] == "-5000"
+            and res["antc_cntg_vrss_sign"] == "5"
+            and res["antc_vol"] == "12000"
+        ),
+    ),
+    RestContractCase(
         name="get_daily_bars",
         invoke=lambda env, _: _invoke_client(
             env, lambda c: c.get_daily_bars("005930", days=90, market_div="J")
@@ -697,6 +720,23 @@ def test_ws_control_frames_tick_power_and_aes_cni_decryption() -> None:
     )
     parsed_timed = parse_execution_notice("1", _enc(fill_with_time), key, iv)
     assert parsed_timed is not None and parsed_timed["exec_time"] == "090700"
+
+    # Official H0STCNI0 schema: [8]=STCK_SHRN_ISCD takes precedence over numeric [7]=ODER_COND
+    fill_idx8 = "^".join(
+        [
+            "cust", "6781872601", "0001236", "000999", "02", "0", "0",
+            "000001", "005930", "10", "75000", "090800", "0", "2",
+        ]
+    )
+    parsed_idx8 = parse_execution_notice("1", _enc(fill_idx8), key, iv)
+    assert parsed_idx8 is not None and parsed_idx8["symbol"] == "005930"
+
+    # Official TTTC0081R mixed-case `excg_id_dvsn_Cd` and `ord_orgno` key extraction
+    from v4.adapters.kis.broker_orders import extract_ccld_exchanges, extract_ccld_org_nos
+
+    ccld_rows = [{"odno": "0001236", "pdno": "005930", "ord_orgno": "06010", "excg_id_dvsn_Cd": "SOR"}]
+    assert extract_ccld_org_nos(ccld_rows) == {"0001236": "06010"}
+    assert extract_ccld_exchanges(ccld_rows) == {"0001236": "SOR"}
 
     ack_only = "^".join(
         [

@@ -65,7 +65,16 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
             runner._screener_ran_today = True
         return
     bal = runner.broker.get_balance()
-    runner.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
+    root_broker = getattr(runner.broker, "inner", runner.broker)
+    other_invested = sum(
+        p.avg_price * p.quantity * p.contract_multiplier
+        for p in root_broker.get_positions().values()
+        if p and p.quantity > 0 and p.strategy_id and p.strategy_id != runner.strategy.strategy_id
+    )
+    if other_invested > 0.0 and bal is not None:
+        runner.strategy.refresh_effective_capital(bal.sizing_cash + other_invested)
+    else:
+        runner.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
     planned = runner.strategy.plan_screener_entries(raw_candidates, ev.dt)
     if not planned:
         runner.audit_sink.emit("SCREENER_EMPTY", ev.dt, count=len(raw_candidates))
@@ -77,9 +86,13 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         if runner.strategy.is_daily_trading_completed or runner.risk_guard.is_circuit_broken:
             break
         existing = runner.broker.get_position(cand.symbol)
-        if cand.symbol in runner.strategy._pending_buy_symbols or (
-            existing and existing.quantity > 0
+        root_existing = root_broker.get_position(cand.symbol)
+        if (
+            cand.symbol in runner.strategy._pending_buy_symbols
+            or (existing and existing.quantity > 0)
+            or (root_existing and root_existing.quantity > 0)
         ):
+            runner.strategy.entry.rollback_entered_symbol(cand.symbol)
             continue
         feat = runner._day_features.get(cand.symbol)
         is_nxt = (

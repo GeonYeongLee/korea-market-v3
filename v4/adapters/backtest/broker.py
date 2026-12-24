@@ -274,22 +274,77 @@ class BacktestBrokerAdapter(IBrokerPort):
             )
             self._execute_sell(oid, req, pos, exec_price, ev_dt, submitted_at, "FILLED_OPEN_AUCTION")
 
+    def _fill_pending_open_auction_buy(
+        self, symbol: str, open_px: float, ev_dt: datetime
+    ) -> None:
+        if ev_dt.time() >= time(12, 0):
+            return
+        matched_ids = [
+            oid
+            for oid, (req, _) in self._pending_reqs.items()
+            if req.symbol == symbol
+            and req.is_auction
+            and req.side == OrderSide.BUY
+            and (
+                (pend := self.pending_orders.get(oid)) is not None
+                and pend.message == "PENDING_OPEN_AUCTION"
+            )
+        ]
+        for oid in matched_ids:
+            req, res_cost = self._pending_reqs.pop(oid)
+            pend_ev = self.pending_orders.pop(oid, None)
+            self._reserved_cash = (
+                0.0 if not self._pending_reqs else max(0.0, self._reserved_cash - res_cost)
+            )
+            collar_cap = float(req.price or 0.0)
+            submitted_at = pend_ev.submitted_at if pend_ev and pend_ev.submitted_at else ev_dt
+            if collar_cap > 0.0 and open_px > collar_cap:
+                self._emit_event(
+                    OrderEvent(
+                        order_id=oid,
+                        symbol=req.symbol,
+                        side=req.side,
+                        status=OrderStatus.CANCELLED,
+                        requested_price=collar_cap,
+                        requested_quantity=req.quantity,
+                        dt=ev_dt,
+                        submitted_at=submitted_at,
+                        client_order_id=req.client_order_id,
+                        message="COLLAR_CAP_EXCEEDED",
+                        tag=req.tag,
+                        strategy_id=req.strategy_id,
+                    )
+                )
+                continue
+            exec_price = self.market_rules.round_price(
+                open_px * (1.0 + self.auction_slippage_rate), side="BUY", round_mode="ceil"
+            )
+            self._fill_buy(oid, req, exec_price, ev_dt, submitted_at, "FILLED_OPEN_AUCTION")
+
     def _try_fill_pending_open_auction_tick(self, tick: TickEvent) -> None:
         open_px = (
             tick.krx_day_open
             if tick.krx_day_open > 0.0
             else (tick.day_open if tick.day_open > 0.0 else tick.price)
         )
+        self._fill_pending_open_auction_buy(tick.symbol, open_px, tick.dt)
         self._fill_pending_open_auction_sell(tick.symbol, open_px, tick.dt)
 
     def _try_fill_pending_open_auction_bar(self, bar: MinuteBar) -> None:
+        self._fill_pending_open_auction_buy(bar.symbol, bar.open, bar.dt)
         self._fill_pending_open_auction_sell(bar.symbol, bar.open, bar.dt)
 
     def _try_fill_pending_auction_orders(self, bar: MinuteBar) -> None:
         matched_ids = [
             oid
             for oid, (req, _) in self._pending_reqs.items()
-            if req.symbol == bar.symbol and req.is_auction and req.side == OrderSide.BUY
+            if req.symbol == bar.symbol
+            and req.is_auction
+            and req.side == OrderSide.BUY
+            and (
+                (pend := self.pending_orders.get(oid)) is None
+                or pend.message != "PENDING_OPEN_AUCTION"
+            )
         ]
         for oid in matched_ids:
             req, res_cost = self._pending_reqs.pop(oid)
@@ -345,6 +400,9 @@ class BacktestBrokerAdapter(IBrokerPort):
             if (self.cash - self._reserved_cash) < res_cost:
                 return self._reject(oid, req, ev_dt, "REJECTED_INSUFFICIENT_FUNDS")
             self._reserved_cash += res_cost
+            auction_msg = (
+                "PENDING_OPEN_AUCTION" if ev_dt.time() < time(12, 0) else "PENDING_CLOSE_AUCTION"
+            )
             ev = OrderEvent(
                 order_id=oid,
                 symbol=req.symbol,
@@ -356,7 +414,7 @@ class BacktestBrokerAdapter(IBrokerPort):
                 dt=ev_dt,
                 submitted_at=ev_dt,
                 client_order_id=req.client_order_id,
-                message="PENDING_CLOSE_AUCTION",
+                message=auction_msg,
                 tag=req.tag,
                 strategy_id=req.strategy_id,
             )

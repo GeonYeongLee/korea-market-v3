@@ -59,6 +59,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._prev_60d_high_by_date: dict[str, dict[str, float]] = {}
         self._prev_20d_high_by_date: dict[str, dict[str, float]] = {}
         self._prev_day_stats_by_date: dict[str, dict[str, tuple[float, float]]] = {}
+        self._prev_4d_ret_by_date: dict[str, dict[str, float]] = {}
         self._last_feat_date: date | None = None
         self._last_feat_dict: dict[str, SymbolFeatures] | None = None
         self._session_bounds: dict[date, tuple[time, time]] = {}
@@ -142,6 +143,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
             self._prev_60d_high_by_date,
             self._prev_20d_high_by_date,
             self._prev_day_stats_by_date,
+            self._prev_4d_ret_by_date,
         )
         self._last_feat_date = None
         self._last_feat_dict = None
@@ -194,6 +196,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         prev_60d_highs = self._prev_60d_high_by_date.get(d_str, {})
         prev_20d_highs = self._prev_20d_high_by_date.get(d_str, {})
         prev_day_stats = self._prev_day_stats_by_date.get(d_str, {})
+        prev_4d_rets = self._prev_4d_ret_by_date.get(d_str, {})
         nxt = self.nxt_symbols
 
         out: dict[str, SymbolFeatures] = {}
@@ -210,6 +213,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
                 prev_20d_high=prev_20d_highs.get(sym, 0.0),
                 prev_day_change_pct=p_chg,
                 prev_day_turnover=p_to,
+                prev_4d_ret=float(prev_4d_rets.get(sym, 0.0)),
             )
         self._last_feat_date = d
         self._last_feat_dict = out
