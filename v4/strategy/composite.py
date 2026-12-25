@@ -316,7 +316,12 @@ class CompositeStrategyV4:
         elif event.side == OrderSide.SELL and event.status == OrderStatus.PARTIALLY_FILLED:
             rb = getattr(self.exit_policy, "rollback_live_exit", None)
             if callable(rb):
-                rb(event.symbol, at=event.dt)
+                tag_u = (event.tag or "").upper()
+                rb(
+                    event.symbol,
+                    is_krx_open=("KRX_OPEN" in tag_u or "KRX_FALLBACK" in tag_u),
+                    at=event.dt,
+                )
 
     def _apply_buy_fill_to_position(self, position: Position, event: OrderEvent) -> None:
         ref_bar = self._pending_ref_bars.get(event.symbol)

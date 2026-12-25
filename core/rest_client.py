@@ -369,6 +369,14 @@ class KISRestClient:
         resp = self._send_request("GET", url, headers=headers, params=params, timeout=5)
         resp.raise_for_status()
         data = resp.json()
+        if str(data.get("rt_cd", "0")) != "0":
+            logger.warning(
+                "get_index_daily_bars(%s) KIS error: rt_cd=%s msg=%s",
+                index_code,
+                data.get("rt_cd"),
+                data.get("msg1"),
+            )
+            return []
         return data.get("output2") or []
 
     def get_today_minute_bars(

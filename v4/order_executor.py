@@ -239,16 +239,21 @@ class OrderExecutor:
         avail_cash = max(0.0, bal.sizing_cash - reserved) if bal is not None else None
         override_notional = signal.metadata.get("slot_notional_override")
         root_broker = getattr(self.broker, "inner", self.broker)
-        other_invested = sum(
+        total_invested = sum(
             p.avg_price * p.quantity * p.contract_multiplier
             for p in root_broker.get_positions().values()
-            if p
-            and p.quantity > 0
-            and p.strategy_id
-            and p.strategy_id != self.strategy.strategy_id
+            if p and p.quantity > 0
         )
-        if other_invested > 0.0:
-            fixed_budget_left = max(0.0, self.strategy.total_capital - other_invested - reserved)
+        other_pending_buy = sum(
+            float(o.requested_price or 0.0)
+            * int(o.unfilled_quantity or o.requested_quantity or 0)
+            * self.strategy.market_rules.contract_multiplier
+            for o in root_broker.get_pending_orders()
+            if o.side == OrderSide.BUY and o.order_id not in self._reserved_buy_notional
+        )
+        total_committed = total_invested + reserved + other_pending_buy
+        if total_committed > 0.0:
+            fixed_budget_left = max(0.0, self.strategy.total_capital - total_committed)
             slot_ref = (
                 float(override_notional)
                 if (override_notional is not None and float(override_notional) > 0.0)

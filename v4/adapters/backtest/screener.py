@@ -112,7 +112,6 @@ class BacktestScreenerAdapter(IScreenerPort):
         pm_high: dict[str, float] = {}
         pm_low: dict[str, float] = {}
         pm_close: dict[str, float] = {}
-        t_0800 = time(8, 0)
         for i in range(end_row):
             if not day_idx.is_pms[i]:
                 continue
@@ -121,7 +120,7 @@ class BacktestScreenerAdapter(IScreenerPort):
             o, h, lo, c = day_idx.opens[i], day_idx.highs[i], day_idx.lows[i], day_idx.closes[i]
             if o <= 0.0 or c <= 0.0:
                 continue
-            if day_idx.dts[i].time() == t_0800 and sym not in pm_open:
+            if sym not in pm_open:
                 pm_open[sym] = o
             if sym not in pm_high:
                 pm_high[sym] = h if h > 0.0 else max(o, c)

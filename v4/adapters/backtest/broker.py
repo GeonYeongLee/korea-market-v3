@@ -72,6 +72,7 @@ class BacktestBrokerAdapter(IBrokerPort):
         self._pending_reqs: dict[str, tuple[OrderRequest, float]] = {}
         self._reserved_cash: float = 0.0
         self.latest_prices: dict[str, float] = {}
+        self._latest_price_dts: dict[str, datetime] = {}
         self._latest_trade_ticks: dict[str, TickEvent] = {}
         self._latest_regular_trade_ticks: dict[str, TickEvent] = {}
         self._latest_regular_bar_date: dict[str, date] = {}
@@ -132,6 +133,7 @@ class BacktestBrokerAdapter(IBrokerPort):
         if is_reg_trade:
             self._latest_regular_trade_ticks[tick.symbol] = tick
         self.latest_prices[tick.symbol] = tick.price
+        self._latest_price_dts[tick.symbol] = tick.dt
         self.current_dt = tick.dt
         update_position_mtm(self.positions, tick.symbol, tick.price)
         if is_reg_trade and self._pending_reqs:
@@ -189,6 +191,7 @@ class BacktestBrokerAdapter(IBrokerPort):
 
     def on_bar(self, bar: MinuteBar) -> None:
         self.latest_prices[bar.symbol] = bar.close
+        self._latest_price_dts[bar.symbol] = bar.dt
         self.current_dt = bar.dt
         update_position_mtm(self.positions, bar.symbol, bar.close, high=bar.high, low=bar.low)
         if not bar.is_premarket and bar.volume > 0 and bar.open > 0.0:
@@ -491,17 +494,30 @@ class BacktestBrokerAdapter(IBrokerPort):
             )
             else 0.0
         )
-        last_px = self.latest_prices.get(req.symbol, 0.0)
+        last_px_dt = self._latest_price_dts.get(req.symbol)
+        has_fresh_px = (
+            last_px_dt is not None
+            and last_px_dt.date() == ev_dt.date()
+            and last_px_dt <= ev_dt
+        )
+        last_px = self.latest_prices.get(req.symbol, 0.0) if has_fresh_px else 0.0
 
         if req.side == OrderSide.BUY:
-            if touch_px > 0.0 and last_px > touch_px:
-                comm, _ = self.market_rules.compute_fees(
-                    OrderSide.BUY, touch_px, req.quantity, venue=req.exchange or ""
+            if touch_px > 0.0:
+                if last_px <= 0.0 or last_px > touch_px:
+                    comm, _ = self.market_rules.compute_fees(
+                        OrderSide.BUY, touch_px, req.quantity, venue=req.exchange or ""
+                    )
+                    res_cost = self.market_rules.notional_value(touch_px, req.quantity) + comm
+                    if (self.cash - self._reserved_cash) < res_cost:
+                        return self._reject(oid, req, ev_dt, "REJECTED_INSUFFICIENT_FUNDS")
+                    return self._rest_touch_order(oid, req, ev_dt, res_cost)
+                # Marketable LIMIT BUY: never fills above the limit price (`touch_px`).
+                slipped = self.market_rules.round_price(
+                    last_px * (1.0 + self.slippage_rate), side="BUY", round_mode="ceil"
                 )
-                res_cost = self.market_rules.notional_value(touch_px, req.quantity) + comm
-                if (self.cash - self._reserved_cash) < res_cost:
-                    return self._reject(oid, req, ev_dt, "REJECTED_INSUFFICIENT_FUNDS")
-                return self._rest_touch_order(oid, req, ev_dt, res_cost)
+                exec_price = min(touch_px, slipped)
+                return self._fill_buy(oid, req, exec_price, ev_dt, ev_dt, "FILLED")
             exec_price = self.market_rules.round_price(
                 base_price * (1.0 + self.slippage_rate), side="BUY", round_mode="ceil"
             )
@@ -511,7 +527,7 @@ class BacktestBrokerAdapter(IBrokerPort):
         if pos is None or pos.quantity <= 0:
             return self._reject(oid, req, ev_dt, "REJECTED_NO_POSITION")
         if touch_px > 0.0:
-            if 0.0 < last_px < touch_px:
+            if last_px <= 0.0 or last_px < touch_px:
                 return self._rest_touch_order(oid, req, ev_dt, 0.0)
             # Marketable limit sell: fills at the limit itself (no slippage on a limit).
             return self._execute_sell(oid, req, pos, touch_px, ev_dt, ev_dt, "FILLED")

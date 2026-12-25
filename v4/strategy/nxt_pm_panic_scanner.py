@@ -1,7 +1,7 @@
 """
 NXT Premarket Open-Panic Mean-Reversion Scanner (`FAM_A`, v4 Lego Block).
 Selects NXT-eligible stocks at `08:02` with `pm_open >= 2,000 KRW`,
-`-35% < pm_gap <= -5%`, and `08:00~08:01` cumulative turnover >= 200M KRW.
+`-35% < pm_gap <= -6%`, and `08:00~08:01` cumulative turnover >= 200M KRW.
 Pure sync, Zero-I/O DIP compliant (<= 300 lines).
 """
 

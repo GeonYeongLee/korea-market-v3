@@ -18,7 +18,17 @@ from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex
 from v4.adapters.backtest.screener import BacktestScreenerAdapter
 from v4.adapters.kis.market_data import KisMarketDataAdapter
 from v4.adapters.kis.screener import KisScreenerAdapter
-from v4.models import EntrySignal, OrderType, Position, SessionSchedule, SymbolFeatures
+from v4.models import (
+    EntrySignal,
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    Position,
+    SessionSchedule,
+    SymbolFeatures,
+    TickEvent,
+)
 from v4.order_executor import OrderExecutor
 from v4.portfolio_coordinator import ScopedBrokerAdapter
 from v4.risk import DailyRiskGuard
@@ -120,6 +130,7 @@ def test_kis_market_data_prev_ks_trend_and_screeners() -> None:
         assert sched.prev_ks_trend == pytest.approx(0.01, rel=1e-4)
 
         # KisScreenerAdapter premarket NX scan (08:02, 4 price-band calls -> up to 120)
+        # Gap-down rebounder ("000660" prdy_ctrt == -1.0) must NOT be dropped before quote check
         client.get_volume_rank.side_effect = [
             [{"mksc_shrn_iscd": "005930", "hts_kor_isnm": "삼성전자", "acml_tr_pbmn": "300000000", "prdy_ctrt": "-6.5"}],
             [{"mksc_shrn_iscd": "000660", "hts_kor_isnm": "SK하이닉스", "acml_tr_pbmn": "250000000", "prdy_ctrt": "-1.0"}],
@@ -138,25 +149,55 @@ def test_kis_market_data_prev_ks_trend_and_screeners() -> None:
         mdata.get_symbol_features = _feats
         screener = KisScreenerAdapter(client=client, market_data=mdata, venue=mdata.venue)
         pm_cands = await screener.scan_universe(datetime(2026, 11, 23, 8, 2), max_candidates=120)
-        assert [c.symbol for c in pm_cands] == ["005930"]
+        assert [c.symbol for c in pm_cands] == ["005930", "000660"]
         assert pm_cands[0].is_nxt_eligible is True and pm_cands[0].turnover == 320_000_000.0
 
-        # KisScreenerAdapter regular Top-100 KRX scan (09:02) skips NXT & preserves rank
+        # KisScreenerAdapter regular Top-100 KRX scan (09:02):
+        # - skips NXT master AND feat.is_prev_nxt_active=True
+        # - skips resolve_h60 (no 90d get_daily_bars) and skips 15d fallback if gap > -3.5%
+        client.get_daily_bars.reset_mock()
         client.get_volume_rank.side_effect = [
             [
                 {"mksc_shrn_iscd": "005930", "hts_kor_isnm": "삼성전자", "acml_tr_pbmn": "900000000", "prdy_ctrt": "-5.0"},
+                {"mksc_shrn_iscd": "001230", "hts_kor_isnm": "전일NXT활성", "acml_tr_pbmn": "700000000", "prdy_ctrt": "-5.0"},
                 {"mksc_shrn_iscd": "004090", "hts_kor_isnm": "한국석유", "acml_tr_pbmn": "500000000", "prdy_ctrt": "-5.0"},
             ],
             [], [], [],
         ]
 
         async def _feats_krx(_d: date) -> dict[str, SymbolFeatures]:
-            return {"004090": SymbolFeatures("004090", 0.05, 1e10, 0.0, prev_5d_ret=-8.0, is_prev_nxt_active=False)}
+            return {
+                "001230": SymbolFeatures("001230", 0.05, 1e10, 0.0, prev_5d_ret=-8.0, is_prev_nxt_active=True),
+                "004090": SymbolFeatures("004090", 0.05, 1e10, 0.0, prev_5d_ret=-8.0, is_prev_nxt_active=False),
+            }
 
         mdata.get_symbol_features = _feats_krx
         krx_cands = await screener.scan_universe(datetime(2026, 11, 23, 9, 2), max_candidates=100)
         assert [c.symbol for c in krx_cands] == ["004090"]
-        assert krx_cands[0].turnover_rank == 2 and krx_cands[0].metadata["is_prev_nxt_active"] is False
+        assert krx_cands[0].turnover_rank == 3 and krx_cands[0].metadata["is_prev_nxt_active"] is False
+        assert client.get_daily_bars.call_count == 0
+
+        # Stale parquet (p5d == 0.0) with mild gap (49000 / 50000 = -2.0% > -3.5%) skips 15d fallback
+        client.get_current_price.return_value = {
+            "stck_oprc": "49000", "stck_hgpr": "49500", "stck_lwpr": "48500",
+            "stck_prpr": "49200", "stck_sdpr": "50000", "acml_tr_pbmn": "500000000",
+        }
+        client.get_volume_rank.side_effect = [
+            [{"mksc_shrn_iscd": "004090", "hts_kor_isnm": "한국석유", "acml_tr_pbmn": "500000000", "prdy_ctrt": "-1.6"}],
+            [], [], [],
+        ]
+        mdata.get_symbol_features = _feats
+        await screener.scan_universe(datetime(2026, 11, 23, 9, 2), max_candidates=100)
+        assert client.get_daily_bars.call_count == 0
+
+        # Transient get_index_daily_bars failure must NOT cache None permanently
+        fail_client = MagicMock()
+        fail_client.get_index_daily_bars.side_effect = [RuntimeError("boom"), list(reversed(bars))]
+        km_retry = KisMarketDataAdapter(feature_provider=MagicMock(), nxt_file=None, rest_client=fail_client)
+        sched1 = await km_retry.get_session_schedule(date(2026, 11, 23))
+        sched2 = await km_retry.get_session_schedule(date(2026, 11, 23))
+        assert sched1.prev_ks_trend is None
+        assert sched2.prev_ks_trend == pytest.approx(0.01, rel=1e-4)
 
     asyncio.run(_run())
 
@@ -196,5 +237,46 @@ def test_cross_strategy_capital_block_for_both_tracks() -> None:
         )
         await k_exec.submit_entry_order("024060", None, sig_k)
         assert root_broker.get_pending_orders() == []
+
+        # 10M simple-interest cap on 20M account: anchor 5M + nxt_pm 5M blocks 2nd nxt_pm 5M pick
+        root_broker = BacktestBrokerAdapter(initial_capital=20_000_000.0)
+        root_broker.positions["005930"] = Position("005930", 100, 50_000.0, 50_000.0, 50_000.0, 50_000.0, entry_dt=datetime(2026, 3, 4, 15, 20), strategy_id="anchor_overnight")
+        root_broker.positions["035420"] = Position("035420", 50, 100_000.0, 100_000.0, 100_000.0, 100_000.0, entry_dt=datetime(2026, 3, 5, 8, 2), strategy_id="nxt_pm_panic_mr")
+        pm_strat2 = build_v4_strategies(_make_args("nxt_pm_panic_mr"), "pessimistic")[0]
+        pm_strat2.on_day_open(date(2026, 3, 5), session=SessionSchedule(date(2026, 3, 5)), cash=20_000_000.0)
+        clock.now.return_value = datetime(2026, 3, 5, 8, 2)
+        pm_exec2 = OrderExecutor(pm_strat2, ScopedBrokerAdapter(root_broker, "nxt_pm_panic_mr", drive_mtm=False), clock, DailyRiskGuard.for_strategy(pm_strat2), audit_sink=MagicMock())
+        sig_pm2 = EntrySignal(
+            symbol="035720", dt=datetime(2026, 3, 5, 8, 2), trigger_price=100_000.0,
+            collar_cap_price=100_200.0, reason="NXT_PM_PANIC_MR", order_type=OrderType.LIMIT,
+            exchange="NXT", is_auction=False, strategy_id="nxt_pm_panic_mr",
+            metadata={"slot_notional_override": 5_000_000.0},
+        )
+        await pm_exec2.submit_entry_order("035720", None, sig_pm2)
+        assert root_broker.get_pending_orders() == []
+
+        # BacktestBrokerAdapter(touch_limit_fills=True) LIMIT BUY rests when last_px == 0.0
+        # and never fills above limit price on touch
+        touch_broker = BacktestBrokerAdapter(initial_capital=10_000_000.0, touch_limit_fills=True)
+        ev_rest = await touch_broker.submit_order(
+            OrderRequest("035420", OrderSide.BUY, OrderType.LIMIT, 10, 100_200.0, created_at=datetime(2026, 3, 5, 8, 2), exchange="NXT")
+        )
+        assert ev_rest.status == OrderStatus.PENDING
+        touch_broker.on_tick(TickEvent("035420", datetime(2026, 3, 5, 8, 2, 10), 100_500.0, 10))
+        assert touch_broker.get_position("035420") is None
+        touch_broker.on_tick(TickEvent("035420", datetime(2026, 3, 5, 8, 2, 20), 100_100.0, 10))
+        pos = touch_broker.get_position("035420")
+        assert pos is not None and pos.avg_price <= 100_200.0
+
+        # Stale prior-day price in latest_prices must NOT trigger an immediate phantom BUY fill
+        touch_broker.on_tick(TickEvent("039030", datetime(2026, 5, 1, 15, 20), 323_000.0, 10))
+        ev_stale = await touch_broker.submit_order(
+            OrderRequest("039030", OrderSide.BUY, OrderType.LIMIT, 10, 432_500.0, created_at=datetime(2026, 10, 15, 8, 2), exchange="NXT")
+        )
+        assert ev_stale.status == OrderStatus.PENDING
+        assert touch_broker.get_position("039030") is None
+        touch_broker.on_tick(TickEvent("039030", datetime(2026, 10, 15, 8, 2, 1), 431_500.0, 10))
+        pos_stale = touch_broker.get_position("039030")
+        assert pos_stale is not None and 431_500.0 <= pos_stale.avg_price <= 432_500.0
 
     asyncio.run(_run())

@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from v4.models import MinuteBar, MinutePulseEvent
+from v4.models import MinuteBar, MinutePulseEvent, OrderSide
 
 if TYPE_CHECKING:
     from v4.runner import UnifiedTradingRunner
@@ -72,8 +72,16 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
         for p in root_broker.get_positions().values()
         if p and p.quantity > 0 and p.strategy_id and p.strategy_id != runner.strategy.strategy_id
     )
-    if other_invested > 0.0 and bal is not None:
-        runner.strategy.refresh_effective_capital(bal.sizing_cash + other_invested)
+    other_pending_buy = sum(
+        float(o.requested_price or 0.0)
+        * int(o.unfilled_quantity or o.requested_quantity or 0)
+        * runner.strategy.market_rules.contract_multiplier
+        for o in root_broker.get_pending_orders()
+        if o.side == OrderSide.BUY and o.strategy_id != runner.strategy.strategy_id
+    )
+    other_committed = other_invested + other_pending_buy
+    if other_committed > 0.0 and bal is not None:
+        runner.strategy.refresh_effective_capital(bal.sizing_cash + other_committed)
     else:
         runner.strategy.refresh_effective_capital(bal.sizing_cash if bal is not None else None)
     planned = runner.strategy.plan_screener_entries(raw_candidates, ev.dt)
@@ -88,8 +96,12 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
             break
         existing = runner.broker.get_position(cand.symbol)
         root_existing = root_broker.get_position(cand.symbol)
+        root_pending_buy_syms = {
+            o.symbol for o in root_broker.get_pending_orders() if o.side == OrderSide.BUY
+        }
         if (
             cand.symbol in runner.strategy._pending_buy_symbols
+            or cand.symbol in root_pending_buy_syms
             or (existing and existing.quantity > 0)
             or (root_existing and root_existing.quantity > 0)
         ):

@@ -87,6 +87,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         self._prev_day_stats: dict[str, tuple[float, float]] = {}
         self._prev_4d_rets: dict[str, float] = {}
         self._prev_5d_rets: dict[str, float] = {}
+        self._prev_nxt_active: set[str] = set()
         self._prev_ks_trend_cache: dict[date, float | None] = {}
 
     def _check_parquet_staleness(self, d: date) -> bool:
@@ -126,7 +127,16 @@ class KisMarketDataAdapter(IMarketDataPort):
                 schema_cols = set(pq.ParquetFile(self.feature_provider.daily_file).schema_arrow.names)
                 read_cols = [
                     c
-                    for c in ("date", "symbol", "high", "close", "prev_close", "change_pct", "turnover")
+                    for c in (
+                        "date",
+                        "symbol",
+                        "high",
+                        "close",
+                        "prev_close",
+                        "change_pct",
+                        "turnover",
+                        "is_nxt_active",
+                    )
                     if c in schema_cols
                 ]
                 df = self.feature_provider._read_recent_daily_parquet(
@@ -192,6 +202,16 @@ class KisMarketDataAdapter(IMarketDataPort):
                                     parsed_p5d[str(sym)] = (c1 / c0 - 1.0) * 100.0
                         self._prev_4d_rets = parsed_p4d
                         self._prev_5d_rets = parsed_p5d
+                    if "symbol" in df.columns and "is_nxt_active" in df.columns:
+                        df_n = df.sort_values(["symbol", "date"])
+                        last_nxt = df_n.groupby("symbol", sort=False)["is_nxt_active"].last()
+                        self._prev_nxt_active = {
+                            str(k)
+                            for k, v in last_nxt.items()
+                            if v is not None
+                            and (not isinstance(v, float) or math.isfinite(v))
+                            and bool(v)
+                        }
             except Exception as exc:
                 logger.warning(
                     f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}",
@@ -246,7 +266,8 @@ class KisMarketDataAdapter(IMarketDataPort):
                             val = raw
                 except Exception as exc:
                     logger.debug("index_daily.parquet fallback failed: %s", exc, exc_info=True)
-        self._prev_ks_trend_cache[d] = val
+        if val is not None:
+            self._prev_ks_trend_cache[d] = val
         return val
 
     async def get_session_schedule(self, d: date) -> SessionSchedule:
@@ -292,7 +313,11 @@ class KisMarketDataAdapter(IMarketDataPort):
                 ),
                 prev_4d_ret=(self._prev_4d_rets.get(sym, 0.0) if include_h60 else 0.0),
                 prev_5d_ret=(self._prev_5d_rets.get(sym, 0.0) if include_h60 else 0.0),
-                is_prev_nxt_active=(sym in nxt) if nxt is not None else None,
+                is_prev_nxt_active=(
+                    ((sym in nxt) if nxt is not None else False) or (sym in self._prev_nxt_active)
+                    if (include_h60 and self._prev_nxt_active)
+                    else ((sym in nxt) if nxt is not None else None)
+                ),
             )
             for sym, f in dyn_feats.items()
         }

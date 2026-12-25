@@ -205,6 +205,7 @@ class KisScreenerAdapter(IScreenerPort):
         cp_hint: float = 0.0,
         turnover_rank: int = 0,
         resolve_prev_stats: bool = False,
+        resolve_h60: bool = True,
     ) -> ScreenerCandidate | None:
         try:
             quote = await asyncio.to_thread(self.client.get_current_price, sym, "J")
@@ -224,7 +225,11 @@ class KisScreenerAdapter(IScreenerPort):
             return None
         j_to = safe_float(quote.get("acml_tr_pbmn"))
         turnover = max(un_to, j_to) if un_to > 0.0 else j_to
-        h60 = await self._resolve_prev_60d_high(sym, features, date_str)
+        h60 = (
+            await self._resolve_prev_60d_high(sym, features, date_str)
+            if resolve_h60
+            else float(getattr(features.get(sym), "prev_60d_high", 0.0) or 0.0)
+        )
         cand = build_screener_candidate(
             symbol=sym,
             name=name or str(quote.get("hts_kor_isnm") or "").strip(),
@@ -259,7 +264,7 @@ class KisScreenerAdapter(IScreenerPort):
         self, as_of: datetime, max_candidates: int
     ) -> list[ScreenerCandidate]:
         """NXT premarket (08:00~08:49) scan via 4-band `volume-rank('NX')` + `inquire-price('NX')`."""
-        merged: dict[str, tuple[str, float, float | None]] = {}
+        merged: dict[str, tuple[str, float]] = {}
         for mkt in ("0001", "1001"):
             for p1, p2 in (("2000", "25000"), ("25001", "")):
                 try:
@@ -281,17 +286,13 @@ class KisScreenerAdapter(IScreenerPort):
                     to_val = safe_float(item.get("_tot_to") or item.get("acml_tr_pbmn"))
                     if to_val <= 0.0:
                         continue
-                    raw_ctrt = item.get("prdy_ctrt")
-                    ctrt = safe_float(raw_ctrt) if raw_ctrt not in (None, "") else None
                     prev = merged.get(sym)
                     if prev is None or to_val > prev[1]:
-                        merged[sym] = (name, to_val, ctrt)
+                        merged[sym] = (name, to_val)
         ranked = sorted(merged.items(), key=lambda kv: (-kv[1][1], kv[0]))[: max(1, int(max_candidates))]
         out: list[ScreenerCandidate] = []
-        for rank_idx, (sym, (name, to_val, ctrt)) in enumerate(ranked, start=1):
+        for rank_idx, (sym, (name, to_val)) in enumerate(ranked, start=1):
             if to_val < 150_000_000.0 and rank_idx > 20:
-                continue
-            if ctrt is not None and ctrt > -4.0:
                 continue
             try:
                 q = await asyncio.to_thread(self.client.get_current_price, sym, "NX")
@@ -328,7 +329,7 @@ class KisScreenerAdapter(IScreenerPort):
         self, as_of: datetime, max_candidates: int
     ) -> list[ScreenerCandidate]:
         """Broad Top-100 KRX-only turnover scan (4 `volume-rank('J')` bands) for `krx_open_panic_mr`."""
-        merged: dict[str, tuple[str, float, float, float | None]] = {}
+        merged: dict[str, tuple[str, float, float]] = {}
         for mkt in ("0001", "1001"):
             for p1, p2 in (("2000", "15000"), ("15001", "")):
                 try:
@@ -349,29 +350,36 @@ class KisScreenerAdapter(IScreenerPort):
                         continue
                     to_val = safe_float(item.get("acml_tr_pbmn"))
                     cp_hint = safe_float(item.get("stck_prpr"))
-                    raw_ctrt = item.get("prdy_ctrt")
-                    ctrt = safe_float(raw_ctrt) if raw_ctrt not in (None, "") else None
                     if to_val > 0.0 and (sym not in merged or to_val > merged[sym][1]):
-                        merged[sym] = (name, to_val, cp_hint, ctrt)
+                        merged[sym] = (name, to_val, cp_hint)
         ranked = sorted(merged.items(), key=lambda kv: (-kv[1][1], kv[0]))[: max(1, int(max_candidates))]
         features = await self.market_data.get_symbol_features(as_of.date())
         date_str = as_of.strftime("%Y%m%d")
         out: list[ScreenerCandidate] = []
-        for rank_idx, (sym, (name, j_to, cp_hint, ctrt)) in enumerate(ranked, start=1):
-            if self.venue.is_nxt(sym):
-                continue
+        for rank_idx, (sym, (name, j_to, cp_hint)) in enumerate(ranked, start=1):
             feat = features.get(sym)
+            if self.venue.is_nxt(sym) or (feat is not None and feat.is_prev_nxt_active is True):
+                continue
             p5d = float(getattr(feat, "prev_5d_ret", 0.0)) if feat is not None else 0.0
             if p5d != 0.0 and p5d > -4.0:
                 continue
-            if p5d == 0.0 and ctrt is not None and ctrt > -2.5:
-                continue
             cand = await self._quote_to_candidate(
-                sym, name, as_of, date_str, features, un_to=j_to, cp_hint=cp_hint, turnover_rank=rank_idx
+                sym,
+                name,
+                as_of,
+                date_str,
+                features,
+                un_to=j_to,
+                cp_hint=cp_hint,
+                turnover_rank=rank_idx,
+                resolve_h60=False,
             )
             if cand is None:
                 continue
-            if p5d == 0.0:
+            opening_gap = (
+                (cand.day_open / cand.prev_close - 1.0) * 100.0 if cand.prev_close > 0.0 else 0.0
+            )
+            if p5d == 0.0 and opening_gap <= -3.5:
                 try:
                     bars = await asyncio.to_thread(self.client.get_daily_bars, sym, 15, "J")
                     prior = sorted(
@@ -389,7 +397,11 @@ class KisScreenerAdapter(IScreenerPort):
                         cand.metadata["prev_5d_ret"] = (prior[0][1] / prior[5][1] - 1.0) * 100.0
                 except Exception as exc:
                     logger.debug("prev_5d_ret fallback failed for %s: %s", sym, exc, exc_info=True)
-            cand.metadata["is_prev_nxt_active"] = False
+            cand.metadata["is_prev_nxt_active"] = (
+                bool(feat.is_prev_nxt_active)
+                if (feat is not None and feat.is_prev_nxt_active is not None)
+                else False
+            )
             out.append(cand)
         return out
 
