@@ -60,6 +60,10 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._prev_20d_high_by_date: dict[str, dict[str, float]] = {}
         self._prev_day_stats_by_date: dict[str, dict[str, tuple[float, float]]] = {}
         self._prev_4d_ret_by_date: dict[str, dict[str, float]] = {}
+        self._prev_5d_ret_by_date: dict[str, dict[str, float]] = {}
+        self._prev_nxt_active_by_date: dict[str, dict[str, bool]] = {}
+        self._has_nxt_col: bool = False
+        self._prev_ks_trend_by_date: dict[str, float] | None = None
         self._last_feat_date: date | None = None
         self._last_feat_dict: dict[str, SymbolFeatures] | None = None
         self._session_bounds: dict[date, tuple[time, time]] = {}
@@ -133,9 +137,10 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         cutoff = choose_cutoff(self.daily_file, self.start_date, target_date)
         cols = [
             "date", "symbol", "high", "low", "close", "prev_close",
-            "change_pct", "turnover", "adto20",
+            "change_pct", "turnover", "adto20", "is_nxt_active",
         ]
         df = read_filtered_daily(self.daily_file, cols, cutoff, self.end_date)
+        self._has_nxt_col = "is_nxt_active" in df.columns
         populate_features_and_prev_closes(
             df,
             self.feature_provider,
@@ -144,6 +149,8 @@ class BacktestMarketDataAdapter(IMarketDataPort):
             self._prev_20d_high_by_date,
             self._prev_day_stats_by_date,
             self._prev_4d_ret_by_date,
+            self._prev_5d_ret_by_date,
+            self._prev_nxt_active_by_date,
         )
         self._last_feat_date = None
         self._last_feat_dict = None
@@ -173,6 +180,26 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         self._session_bounds[d] = bounds
         return bounds
 
+    def _get_prev_ks_trend(self, d: date) -> float | None:
+        if self._prev_ks_trend_by_date is None:
+            self._prev_ks_trend_by_date = {}
+            idx_path = Path(self.daily_file).parent / "index_daily.parquet"
+            if idx_path.is_file():
+                import math
+
+                import pandas as pd
+
+                idf = pd.read_parquet(idx_path, columns=["date", "ks_trend"]).sort_values("date")
+                shifted = idf["ks_trend"].shift(1)
+                for ds_val, tr_val in zip(
+                    pd.to_datetime(idf["date"]).dt.strftime("%Y-%m-%d").tolist(),
+                    shifted.tolist(),
+                    strict=True,
+                ):
+                    if tr_val is not None and math.isfinite(float(tr_val)):
+                        self._prev_ks_trend_by_date[ds_val] = float(tr_val)
+        return self._prev_ks_trend_by_date.get(d.strftime("%Y-%m-%d"))
+
     async def get_session_schedule(self, d: date) -> SessionSchedule:
         m_open, m_close = self._get_session_bounds(d)
         return SessionSchedule(
@@ -180,6 +207,7 @@ class BacktestMarketDataAdapter(IMarketDataPort):
             market_open_time=m_open,
             market_close_time=m_close,
             premarket_open_time=time(8, 0) if m_open == time(9, 0) else None,
+            prev_ks_trend=self._get_prev_ks_trend(d),
         )
 
     async def get_prev_closes(self, d: date) -> dict[str, float]:
@@ -197,6 +225,8 @@ class BacktestMarketDataAdapter(IMarketDataPort):
         prev_20d_highs = self._prev_20d_high_by_date.get(d_str, {})
         prev_day_stats = self._prev_day_stats_by_date.get(d_str, {})
         prev_4d_rets = self._prev_4d_ret_by_date.get(d_str, {})
+        prev_5d_rets = self._prev_5d_ret_by_date.get(d_str, {})
+        prev_nxt_map = self._prev_nxt_active_by_date.get(d_str, {})
         nxt = self.nxt_symbols
 
         out: dict[str, SymbolFeatures] = {}
@@ -214,6 +244,8 @@ class BacktestMarketDataAdapter(IMarketDataPort):
                 prev_day_change_pct=p_chg,
                 prev_day_turnover=p_to,
                 prev_4d_ret=float(prev_4d_rets.get(sym, 0.0)),
+                prev_5d_ret=float(prev_5d_rets.get(sym, 0.0)),
+                is_prev_nxt_active=bool(prev_nxt_map.get(sym, False)) if self._has_nxt_col else None,
             )
         self._last_feat_date = d
         self._last_feat_dict = out

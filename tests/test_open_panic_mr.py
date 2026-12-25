@@ -54,7 +54,9 @@ def test_factory_and_universal_auditor_pass() -> None:
     all_strats = build_v4_strategies(_make_args("all"), "pessimistic")
     assert [s.strategy_id for s in all_strats] == [
         "anchor_overnight",
+        "nxt_pm_panic_mr",
         "open_panic_mr",
+        "krx_open_panic_mr",
         "day2_gapdown",
     ]
     assert all(auditor.audit(s).passed for s in all_strats)

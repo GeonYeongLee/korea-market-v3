@@ -157,9 +157,17 @@ def _resolve_wake_target_time(
     session: SessionSchedule,
     market_data: IMarketDataPort,
 ) -> time:
-    """Wakes at 08:00 (-5m -> 07:55) only when carried premarket-enabled strategy holdings exist."""
+    """Wakes at 08:00 (-5m -> 07:55) for premarket scanners or carried NXT premarket holdings."""
+    if session.market_open_time != time(9, 0):
+        return session.market_open_time
+    if any(
+        s.enable_premarket
+        and getattr(getattr(s, "scanner", None), "start_time", time(9, 0)) < time(9, 0)
+        for s in strategies
+    ):
+        return time(8, 0)
     pm_sids = {s.strategy_id for s in strategies if s.enable_premarket}
-    if session.market_open_time != time(9, 0) or not pm_sids:
+    if not pm_sids:
         return session.market_open_time
     venue = getattr(market_data, "venue", None)
     for sym, pos in broker.get_positions().items():

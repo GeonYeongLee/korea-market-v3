@@ -125,6 +125,40 @@ def _populate_rolling_high_map(
             out_map.setdefault(d_str, {})[sym] = float(val)
 
 
+def _populate_extra_lookback_maps(
+    df: pd.DataFrame,
+    grp: pd.core.groupby.generic.DataFrameGroupBy,
+    prev_4d_ret_by_date: dict[str, dict[str, float]] | None,
+    prev_5d_ret_by_date: dict[str, dict[str, float]] | None,
+    prev_nxt_active_by_date: dict[str, dict[str, bool]] | None,
+) -> None:
+    if "close" in df.columns:
+        for shift_n, target in ((5, prev_4d_ret_by_date), (6, prev_5d_ret_by_date)):
+            if target is None:
+                continue
+            ret_s = ((grp["close"].shift(1) / grp["close"].shift(shift_n)) - 1.0) * 100.0
+            r_df = df[["date_str", "symbol"]].assign(_r=ret_s).dropna(subset=["_r"])
+            for d_str, sym, val in zip(
+                r_df["date_str"].tolist(),
+                r_df["symbol"].astype(str).tolist(),
+                r_df["_r"].tolist(),
+                strict=True,
+            ):
+                if np.isfinite(val):
+                    target.setdefault(d_str, {})[sym] = float(val)
+    if prev_nxt_active_by_date is not None and "is_nxt_active" in df.columns:
+        pnxt = grp["is_nxt_active"].shift(1).eq(True)
+        pn_df = df[["date_str", "symbol"]].assign(_pnxt=pnxt)
+        for d_str, sym, flag in zip(
+            pn_df["date_str"].tolist(),
+            pn_df["symbol"].astype(str).tolist(),
+            pn_df["_pnxt"].tolist(),
+            strict=True,
+        ):
+            if flag:
+                prev_nxt_active_by_date.setdefault(d_str, {})[sym] = True
+
+
 def populate_features_and_prev_closes(
     df: pd.DataFrame,
     feature_provider: DynamicFeatureProvider,
@@ -133,17 +167,21 @@ def populate_features_and_prev_closes(
     prev_20d_high_by_date: dict[str, dict[str, float]] | None = None,
     prev_day_stats_by_date: dict[str, dict[str, tuple[float, float]]] | None = None,
     prev_4d_ret_by_date: dict[str, dict[str, float]] | None = None,
+    prev_5d_ret_by_date: dict[str, dict[str, float]] | None = None,
+    prev_nxt_active_by_date: dict[str, dict[str, bool]] | None = None,
 ) -> None:
-    """Computes strictly causal t-1 ATR20% / ADTO20 / 20d&60d-high / Day-1 / 4d-ret features and prev_closes."""
+    """Computes strictly causal t-1 ATR20% / ADTO20 / 20d&60d-high / Day-1 / 4d&5d-ret / NXT features."""
     prev_closes_by_date.clear()
-    if prev_60d_high_by_date is not None:
-        prev_60d_high_by_date.clear()
-    if prev_20d_high_by_date is not None:
-        prev_20d_high_by_date.clear()
-    if prev_day_stats_by_date is not None:
-        prev_day_stats_by_date.clear()
-    if prev_4d_ret_by_date is not None:
-        prev_4d_ret_by_date.clear()
+    for m in (
+        prev_60d_high_by_date,
+        prev_20d_high_by_date,
+        prev_day_stats_by_date,
+        prev_4d_ret_by_date,
+        prev_5d_ret_by_date,
+        prev_nxt_active_by_date,
+    ):
+        if m is not None:
+            m.clear()
     feature_provider._stock_features_by_date.clear()
     if df.empty:
         feature_provider._sorted_stock_dates = []
@@ -190,17 +228,9 @@ def populate_features_and_prev_closes(
         ):
             if np.isfinite(chg_v) and np.isfinite(to_v) and to_v > 0.0:
                 prev_day_stats_by_date.setdefault(d_str, {})[sym] = (float(chg_v), float(to_v))
-    if prev_4d_ret_by_date is not None and "close" in df.columns:
-        p4d = ((grp["close"].shift(1) / grp["close"].shift(5)) - 1.0) * 100.0
-        p4_df = df[["date_str", "symbol"]].assign(_p4d=p4d).dropna(subset=["_p4d"])
-        for d_str, sym, val in zip(
-            p4_df["date_str"].tolist(),
-            p4_df["symbol"].astype(str).tolist(),
-            p4_df["_p4d"].tolist(),
-            strict=True,
-        ):
-            if np.isfinite(val):
-                prev_4d_ret_by_date.setdefault(d_str, {})[sym] = float(val)
+    _populate_extra_lookback_maps(
+        df, grp, prev_4d_ret_by_date, prev_5d_ret_by_date, prev_nxt_active_by_date
+    )
     clean = df.dropna(subset=["prior_atr20_pct", "prior_adto20"])
 
     by_date = feature_provider._stock_features_by_date

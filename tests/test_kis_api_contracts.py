@@ -61,7 +61,7 @@ from v4.adapters.kis.ws_session import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _PATH_RE = re.compile(r"(/(?:oauth2|uapi)/[A-Za-z0-9_./-]+)")
-_TR_ID_RE = re.compile(r"^(?:TTTC|VTTC|FHKST|FHPST|HHKST|H0)[A-Z0-9]{4,8}$")
+_TR_ID_RE = re.compile(r"^(?:TTTC|VTTC|FHKST|FHPST|FHKUP|HHKST|H0)[A-Z0-9]{4,8}$")
 
 _GUIDE_HINT = (
     "Follow docs/09_KIS_API_TESTING_GUIDE.md:\n"
@@ -327,6 +327,27 @@ REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
             "output2": [{"stck_bsop_date": "20261204", "stck_hgpr": "76000"}],
         },
         verify_result=lambda res: _assert(len(res) == 1 and res[0]["stck_hgpr"] == "76000"),
+    ),
+    RestContractCase(
+        name="get_index_daily_bars",
+        invoke=lambda env, _: _invoke_client(
+            env, lambda c: c.get_index_daily_bars("0001", days=45)
+        ),
+        mock_payload={
+            "rt_cd": "0",
+            "output2": [
+                {
+                    "stck_bsop_date": "20261223",
+                    "bstp_nmix_oprc": "2600.50",
+                    "bstp_nmix_prpr": "2615.20",
+                }
+            ],
+        },
+        verify_result=lambda res: _assert(
+            len(res) == 1
+            and res[0]["bstp_nmix_oprc"] == "2600.50"
+            and res[0]["bstp_nmix_prpr"] == "2615.20"
+        ),
     ),
     RestContractCase(
         name="get_today_minute_bars",

@@ -165,6 +165,8 @@ class KISRestClient:
         market: str = "0000",
         rank_sort: str = "3",
         exclude_target: str = "0000001000",  # 9번째 비트 0: 신용주문불가(증거금 100%) 종목 허용
+        min_price: str = "",
+        max_price: str = "",
     ) -> list[dict[str, Any]]:
         """단일 시장(KRX: 'J', NXT: 'NX') 거래량/거래대금 순위 조회."""
         self.limiter.acquire_sync()
@@ -179,8 +181,8 @@ class KISRestClient:
             "FID_BLNG_CLS_CODE": rank_sort,  # 3: 거래대금순
             "FID_TRGT_CLS_CODE": "111111111",  # 증거금률 100% 포함 등 전체
             "FID_TRGT_EXLS_CLS_CODE": exclude_target,  # ETF/ETN만 제외 (우선주/스팩/위험종목 등 다른 필터 모두 해제)
-            "FID_INPUT_PRICE_1": "",
-            "FID_INPUT_PRICE_2": "",
+            "FID_INPUT_PRICE_1": str(min_price),
+            "FID_INPUT_PRICE_2": str(max_price),
             "FID_VOL_CNT": "",
             "FID_INPUT_DATE_1": "",
         }
@@ -203,6 +205,8 @@ class KISRestClient:
         rank_sort: str = "3",  # '3': 거래대금순, '0': 거래량순
         market_div: str = "UN",  # 'UN': KRX+NXT 통합, 'J': KRX 단독, 'NX': NXT 단독
         exclude_target: str = "0000001000",  # 9번째 비트 0: 신용주문불가(증거금 100%) 종목 허용
+        min_price: str = "",
+        max_price: str = "",
     ) -> list[dict[str, Any]]:
         """
         주식 거래대금/거래량 순위 조회 (TR: FHPST01710000).
@@ -215,6 +219,8 @@ class KISRestClient:
                 market=market,
                 rank_sort=rank_sort,
                 exclude_target=exclude_target,
+                min_price=min_price,
+                max_price=max_price,
             )
 
         # UN (KRX + NXT 통합 모드)
@@ -223,12 +229,16 @@ class KISRestClient:
             market=market,
             rank_sort=rank_sort,
             exclude_target=exclude_target,
+            min_price=min_price,
+            max_price=max_price,
         )
         nxt_items = self._fetch_volume_rank_single(
             market_div="NX",
             market=market,
             rank_sort=rank_sort,
             exclude_target=exclude_target,
+            min_price=min_price,
+            max_price=max_price,
         )
 
         merged: dict[str, dict[str, Any]] = {}
@@ -333,6 +343,28 @@ class KISRestClient:
             "FID_INPUT_DATE_2": end_dt.strftime("%Y%m%d"),
             "FID_PERIOD_DIV_CODE": "D",
             "FID_ORG_ADJ_PRC": "0",
+        }
+        resp = self._send_request("GET", url, headers=headers, params=params, timeout=5)
+        resp.raise_for_status()
+        data = resp.json()
+        return data.get("output2") or []
+
+    def get_index_daily_bars(
+        self, index_code: str = "0001", days: int = 45
+    ) -> list[dict[str, Any]]:
+        """국내업종 기간별 시세(일봉) 조회 (TR: FHKUP03500100) — KOSPI 20일 시가갭 추세 계산용."""
+        self.limiter.acquire_sync()
+        end_dt = datetime.now(_KST)
+        start_dt = end_dt - timedelta(days=max(40, int(days * 1.8)))
+        url = f"{self.base_url}/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
+        tr_id = "FHKUP03500100"
+        headers = self._get_headers(tr_id)
+        params = {
+            "FID_COND_MRKT_DIV_CODE": "U",
+            "FID_INPUT_ISCD": index_code,
+            "FID_INPUT_DATE_1": start_dt.strftime("%Y%m%d"),
+            "FID_INPUT_DATE_2": end_dt.strftime("%Y%m%d"),
+            "FID_PERIOD_DIV_CODE": "D",
         }
         resp = self._send_request("GET", url, headers=headers, params=params, timeout=5)
         resp.raise_for_status()

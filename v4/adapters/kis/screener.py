@@ -250,7 +250,148 @@ class KisScreenerAdapter(IScreenerPort):
         if feat is not None:
             cand.metadata["prev_4d_ret"] = feat.prev_4d_ret
             cand.metadata["prior_adto20"] = feat.prior_adto20
+            cand.metadata["prev_5d_ret"] = feat.prev_5d_ret
+            if feat.is_prev_nxt_active is not None:
+                cand.metadata["is_prev_nxt_active"] = bool(feat.is_prev_nxt_active)
         return cand
+
+    async def _scan_nxt_premarket(
+        self, as_of: datetime, max_candidates: int
+    ) -> list[ScreenerCandidate]:
+        """NXT premarket (08:00~08:49) scan via 4-band `volume-rank('NX')` + `inquire-price('NX')`."""
+        merged: dict[str, tuple[str, float, float | None]] = {}
+        for mkt in ("0001", "1001"):
+            for p1, p2 in (("2000", "25000"), ("25001", "")):
+                try:
+                    rows = await asyncio.to_thread(
+                        self.client.get_volume_rank, mkt, "3", "NX", "0000101101", p1, p2
+                    )
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                    logger.warning("get_volume_rank(%s, 'NX', %s~%s) failed: %s", mkt, p1, p2, exc)
+                    continue
+                for item in rows or []:
+                    sym = (
+                        str(item.get("mksc_shrn_iscd") or item.get("stck_shrn_iscd") or "")
+                        .strip()
+                        .zfill(6)
+                    )
+                    name = str(item.get("hts_kor_isnm") or "").strip()
+                    if not is_valid_krx_common_stock(sym, name):
+                        continue
+                    to_val = safe_float(item.get("_tot_to") or item.get("acml_tr_pbmn"))
+                    if to_val <= 0.0:
+                        continue
+                    raw_ctrt = item.get("prdy_ctrt")
+                    ctrt = safe_float(raw_ctrt) if raw_ctrt not in (None, "") else None
+                    prev = merged.get(sym)
+                    if prev is None or to_val > prev[1]:
+                        merged[sym] = (name, to_val, ctrt)
+        ranked = sorted(merged.items(), key=lambda kv: (-kv[1][1], kv[0]))[: max(1, int(max_candidates))]
+        out: list[ScreenerCandidate] = []
+        for rank_idx, (sym, (name, to_val, ctrt)) in enumerate(ranked, start=1):
+            if to_val < 150_000_000.0 and rank_idx > 20:
+                continue
+            if ctrt is not None and ctrt > -4.0:
+                continue
+            try:
+                q = await asyncio.to_thread(self.client.get_current_price, sym, "NX")
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                logger.warning("get_current_price(%s, 'NX') failed: %s", sym, exc, exc_info=True)
+                continue
+            d_open = safe_float(q.get("stck_oprc"))
+            d_high = safe_float(q.get("stck_hgpr"))
+            d_low = safe_float(q.get("stck_lwpr"))
+            cp = safe_float(q.get("stck_prpr"))
+            pc = safe_float(q.get("stck_sdpr"))
+            if d_open <= 0.0 or cp <= 0.0 or pc <= 0.0:
+                continue
+            nx_to = max(to_val, safe_float(q.get("acml_tr_pbmn")))
+            cand = build_screener_candidate(
+                symbol=sym,
+                name=name or str(q.get("hts_kor_isnm") or "").strip(),
+                as_of=as_of,
+                turnover=nx_to,
+                turnover_rank=rank_idx,
+                day_open=d_open,
+                day_high=d_high,
+                day_low=d_low,
+                current_price=cp,
+                prev_close=pc,
+                prev_60d_high=0.0,
+                is_nxt_eligible=True,
+            )
+            cand.metadata["pm_turnover"] = nx_to
+            out.append(cand)
+        return out
+
+    async def _scan_regular_top100_krx(
+        self, as_of: datetime, max_candidates: int
+    ) -> list[ScreenerCandidate]:
+        """Broad Top-100 KRX-only turnover scan (4 `volume-rank('J')` bands) for `krx_open_panic_mr`."""
+        merged: dict[str, tuple[str, float, float, float | None]] = {}
+        for mkt in ("0001", "1001"):
+            for p1, p2 in (("2000", "15000"), ("15001", "")):
+                try:
+                    rows = await asyncio.to_thread(
+                        self.client.get_volume_rank, mkt, "3", "J", "0000101101", p1, p2
+                    )
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                    logger.warning("get_volume_rank(%s, 'J', %s~%s) failed: %s", mkt, p1, p2, exc)
+                    continue
+                for item in rows or []:
+                    sym = (
+                        str(item.get("mksc_shrn_iscd") or item.get("stck_shrn_iscd") or "")
+                        .strip()
+                        .zfill(6)
+                    )
+                    name = str(item.get("hts_kor_isnm") or "").strip()
+                    if not is_valid_krx_common_stock(sym, name):
+                        continue
+                    to_val = safe_float(item.get("acml_tr_pbmn"))
+                    cp_hint = safe_float(item.get("stck_prpr"))
+                    raw_ctrt = item.get("prdy_ctrt")
+                    ctrt = safe_float(raw_ctrt) if raw_ctrt not in (None, "") else None
+                    if to_val > 0.0 and (sym not in merged or to_val > merged[sym][1]):
+                        merged[sym] = (name, to_val, cp_hint, ctrt)
+        ranked = sorted(merged.items(), key=lambda kv: (-kv[1][1], kv[0]))[: max(1, int(max_candidates))]
+        features = await self.market_data.get_symbol_features(as_of.date())
+        date_str = as_of.strftime("%Y%m%d")
+        out: list[ScreenerCandidate] = []
+        for rank_idx, (sym, (name, j_to, cp_hint, ctrt)) in enumerate(ranked, start=1):
+            if self.venue.is_nxt(sym):
+                continue
+            feat = features.get(sym)
+            p5d = float(getattr(feat, "prev_5d_ret", 0.0)) if feat is not None else 0.0
+            if p5d != 0.0 and p5d > -4.0:
+                continue
+            if p5d == 0.0 and ctrt is not None and ctrt > -2.5:
+                continue
+            cand = await self._quote_to_candidate(
+                sym, name, as_of, date_str, features, un_to=j_to, cp_hint=cp_hint, turnover_rank=rank_idx
+            )
+            if cand is None:
+                continue
+            if p5d == 0.0:
+                try:
+                    bars = await asyncio.to_thread(self.client.get_daily_bars, sym, 15, "J")
+                    prior = sorted(
+                        [
+                            (str(r.get("stck_bsop_date") or "").strip(), safe_float(r.get("stck_clpr")))
+                            for r in bars or []
+                            if len(str(r.get("stck_bsop_date") or "").strip()) == 8
+                            and str(r.get("stck_bsop_date") or "").strip() < date_str
+                            and safe_float(r.get("stck_clpr")) > 0.0
+                        ],
+                        key=lambda x: x[0],
+                        reverse=True,
+                    )
+                    if len(prior) >= 6 and prior[5][1] > 0.0:
+                        cand.metadata["prev_5d_ret"] = (prior[0][1] / prior[5][1] - 1.0) * 100.0
+                except Exception as exc:
+                    logger.debug("prev_5d_ret fallback failed for %s: %s", sym, exc, exc_info=True)
+            cand.metadata["is_prev_nxt_active"] = False
+            out.append(cand)
+        return out
 
     async def scan_universe(
         self,
@@ -258,8 +399,12 @@ class KisScreenerAdapter(IScreenerPort):
         max_candidates: int = 30,
         extra_symbols: set[str] | None = None,
     ) -> list[ScreenerCandidate]:
+        if as_of.time() < time(8, 50):
+            return await self._scan_nxt_premarket(as_of, max_candidates)
         if as_of.time() < time(9, 0):
             return await self._scan_preopen_expected_opens(as_of, extra_symbols)
+        if int(max_candidates) > 30:
+            return await self._scan_regular_top100_krx(as_of, max_candidates)
         raw_items = await asyncio.to_thread(
             self.client.get_volume_rank, "0000", "3", "UN", "0000101101"
         )

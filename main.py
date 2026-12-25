@@ -273,6 +273,86 @@ def _add_open_panic_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_krx_open_panic_args(parser: argparse.ArgumentParser) -> None:
+    """Shared krx_open_panic_mr (`PB1_KRX_0902`) tuning flags."""
+    parser.add_argument(
+        "--krx-open-gap-max",
+        type=float,
+        default=-4.0,
+        help="KRX Open-Panic max 09:00 opening gap %% (default: -4.0)",
+    )
+    parser.add_argument(
+        "--krx-open-r5-max",
+        type=float,
+        default=-6.0,
+        help="KRX Open-Panic max prior 5-trading-day return %% (default: -6.0)",
+    )
+    parser.add_argument(
+        "--krx-open-max-rank",
+        type=int,
+        default=100,
+        help="KRX Open-Panic max 09:00~09:01 turnover rank (default: 100)",
+    )
+    parser.add_argument(
+        "--krx-open-hold-minutes",
+        type=int,
+        default=8,
+        help="KRX Open-Panic hold minutes from 09:02 entry (default: 8 = 09:10)",
+    )
+    parser.add_argument(
+        "--krx-open-slots",
+        type=int,
+        default=2,
+        help="KRX Open-Panic max daily slots (default: 2)",
+    )
+    parser.add_argument(
+        "--krx-open-bull-only",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="KRX Open-Panic bull regime gate prev_ks_trend >= 0 (default: on)",
+    )
+
+
+def _add_nxt_pm_panic_args(parser: argparse.ArgumentParser) -> None:
+    """Shared nxt_pm_panic_mr (`FAM_A` 08:02->08:30) tuning flags."""
+    parser.add_argument(
+        "--nxt-pm-gap-max",
+        type=float,
+        default=-6.0,
+        help="NXT Premarket Panic max 08:00 gap %% (default: -6.0)",
+    )
+    parser.add_argument(
+        "--nxt-pm-min-turnover",
+        type=float,
+        default=200_000_000.0,
+        help="NXT Premarket Panic min 08:00~08:01 cumulative turnover KRW (default: 200,000,000)",
+    )
+    parser.add_argument(
+        "--nxt-pm-hold-minutes",
+        type=int,
+        default=28,
+        help="NXT Premarket Panic hold minutes from 08:02 entry (default: 28 = 08:30)",
+    )
+    parser.add_argument(
+        "--nxt-pm-slots",
+        type=int,
+        default=2,
+        help="NXT Premarket Panic max daily slots (default: 2)",
+    )
+    parser.add_argument(
+        "--nxt-pm-buy-collar",
+        type=float,
+        default=0.002,
+        help="NXT Premarket Panic BUY LIMIT collar fraction (default: 0.002 = 0.2%%)",
+    )
+    parser.add_argument(
+        "--nxt-pm-sell-collar",
+        type=float,
+        default=0.002,
+        help="NXT Premarket Panic SELL LIMIT collar fraction (default: 0.002 = 0.2%%)",
+    )
+
+
 def _add_strategy_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--strategy",
@@ -326,6 +406,8 @@ def _add_backtest_args(bt_parser: argparse.ArgumentParser) -> None:
     _add_anchor_args(bt_parser)
     _add_day2_args(bt_parser)
     _add_open_panic_args(bt_parser)
+    _add_krx_open_panic_args(bt_parser)
+    _add_nxt_pm_panic_args(bt_parser)
     bt_parser.add_argument(
         "--anchor-skip-bull-leader", action="store_true", help="Skip BULL_LEADER entries in replay"
     )
@@ -353,6 +435,8 @@ def main() -> None:
         help="Ambiguity mode to test",
     )
     _add_open_panic_args(audit_parser)
+    _add_krx_open_panic_args(audit_parser)
+    _add_nxt_pm_panic_args(audit_parser)
 
     # review-failures
     subparsers.add_parser("review-failures", help="Show past issues and failure checklist")
@@ -379,6 +463,8 @@ def main() -> None:
     _add_anchor_args(live_parser)
     _add_day2_args(live_parser)
     _add_open_panic_args(live_parser)
+    _add_krx_open_panic_args(live_parser)
+    _add_nxt_pm_panic_args(live_parser)
 
     # check-live
     check_parser = subparsers.add_parser("check-live", help="Run pre-flight live readiness checks")

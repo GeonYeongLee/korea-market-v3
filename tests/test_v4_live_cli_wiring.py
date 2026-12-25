@@ -402,6 +402,12 @@ def test_resolve_wake_target_time_matrix() -> None:
         _VendorMarketData(nxt_symbols={SYM}),
     ) == time(10, 0)
 
+    # 6. Premarket scanner (nxt_pm_panic_mr) wakes at 08:00 even with 0 holdings
+    pm_scan_strats = build_v4_strategies(SimpleNamespace(strategy="nxt_pm_panic_mr"))
+    assert _resolve_wake_target_time(
+        pm_scan_strats, FakeBroker(), SessionSchedule(TODAY), FakeMarketData()
+    ) == time(8, 0)
+
 
 def test_wait_until_preopen_behavior() -> None:
     async def _run() -> None:

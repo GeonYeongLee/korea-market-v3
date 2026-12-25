@@ -254,6 +254,9 @@ class CompositeStrategyV4:
             market_close_time=m_close,
             execution_mode=self.execution_mode,
         )
+        note_regime = getattr(self.scanner, "note_market_regime", None)
+        if session is not None and callable(note_regime):
+            note_regime(session.prev_ks_trend)
         self.entry.on_day_open(
             d, features=features, market_open_time=m_open, market_close_time=m_close
         )

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 
 from core.krx_symbols import load_market_map
@@ -89,7 +89,72 @@ class BacktestScreenerAdapter(IScreenerPort):
             cand.metadata["prev_day_turnover"] = float(getattr(feat, "prev_day_turnover", 0.0))
             cand.metadata["prev_4d_ret"] = float(getattr(feat, "prev_4d_ret", 0.0))
             cand.metadata["prior_adto20"] = float(getattr(feat, "prior_adto20", 0.0))
+            cand.metadata["prev_5d_ret"] = float(getattr(feat, "prev_5d_ret", 0.0))
+            if getattr(feat, "is_prev_nxt_active", None) is not None:
+                cand.metadata["is_prev_nxt_active"] = bool(feat.is_prev_nxt_active)
         return cand
+
+    async def _scan_premarket_bars(
+        self,
+        day_idx: DayBarIndex,
+        as_of: datetime,
+        limit: int,
+        extra_key: frozenset[str],
+    ) -> list[ScreenerCandidate]:
+        """Causal NXT premarket scan exposing strictly bars with `is_premarket` and `dt < as_of`."""
+        end_row = self._find_cutoff_row(day_idx, as_of)
+        if end_row <= 0:
+            return []
+        prev_closes = await self.market_data.get_prev_closes(as_of.date())
+        features = await self.market_data.get_symbol_features(as_of.date())
+        pm_to: dict[str, float] = {}
+        pm_open: dict[str, float] = {}
+        pm_high: dict[str, float] = {}
+        pm_low: dict[str, float] = {}
+        pm_close: dict[str, float] = {}
+        t_0800 = time(8, 0)
+        for i in range(end_row):
+            if not day_idx.is_pms[i]:
+                continue
+            sym = day_idx.syms[i]
+            pm_to[sym] = pm_to.get(sym, 0.0) + day_idx.tos[i]
+            o, h, lo, c = day_idx.opens[i], day_idx.highs[i], day_idx.lows[i], day_idx.closes[i]
+            if o <= 0.0 or c <= 0.0:
+                continue
+            if day_idx.dts[i].time() == t_0800 and sym not in pm_open:
+                pm_open[sym] = o
+            if sym not in pm_high:
+                pm_high[sym] = h if h > 0.0 else max(o, c)
+                pm_low[sym] = lo if lo > 0.0 else min(o, c)
+            else:
+                pm_high[sym] = max(pm_high[sym], h)
+                if lo > 0.0 and (pm_low[sym] <= 0.0 or lo < pm_low[sym]):
+                    pm_low[sym] = lo
+            pm_close[sym] = c
+        ranked = sorted(
+            (
+                (to_val, sym)
+                for sym, to_val in pm_to.items()
+                if to_val > 0.0
+                and sym in pm_open
+                and sym in pm_close
+                and is_valid_krx_common_stock(sym, self._name_map.get(sym, ""))
+                and prev_closes.get(sym, 0.0) > 0.0
+            ),
+            key=lambda item: (-item[0], item[1]),
+        )
+        out: list[ScreenerCandidate] = []
+        for rank_idx, (to_val, sym) in enumerate(ranked, start=1):
+            if rank_idx > limit and sym not in extra_key:
+                continue
+            cand = self._build_cand(
+                sym, as_of, to_val, rank_idx,
+                pm_open, pm_high, pm_low, pm_close, prev_closes, features,
+            )
+            cand.is_nxt_eligible = True
+            cand.metadata["pm_turnover"] = to_val
+            out.append(cand)
+        return out
 
     async def _scan_preopen_opens(
         self,
@@ -152,6 +217,12 @@ class BacktestScreenerAdapter(IScreenerPort):
             day_idx = self.day_store.get_or_load(day_dir, d)
         if not day_idx.sorted_minutes:
             return []
+
+        if as_of.time() < time(8, 50):
+            out = await self._scan_premarket_bars(day_idx, as_of, limit, extra_key)
+            self._last_scan_key = cache_key
+            self._last_scan_result = [replace(c, metadata=dict(c.metadata)) for c in out]
+            return out
 
         if as_of.time() < day_idx.market_open_time:
             out = await self._scan_preopen_opens(day_idx, as_of, extra_key)

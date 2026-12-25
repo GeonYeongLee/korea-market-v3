@@ -17,6 +17,11 @@ from v4.strategy.composite import CompositeStrategyV4
 from v4.strategy.day2_entry import Day2GapDownEntryV4
 from v4.strategy.day2_exit import Day2GapDownExitV4
 from v4.strategy.day2_scanner import Day2GapDownScannerV4
+from v4.strategy.krx_open_panic_entry import KrxOpenPanicEntryV4
+from v4.strategy.krx_open_panic_scanner import KrxOpenPanicScannerV4
+from v4.strategy.nxt_pm_panic_entry import NxtPmPanicEntryV4
+from v4.strategy.nxt_pm_panic_exit import NxtPmPanicExitV4
+from v4.strategy.nxt_pm_panic_scanner import NxtPmPanicScannerV4
 from v4.strategy.open_panic_entry import OpenPanicEntryV4
 from v4.strategy.open_panic_exit import OpenPanicExitV4
 from v4.strategy.open_panic_scanner import OpenPanicScannerV4
@@ -25,6 +30,8 @@ STRATEGY_PROFILES = (
     "anchor_overnight",
     "day2_gapdown",
     "open_panic_mr",
+    "krx_open_panic_mr",
+    "nxt_pm_panic_mr",
     "combined",
     "intraday_combined",
     "all",
@@ -178,6 +185,90 @@ def build_open_panic_mr_strategy(
     )
 
 
+def build_krx_open_panic_mr_strategy(
+    args: argparse.Namespace,
+    execution_mode: ExecutionMode,
+) -> CompositeStrategyV4:
+    slots = max(1, int(getattr(args, "krx_open_slots", 2) or 2))
+    max_gap = float(getattr(args, "krx_open_gap_max", -4.0))
+    max_r5 = float(getattr(args, "krx_open_r5_max", -6.0))
+    max_rank = max(1, int(getattr(args, "krx_open_max_rank", 100) or 100))
+    hold_minutes = max(1, int(getattr(args, "krx_open_hold_minutes", 8) or 8))
+    bull_only = bool(getattr(args, "krx_open_bull_only", True))
+    return CompositeStrategyV4(
+        scanner=KrxOpenPanicScannerV4(
+            scan_time=time(9, 2),
+            max_opening_gap_pct=max_gap,
+            max_prev_5d_ret=max_r5,
+            max_turnover_rank=max_rank,
+            min_price=2_000.0,
+            max_universe_size=slots,
+            bull_only=bull_only,
+            skip_late_open=True,
+            execution_mode=execution_mode,
+        ),
+        entry=KrxOpenPanicEntryV4(entry_time=time(9, 2), collar_cap_pct=0.015),
+        exit_policy=OpenPanicExitV4(
+            hold_minutes=hold_minutes,
+            hard_timeout=time(9, 14),
+            sl_pct=0.0,
+            tp_pct=0.0,
+            execution_mode=execution_mode,
+        ),
+        total_capital=float(getattr(args, "capital", 10_000_000.0)),
+        max_daily_positions=slots,
+        base_slots=slots,
+        dynamic_slots=False,
+        execution_mode=execution_mode,
+        name="Composite_krx_open_panic_mr_v4",
+        strategy_id="krx_open_panic_mr",
+        allow_overnight=False,
+        enable_premarket=False,
+        market_rules=KrxEquityMarketRules(),
+    )
+
+
+def build_nxt_pm_panic_mr_strategy(
+    args: argparse.Namespace,
+    execution_mode: ExecutionMode,
+) -> CompositeStrategyV4:
+    slots = max(1, int(getattr(args, "nxt_pm_slots", 2) or 2))
+    max_gap = float(getattr(args, "nxt_pm_gap_max", -6.0))
+    min_to = float(getattr(args, "nxt_pm_min_turnover", 200_000_000.0))
+    hold_minutes = max(1, int(getattr(args, "nxt_pm_hold_minutes", 28) or 28))
+    buy_collar = max(0.0, float(getattr(args, "nxt_pm_buy_collar", 0.002)))
+    sell_collar = max(0.0, float(getattr(args, "nxt_pm_sell_collar", 0.002)))
+    return CompositeStrategyV4(
+        scanner=NxtPmPanicScannerV4(
+            scan_time=time(8, 2),
+            max_pm_gap_pct=max_gap,
+            min_pm_turnover=min_to,
+            min_price=2_000.0,
+            max_universe_size=slots,
+            skip_late_open=True,
+            execution_mode=execution_mode,
+        ),
+        entry=NxtPmPanicEntryV4(entry_time=time(8, 2), buy_collar_pct=buy_collar),
+        exit_policy=NxtPmPanicExitV4(
+            hold_minutes=hold_minutes,
+            pm_cutoff=time(8, 49),
+            hard_timeout=time(8, 55),
+            sell_collar_pct=sell_collar,
+            execution_mode=execution_mode,
+        ),
+        total_capital=float(getattr(args, "capital", 10_000_000.0)),
+        max_daily_positions=slots,
+        base_slots=slots,
+        dynamic_slots=False,
+        execution_mode=execution_mode,
+        name="Composite_nxt_pm_panic_mr_v4",
+        strategy_id="nxt_pm_panic_mr",
+        allow_overnight=False,
+        enable_premarket=True,
+        market_rules=KrxEquityMarketRules(),
+    )
+
+
 def build_v4_strategies(
     args: argparse.Namespace, execution_mode: ExecutionMode = "pessimistic"
 ) -> list[CompositeStrategyV4]:
@@ -187,6 +278,10 @@ def build_v4_strategies(
         return [build_day2_gapdown_strategy(args, execution_mode)]
     if profile == "open_panic_mr":
         return [build_open_panic_mr_strategy(args, execution_mode)]
+    if profile == "krx_open_panic_mr":
+        return [build_krx_open_panic_mr_strategy(args, execution_mode)]
+    if profile == "nxt_pm_panic_mr":
+        return [build_nxt_pm_panic_mr_strategy(args, execution_mode)]
     if profile == "intraday_combined":
         return [
             build_open_panic_mr_strategy(args, execution_mode),
@@ -195,7 +290,9 @@ def build_v4_strategies(
     if profile == "all":
         return [
             build_anchor_overnight_strategy(args, execution_mode),
+            build_nxt_pm_panic_mr_strategy(args, execution_mode),
             build_open_panic_mr_strategy(args, execution_mode),
+            build_krx_open_panic_mr_strategy(args, execution_mode),
             build_day2_gapdown_strategy(args, execution_mode),
         ]
     if profile == "combined":

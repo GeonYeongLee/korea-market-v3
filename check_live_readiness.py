@@ -61,6 +61,7 @@ CHECKED_READ_ONLY_APIS = frozenset(
         "get_expected_open_price",
         "get_volume_rank",
         "get_daily_bars",
+        "get_index_daily_bars",
         "get_today_minute_bars",
         "get_condition_search_result",
         "inquire_daily_ccld",
@@ -258,6 +259,27 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
     except Exception as e:
         all_ok = False
         results["daily_bars"] = {"status": "FAIL", "error": str(e)}
+
+    # 5b-2. KOSPI Index Daily Bars (FHKUP03500100 — t-1 ks_trend gate for krx_open_panic_mr)
+    t0 = time.time()
+    try:
+        idx_bars = client.get_index_daily_bars("0001", days=30)
+        t_el = (time.time() - t0) * 1000
+        if (
+            not idx_bars
+            or "bstp_nmix_oprc" not in idx_bars[0]
+            or "bstp_nmix_prpr" not in idx_bars[0]
+        ):
+            raise RuntimeError("Empty or missing bstp_nmix_oprc/prpr in index daily bars response")
+        results["index_daily_bars"] = {
+            "status": "PASS",
+            "latency_ms": round(t_el, 1),
+            "count": len(idx_bars),
+            "latest_date": idx_bars[0].get("stck_bsop_date"),
+        }
+    except Exception as e:
+        all_ok = False
+        results["index_daily_bars"] = {"status": "FAIL", "error": str(e)}
 
     # 5c. Today Minute Bars (FHKST03010200)
     t0 = time.time()
@@ -658,6 +680,22 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
     else:
         checklist.append(("기간별 일봉 조회 API (J)", "FAIL", d_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 기간별 일봉 조회 API 실패: {d_data.get('error')}")
+
+    idx_data = mkt_res.get("index_daily_bars", {})
+    if idx_data.get("status") == "PASS":
+        checklist.append(
+            (
+                "업종 지수 일봉 조회 API (U)",
+                "PASS",
+                f"{idx_data.get('latency_ms')}ms ({idx_data.get('count')}일, 최신: {idx_data.get('latest_date')})",
+            )
+        )
+        console.print(
+            f"  [green]✓[/green] 업종 지수 일봉 조회 API (FHKUP03500100) 수신 성공 ({idx_data.get('latency_ms')}ms, {idx_data.get('count')}일)"
+        )
+    else:
+        checklist.append(("업종 지수 일봉 조회 API (U)", "FAIL", idx_data.get("error", "오류")))
+        console.print(f"  [red]✗[/red] 업종 지수 일봉 조회 API 실패: {idx_data.get('error')}")
 
     m_data = mkt_res.get("today_minute_bars", {})
     if m_data.get("status") == "PASS":

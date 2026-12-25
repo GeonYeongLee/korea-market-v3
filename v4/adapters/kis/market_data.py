@@ -86,6 +86,8 @@ class KisMarketDataAdapter(IMarketDataPort):
         self._prev_20d_highs: dict[str, float] = {}
         self._prev_day_stats: dict[str, tuple[float, float]] = {}
         self._prev_4d_rets: dict[str, float] = {}
+        self._prev_5d_rets: dict[str, float] = {}
+        self._prev_ks_trend_cache: dict[date, float | None] = {}
 
     def _check_parquet_staleness(self, d: date) -> bool:
         """Returns True if daily parquet max date is older than expected prior weekday; logs WARNING."""
@@ -177,13 +179,19 @@ class KisMarketDataAdapter(IMarketDataPort):
                     if "symbol" in df.columns and "close" in df.columns:
                         df_c = df.sort_values(["symbol", "date"])
                         parsed_p4d: dict[str, float] = {}
+                        parsed_p5d: dict[str, float] = {}
                         for sym, s in df_c.groupby("symbol", sort=False)["close"]:
-                            vals = s.dropna().tail(5)
+                            vals = s.dropna().tail(6)
                             if len(vals) >= 5:
-                                c0, c1 = float(vals.iloc[0]), float(vals.iloc[-1])
+                                c0, c1 = float(vals.iloc[-5]), float(vals.iloc[-1])
                                 if math.isfinite(c0) and math.isfinite(c1) and c0 > 0.0 and c1 > 0.0:
                                     parsed_p4d[str(sym)] = (c1 / c0 - 1.0) * 100.0
+                            if len(vals) >= 6:
+                                c0, c1 = float(vals.iloc[-6]), float(vals.iloc[-1])
+                                if math.isfinite(c0) and math.isfinite(c1) and c0 > 0.0 and c1 > 0.0:
+                                    parsed_p5d[str(sym)] = (c1 / c0 - 1.0) * 100.0
                         self._prev_4d_rets = parsed_p4d
+                        self._prev_5d_rets = parsed_p5d
             except Exception as exc:
                 logger.warning(
                     f"Failed to check parquet freshness for {self.feature_provider.daily_file}: {exc}",
@@ -196,14 +204,61 @@ class KisMarketDataAdapter(IMarketDataPort):
         """Returns `(market_open_time, market_close_time)` for trading date `d`."""
         return LATE_OPEN_CALENDAR.get(d, (time(9, 0), time(15, 30)))
 
+    def _compute_prev_ks_trend(self, d: date) -> float | None:
+        """Strictly causal t-1 KOSPI 20d avg opening gap fraction via KIS FHKUP03500100."""
+        if d in self._prev_ks_trend_cache:
+            return self._prev_ks_trend_cache[d]
+        cutoff_str = d.strftime("%Y%m%d")
+        val: float | None = None
+        if self._rest_client is not None:
+            try:
+                rows = self._rest_client.get_index_daily_bars("0001", 45)
+                parsed: list[tuple[str, float, float]] = []
+                for r in rows or []:
+                    ds_val = str(r.get("stck_bsop_date") or "").strip()
+                    if len(ds_val) != 8 or ds_val >= cutoff_str:
+                        continue
+                    oprc = float(r.get("bstp_nmix_oprc") or 0.0)
+                    prpr = float(r.get("bstp_nmix_prpr") or 0.0)
+                    if oprc > 0.0 and prpr > 0.0:
+                        parsed.append((ds_val, oprc, prpr))
+                parsed.sort(key=lambda x: x[0])
+                if len(parsed) >= 21:
+                    gaps = [
+                        (parsed[i][1] / parsed[i - 1][2] - 1.0) * 100.0
+                        for i in range(len(parsed) - 20, len(parsed))
+                    ]
+                    val = sum(gaps) / 20.0 / 100.0
+            except Exception as exc:
+                logger.warning("get_index_daily_bars failed for %s: %s", d, exc, exc_info=True)
+        if val is None:
+            idx_path = Path(self.feature_provider.daily_file).parent / "index_daily.parquet"
+            if idx_path.is_file():
+                try:
+                    import pandas as pd
+
+                    idf = pd.read_parquet(idx_path, columns=["date", "ks_trend"]).sort_values("date")
+                    idf["_d"] = pd.to_datetime(idf["date"]).dt.date
+                    prior = idf[idf["_d"] < d]
+                    if not prior.empty and prior["_d"].iloc[-1] >= prev_weekday(d):
+                        raw = float(prior["ks_trend"].iloc[-1])
+                        if math.isfinite(raw):
+                            val = raw
+                except Exception as exc:
+                    logger.debug("index_daily.parquet fallback failed: %s", exc, exc_info=True)
+        self._prev_ks_trend_cache[d] = val
+        return val
+
     async def get_session_schedule(self, d: date) -> SessionSchedule:
-        """Returns regular-session open/close schedule purely from `LATE_OPEN_CALENDAR` (0 API calls)."""
+        """Returns regular-session schedule and causal t-1 KOSPI trend."""
         m_open, m_close = self.get_session_bounds(d)
+        prev_ks_trend = await asyncio.to_thread(self._compute_prev_ks_trend, d)
         return SessionSchedule(
             trade_date=d,
             market_open_time=m_open,
             market_close_time=m_close,
             premarket_open_time=time(8, 0) if m_open == time(9, 0) else None,
+            prev_ks_trend=prev_ks_trend,
         )
 
     async def get_symbol_features(self, d: date) -> dict[str, SymbolFeatures]:
@@ -236,6 +291,8 @@ class KisMarketDataAdapter(IMarketDataPort):
                     self._prev_day_stats.get(sym, (0.0, 0.0))[1] if include_h60 else 0.0
                 ),
                 prev_4d_ret=(self._prev_4d_rets.get(sym, 0.0) if include_h60 else 0.0),
+                prev_5d_ret=(self._prev_5d_rets.get(sym, 0.0) if include_h60 else 0.0),
+                is_prev_nxt_active=(sym in nxt) if nxt is not None else None,
             )
             for sym, f in dyn_feats.items()
         }

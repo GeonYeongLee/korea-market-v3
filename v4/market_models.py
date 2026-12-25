@@ -84,6 +84,7 @@ class SessionSchedule:
     market_close_time: time = time(15, 30)
     premarket_open_time: time | None = field(default=None, compare=False)
     auction_close_start: time = field(default=time(15, 20), compare=False)
+    prev_ks_trend: float | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +101,8 @@ class SymbolFeatures:
     prev_day_change_pct: float = 0.0
     prev_day_turnover: float = 0.0
     prev_4d_ret: float = 0.0
+    prev_5d_ret: float = 0.0
+    is_prev_nxt_active: bool | None = None
 
 
 @dataclass(slots=True)

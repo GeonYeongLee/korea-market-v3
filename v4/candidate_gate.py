@@ -43,9 +43,10 @@ async def run_screener_window(runner: UnifiedTradingRunner, ev: MinutePulseEvent
     window_closed = _screener_window_closed(runner, ev)
     extra_fn = getattr(runner.strategy.scanner, "requested_extra_symbols", None)
     extra_syms = extra_fn() if callable(extra_fn) else None
+    max_cands = max(1, int(getattr(runner.strategy.scanner, "screener_max_candidates", 30) or 30))
     try:
         raw_candidates = await runner.screener.scan_universe(
-            as_of=ev.dt, max_candidates=30, extra_symbols=extra_syms
+            as_of=ev.dt, max_candidates=max_cands, extra_symbols=extra_syms
         )
     except Exception as exc:
         logger.warning(
