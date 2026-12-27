@@ -199,6 +199,21 @@ def test_kis_market_data_prev_ks_trend_and_screeners() -> None:
         assert sched1.prev_ks_trend is None
         assert sched2.prev_ks_trend == pytest.approx(0.01, rel=1e-4)
 
+        # Post-holiday staleness check (2026-12-28 after Christmas 2026-12-25):
+        # parquet max 2026-12-24 matches KIS index latest prior trading date 2026-12-24 -> NOT stale.
+        hol_client = MagicMock()
+        hol_client.get_index_daily_bars.return_value = [
+            {"stck_bsop_date": "20261224", "bstp_nmix_oprc": "2600.0", "bstp_nmix_prpr": "2610.0"},
+        ]
+        km_hol = KisMarketDataAdapter(feature_provider=MagicMock(), nxt_file=None, rest_client=hol_client)
+        km_hol._parquet_max_date = date(2026, 12, 24)
+        assert km_hol._check_parquet_staleness(date(2026, 12, 28)) is False
+        # Real staleness (on 2026-12-29 when 2026-12-28 traded) is still caught!
+        hol_client.get_index_daily_bars.return_value = [
+            {"stck_bsop_date": "20261228", "bstp_nmix_oprc": "2610.0", "bstp_nmix_prpr": "2620.0"},
+        ]
+        assert km_hol._check_parquet_staleness(date(2026, 12, 29)) is True
+
     asyncio.run(_run())
 
 

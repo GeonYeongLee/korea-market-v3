@@ -257,7 +257,7 @@ async def submit_rest_order(
         resp = await asyncio.to_thread(
             fn, req.symbol, req.quantity, rounded_price, ord_dvsn, eff_exchange
         )
-        if req.exchange is None and eff_exchange == "SOR" and should_fallback_sor_to_krx(resp):
+        if not req.exchange and eff_exchange == "SOR" and should_fallback_sor_to_krx(resp):
             logger.warning(
                 "%s SOR rejected for %s (%s); retrying on KRX...",
                 req.side.value,

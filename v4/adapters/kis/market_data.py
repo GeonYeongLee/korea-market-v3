@@ -89,12 +89,22 @@ class KisMarketDataAdapter(IMarketDataPort):
         self._prev_5d_rets: dict[str, float] = {}
         self._prev_nxt_active: set[str] = set()
         self._prev_ks_trend_cache: dict[date, float | None] = {}
+        self._prev_trading_date_cache: dict[date, date] = {}
+
+    def _resolve_expected_prev_trading_date(self, d: date) -> date:
+        if d in self._prev_trading_date_cache:
+            return self._prev_trading_date_cache[d]
+        if self._rest_client is not None:
+            self._compute_prev_ks_trend(d)
+            if d in self._prev_trading_date_cache:
+                return self._prev_trading_date_cache[d]
+        return prev_weekday(d)
 
     def _check_parquet_staleness(self, d: date) -> bool:
-        """Returns True if daily parquet max date is older than expected prior weekday; logs WARNING."""
+        """Returns True if daily parquet max date is older than expected prior trading day; logs WARNING."""
         if self._parquet_max_date is None:
             return False
-        expected_prev = prev_weekday(d)
+        expected_prev = self._resolve_expected_prev_trading_date(d)
         if self._parquet_max_date < expected_prev:
             warn_key = (self._parquet_max_date, expected_prev)
             if warn_key not in self._stale_warned:
@@ -243,6 +253,10 @@ class KisMarketDataAdapter(IMarketDataPort):
                     if oprc > 0.0 and prpr > 0.0:
                         parsed.append((ds_val, oprc, prpr))
                 parsed.sort(key=lambda x: x[0])
+                if parsed:
+                    last_td = parse_date_opt(parsed[-1][0])
+                    if last_td is not None:
+                        self._prev_trading_date_cache[d] = last_td
                 if len(parsed) >= 21:
                     gaps = [
                         (parsed[i][1] / parsed[i - 1][2] - 1.0) * 100.0
@@ -260,7 +274,8 @@ class KisMarketDataAdapter(IMarketDataPort):
                     idf = pd.read_parquet(idx_path, columns=["date", "ks_trend"]).sort_values("date")
                     idf["_d"] = pd.to_datetime(idf["date"]).dt.date
                     prior = idf[idf["_d"] < d]
-                    if not prior.empty and prior["_d"].iloc[-1] >= prev_weekday(d):
+                    expected_prev = self._prev_trading_date_cache.get(d) or prev_weekday(d)
+                    if not prior.empty and prior["_d"].iloc[-1] >= expected_prev:
                         raw = float(prior["ks_trend"].iloc[-1])
                         if math.isfinite(raw):
                             val = raw
@@ -289,7 +304,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         15:30 `stck_sdpr` from KIS `inquire-price("J")` rather than `"UN"` daily parquet closes.
         """
         await asyncio.to_thread(self._ensure_features_loaded)
-        is_stale = self._check_parquet_staleness(d)
+        is_stale = await asyncio.to_thread(self._check_parquet_staleness, d)
         include_h60 = (not is_stale) and (
             self._parquet_max_date is None or self._parquet_max_date < d
         )
@@ -330,7 +345,7 @@ class KisMarketDataAdapter(IMarketDataPort):
         Still checks daily parquet freshness to surface ATR20/ADTO20 staleness warnings.
         """
         await asyncio.to_thread(self._ensure_features_loaded)
-        self._check_parquet_staleness(d)
+        await asyncio.to_thread(self._check_parquet_staleness, d)
         return {}
 
     async def get_orderbook(self, symbol: str, as_of: datetime) -> OrderBookSnapshot | None:
