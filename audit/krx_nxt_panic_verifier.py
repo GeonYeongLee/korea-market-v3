@@ -122,7 +122,7 @@ class KrxOpenPanicVerifier:
 
         # 8. AST pure-sync Zero-I/O <=300 lines
         c8 = verify_strategy_modules_ast_dip(
-            ("krx_open_panic_scanner.py", "krx_open_panic_entry.py", "open_panic_exit.py"),
+            ("krx_open_panic/scanner.py", "krx_open_panic/entry.py", "open_panic/exit.py"),
             category="DIP / SRP", name="AST Pure-Sync Zero-I/O & <=300 Lines",
             ok_message="All 3 KRX Open-Panic modules pure sync, zero I/O, <=300 lines.",
         )
@@ -211,7 +211,7 @@ class NxtPmPanicVerifier:
 
         # 8. AST pure-sync Zero-I/O <=300 lines
         c8 = verify_strategy_modules_ast_dip(
-            ("nxt_pm_panic_scanner.py", "nxt_pm_panic_entry.py", "nxt_pm_panic_exit.py"),
+            ("nxt_pm_panic/scanner.py", "nxt_pm_panic/entry.py", "nxt_pm_panic/exit.py"),
             category="DIP / SRP", name="AST Pure-Sync Zero-I/O & <=300 Lines",
             ok_message="All 3 NXT Premarket-Panic modules pure sync, zero I/O, <=300 lines.",
         )

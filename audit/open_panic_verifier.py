@@ -22,7 +22,7 @@ from v4.models import (
     TickEvent,
 )
 from v4.strategy.composite import CompositeStrategyV4
-from v4.strategy.open_panic_exit import OpenPanicExitV4
+from v4.strategy.open_panic.exit import OpenPanicExitV4
 
 
 def _make_open_cand(
@@ -220,7 +220,7 @@ class OpenPanicStrategyVerifier:
     def verify_ast_dip_and_line_cap(self, strategy: CompositeStrategyV4) -> ContractCheckResult:
         _ = strategy
         return verify_strategy_modules_ast_dip(
-            ("open_panic_scanner.py", "open_panic_entry.py", "open_panic_exit.py"),
+            ("open_panic/scanner.py", "open_panic/entry.py", "open_panic/exit.py"),
             category="DIP / SRP",
             name="AST Pure-Sync Zero-I/O & <=300 Lines",
             ok_message="All 3 Open-Panic modules pure sync, zero I/O, <=300 lines.",

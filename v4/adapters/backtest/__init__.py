@@ -1,6 +1,6 @@
 """
 Backtest Port Adapters for Korea Market v4.
-Exports virtual clock, parquet loader, market data/features, condition emulator,
+Exports virtual clock, parquet loader, market data/features, screener,
 realtime feed emulator, and deterministic backtest broker.
 """
 
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from v4.adapters.backtest.broker import BacktestBrokerAdapter
 from v4.adapters.backtest.clock import BacktestClock
-from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.market_data import BacktestMarketDataAdapter, load_nxt_symbols
 from v4.adapters.backtest.parquet_loader import (
     CurrentDayStore,
@@ -25,7 +24,6 @@ from v4.adapters.backtest.tick_feed import BacktestTickFeed
 __all__ = [
     "BacktestBrokerAdapter",
     "BacktestClock",
-    "BacktestConditionSearchAdapter",
     "BacktestMarketDataAdapter",
     "BacktestScreenerAdapter",
     "BacktestTickFeed",

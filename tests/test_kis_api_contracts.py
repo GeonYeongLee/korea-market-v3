@@ -350,29 +350,6 @@ REST_CONTRACT_CASES: tuple[RestContractCase, ...] = (
         ),
     ),
     RestContractCase(
-        name="get_today_minute_bars",
-        invoke=lambda env, _: _invoke_client(
-            env,
-            lambda c: c.get_today_minute_bars(
-                "005930", to_hour="100000", market_div="J", allow_fallback=False
-            ),
-        ),
-        mock_payload={
-            "rt_cd": "0",
-            "output2": [{"stck_cntg_hour": "095900", "cntg_vol": "120", "stck_prpr": "75000"}],
-        },
-        verify_result=lambda res: _assert(len(res) == 1 and res[0]["stck_cntg_hour"] == "095900"),
-    ),
-    RestContractCase(
-        name="get_condition_search_result",
-        invoke=lambda env, _: _invoke_client(env, lambda c: c.get_condition_search_result(seq="1")),
-        mock_payload={
-            "rt_cd": "0",
-            "output2": [{"code": "005930", "name": "삼성전자", "price": "75000"}],
-        },
-        verify_result=lambda res: _assert(len(res) == 1 and res[0]["code"] == "005930"),
-    ),
-    RestContractCase(
         name="get_balance",
         invoke=lambda env, _: _invoke_client(env, lambda c: c.get_balance()),
         mock_payload={
@@ -565,53 +542,11 @@ def test_token_manager_cache_expiry_and_error_contracts(tmp_path: Path) -> None:
             tm.get_approval_key(force_refresh=True)
 
 
-def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
-    """Covers minute-bar clamp/filter/fallback, psearch MCA05918, SOR->KRX retry, and HTTP 429."""
+def test_rest_client_sor_and_429_contracts() -> None:
+    """Covers internal _submit_cash_order SOR->KRX retry and HTTP 429 retry."""
     client = _make_client("real")
 
-    # 1. Minute bars: clamp >153000, filter cntg_vol==0, fallback J->UN when allow_fallback=True
-    calls: list[str] = []
-
-    def _mock_min_get(url, headers=None, params=None, timeout=5):
-        calls.append(f"{params['FID_COND_MRKT_DIV_CODE']}:{params['FID_INPUT_HOUR_1']}")
-        resp = MagicMock(status_code=200)
-        if params["FID_COND_MRKT_DIV_CODE"] == "J":
-            resp.json.return_value = {
-                "rt_cd": "0",
-                "output2": [{"stck_cntg_hour": "090100", "cntg_vol": "0"}],
-            }
-        else:
-            resp.json.return_value = {
-                "rt_cd": "0",
-                "output2": [{"stck_cntg_hour": "090100", "cntg_vol": "50"}],
-            }
-        return resp
-
-    with (
-        patch.object(client.token_mgr, "get_access_token", return_value="tok"),
-        patch.object(client.session, "get", side_effect=_mock_min_get),
-    ):
-        bars = client.get_today_minute_bars(
-            "005930", to_hour="160000", market_div="J", allow_fallback=True
-        )
-        assert len(bars) == 1 and calls == ["J:153000", "UN:153000"]
-        calls.clear()
-        bars_no_fb = client.get_today_minute_bars(
-            "005930", to_hour="160000", market_div="J", allow_fallback=False
-        )
-        assert bars_no_fb == [] and calls == ["J:153000"]
-
-    # 2. Condition search MCA05918 empty result & seq="0"/"1"
-    mca_resp = MagicMock(status_code=200)
-    mca_resp.json.return_value = {"rt_cd": "1", "msg_cd": "MCA05918", "msg1": "종목없음"}
-    with (
-        patch.object(client.token_mgr, "get_access_token", return_value="tok"),
-        patch.object(client.session, "get", return_value=mca_resp) as m_get,
-    ):
-        assert client.get_condition_search_result("0") == []
-        assert m_get.call_args[1]["params"]["seq"] == "0"
-
-    # 3. Internal _submit_cash_order SOR -> KRX retry and _order_exchanges caching
+    # 1. Internal _submit_cash_order SOR -> KRX retry and _order_exchanges caching
     r_sor = MagicMock(status_code=200)
     r_sor.json.return_value = {"rt_cd": "1", "msg1": "SOR 주문불가"}
     r_krx = MagicMock(status_code=200)
@@ -625,7 +560,7 @@ def test_rest_client_minute_bars_psearch_sor_and_429_contracts() -> None:
         assert res["rt_cd"] == "0" and client._order_exchanges["KRX99"] == "KRX"
         assert [c[1]["json"]["EXCG_ID_DVSN_CD"] for c in m_post.call_args_list] == ["SOR", "KRX"]
 
-    # 4. HTTP 429 rate-limit retry in _send_request
+    # 2. HTTP 429 rate-limit retry in _send_request
     r_429 = MagicMock(status_code=429)
     r_429.json.return_value = {"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "Rate limit"}
     r_ok = MagicMock(status_code=200)

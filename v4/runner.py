@@ -20,7 +20,6 @@ from v4.interfaces import (
     IAuditSink,
     IBrokerPort,
     IClock,
-    IConditionSearchPort,
     IMarketDataPort,
     IOrderBookPort,
     IPositionStore,
@@ -51,7 +50,6 @@ class UnifiedTradingRunner:
         strategy: CompositeStrategyV4,
         clock: IClock,
         market_data: IMarketDataPort,
-        condition_search: IConditionSearchPort,
         feed: IRealtimeFeedPort,
         broker: IBrokerPort,
         risk_guard: IRiskGuard,
@@ -59,7 +57,6 @@ class UnifiedTradingRunner:
         stale_buy_timeout_sec: float = 45.0,
         is_live_tick_driven: bool = False,
         audit_sink: IAuditSink | None = None,
-        condition_poll_interval_sec: float | None = None,
         screener: IScreenerPort | None = None,
         position_store: IPositionStore | None = None,
         close_on_end: bool = True,
@@ -69,18 +66,12 @@ class UnifiedTradingRunner:
         self.strategy = strategy
         self.clock = clock
         self.market_data = market_data
-        self.condition_search = condition_search
         self.feed = feed
         self.broker = broker
         self.risk_guard = risk_guard
         self.execution_mode: ExecutionMode = execution_mode
         self.is_live_tick_driven = is_live_tick_driven
         self.audit_sink: IAuditSink = audit_sink if audit_sink is not None else NullAuditSink()
-        self.condition_poll_interval_sec: float | None = (
-            max(0.0, float(condition_poll_interval_sec))
-            if condition_poll_interval_sec is not None
-            else None
-        )
         self.screener: IScreenerPort | None = screener
         self.position_store: IPositionStore | None = position_store
         self.close_on_end: bool = bool(close_on_end)

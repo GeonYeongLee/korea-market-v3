@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import datetime, time
+from datetime import date, datetime, time
 from pathlib import Path
 
 from core.krx_symbols import load_market_map
@@ -35,6 +35,7 @@ class BacktestScreenerAdapter(IScreenerPort):
         self.data_dir = data_dir or market_data.data_dir
         self._last_scan_key: tuple[datetime, int, frozenset[str]] | None = None
         self._last_scan_result: list[ScreenerCandidate] | None = None
+        self._krx_open_cache: dict[tuple[date, str], float] = {}
         try:
             self._name_map: dict[str, str] = {
                 str(s): (str(v.get("name", "")) if isinstance(v, dict) else str(v))
@@ -284,3 +285,38 @@ class BacktestScreenerAdapter(IScreenerPort):
         self._last_scan_key = cache_key
         self._last_scan_result = [replace(c, metadata=dict(c.metadata)) for c in out]
         return out
+
+    async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
+        """Returns first causal regular-session (>= market_open_time, vol > 0) bar open."""
+        day_idx = self.day_store.get(as_of.date())
+        if day_idx is None:
+            return None
+        m_open = day_idx.market_open_time
+        if as_of.time() < m_open:
+            return None
+        ck = (as_of.date(), symbol)
+        cached = self._krx_open_cache.get(ck)
+        if cached is not None:
+            return cached
+        open_px = 0.0
+        for m_dt in day_idx.sorted_minutes:
+            if m_dt > as_of:
+                break
+            if m_dt.time() < m_open:
+                continue
+            start_i, end_i = day_idx.get_minute_range(m_dt)
+            for i in range(start_i, end_i):
+                if (
+                    not day_idx.is_pms[i]
+                    and day_idx.syms[i] == symbol
+                    and day_idx.vols[i] > 0
+                    and day_idx.opens[i] > 0.0
+                ):
+                    open_px = float(day_idx.opens[i])
+                    break
+            if open_px > 0.0:
+                break
+        if open_px > 0.0:
+            self._krx_open_cache[ck] = open_px
+            return open_px
+        return None

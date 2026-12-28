@@ -16,7 +16,6 @@ from config.settings import settings
 from v4.adapters.backtest import (
     BacktestBrokerAdapter,
     BacktestClock,
-    BacktestConditionSearchAdapter,
     BacktestMarketDataAdapter,
     BacktestScreenerAdapter,
     CurrentDayStore,
@@ -61,19 +60,8 @@ def build_v4_coordinator(
             or getattr(getattr(strat, "scanner", None), "uses_screener", False)
         )
 
-    has_intraday_cond = any(
-        not getattr(s, "allow_overnight", False) and not _uses_screener(s) for s in strategies
-    )
     has_screener = any(_uses_screener(s) for s in strategies)
     has_overnight = any(s.allow_overnight for s in strategies)
-    cond = BacktestConditionSearchAdapter(
-        completed_minutes_only=True,
-        market_data=market_data,
-        execution_mode=execution_mode,
-        data_dir=data_dir,
-        day_store=day_store,
-        top_turnover_n=15 if has_intraday_cond else None,
-    )
     screener = (
         shared_screener or BacktestScreenerAdapter(day_store, market_data, data_dir=data_dir)
         if has_screener
@@ -88,13 +76,12 @@ def build_v4_coordinator(
         data_dir=data_dir,
         start_date=getattr(args, "start", None),
         end_date=getattr(args, "end", None),
-        condition_emulator=cond if has_intraday_cond else None,
         day_store=day_store,
         protected_symbols_fn=lambda: coord_ref[0].protected_symbols() if coord_ref else set(),
         should_continue_day_fn=lambda dt: (
             coord_ref[0].should_continue_day(dt) if coord_ref else True
         ),
-        scan_cutoff_time=time(14, 25) if has_intraday_cond else time(9, 20),
+        scan_cutoff_time=time(9, 20),
         enable_premarket=any(s.enable_premarket for s in strategies),
         preserve_protected_across_days=has_overnight,
         close_price_fallback_fn=None,
@@ -107,7 +94,6 @@ def build_v4_coordinator(
             strategy=strat,
             clock=clock,
             market_data=market_data,
-            condition_search=cond,
             feed=feed,
             broker=broker
             if len(strategies) == 1

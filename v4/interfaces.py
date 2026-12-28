@@ -15,11 +15,9 @@ from typing import Any, Protocol, runtime_checkable
 
 from v4.models import (
     AccountBalance,
-    ConditionCandidate,
     EntrySignal,
     ExecutionMode,
     ExitSignal,
-    IntradaySnapshot,
     MarketEvent,
     MinuteBar,
     OrderEvent,
@@ -126,52 +124,6 @@ class IMarketDataPort(ABC):
     @abstractmethod
     async def get_prev_closes(self, d: date) -> dict[str, float]:
         """Returns prior trading day settled close prices keyed by 6-digit symbol."""
-
-
-class IConditionSearchPort(ABC):
-    """
-    HTS Condition Search (`HHKST03900400`) & causal point-in-time snapshot port.
-    Supports `seq` switching (`seq="0"` -> `n`, `seq="1"` -> `n OR n-1`) and
-    strict regular-session `day_open`/`day_low` isolation from `08:00~08:50` premarket.
-    """
-
-    @abstractmethod
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
-        """Polls pure-price HTS candidates (`HHKST03900400` vs causal 1m emulator)."""
-
-    @abstractmethod
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
-        """
-        Fetches causal snapshot as of `as_of` (`FHKST01010100` `UN` -> `J` fallback).
-        For NXT-eligible stocks in live: `cum_turnover` & `cum_volume` come from `"UN"`,
-        while `day_open`/`day_low`/`day_high` MUST come from `"J"` (KRX) or regular
-        (>= market_open_time) bars — NEVER from raw `"UN"` premarket-contaminated fields.
-        """
-
-    @abstractmethod
-    async def get_recent_minute_bars(
-        self, symbol: str, as_of: datetime, limit: int = 30
-    ) -> list[MinuteBar]:
-        """Fetches regular-session (>= market_open_time, vol > 0) 1m bars up to `as_of`."""
-
-    async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
-        """
-        Returns the KRX regular-session open price for `symbol` as of `as_of`, or None.
-
-        NXT (`H0UNCNT0`) ticks never carry `krx_day_open`, so the overnight
-        KRX-open gap decision needs this authoritative source instead of a
-        tick price: live adapters serve the `"J"` quote `stck_oprc`
-        (`FHKST01010100`, existing contract), backtest adapters serve the
-        first causal regular-session bar open. Default implementation
-        delegates to the wrapped inner port when present (decorators such
-        as `ThrottledConditionSearchAdapter` therefore forward it), and
-        otherwise returns None (caller keeps waiting / retries).
-        """
-        inner = getattr(self, "_inner", None)
-        fn = getattr(inner, "get_krx_open_price", None) if inner is not None else None
-        if callable(fn):
-            return await fn(symbol, as_of)
-        return None
 
 
 class IRealtimeFeedPort(ABC):
@@ -322,15 +274,6 @@ class IScannerComponent(ABC):
     @abstractmethod
     def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         """Evaluates 1m bar stream and returns qualified symbols if updated."""
-
-    @abstractmethod
-    def evaluate_candidate(
-        self,
-        cand: ConditionCandidate,
-        snapshot: IntradaySnapshot | None = None,
-        recent_bars: list[MinuteBar] | None = None,
-    ) -> bool:
-        """Validates gap, KRX MAE guard (`execution_mode`-aware), and same-bar surge+turnover."""
 
     def filter_universe(self, current_date: date) -> list[str] | None:
         return None

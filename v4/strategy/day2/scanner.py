@@ -11,9 +11,7 @@ from statistics import median
 from core.krx_ticks import krx_upper_limit_price
 from v4.interfaces import IScannerComponent
 from v4.models import (
-    ConditionCandidate,
     ExecutionMode,
-    IntradaySnapshot,
     MinuteBar,
     ScreenerCandidate,
     SymbolFeatures,
@@ -94,15 +92,6 @@ class Day2GapDownScannerV4(IScannerComponent):
     def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         _ = (current_date, bar)
         return None
-
-    def evaluate_candidate(
-        self,
-        cand: ConditionCandidate,
-        snapshot: IntradaySnapshot | None = None,
-        recent_bars: list[MinuteBar] | None = None,
-    ) -> bool:
-        _ = (cand, snapshot, recent_bars)
-        return False
 
     def _compute_mkt_med(self, candidates: list[ScreenerCandidate]) -> float | None:
         ranked = [c for c in candidates if c.turnover_rank > 0 and c.prev_close > 0.0]

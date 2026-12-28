@@ -511,7 +511,7 @@ class OvernightStrategyVerifier:
 
     def verify_ast_dip_and_size(self) -> ContractCheckResult:
         return verify_strategy_modules_ast_dip(
-            ("anchor_scanner.py", "anchor_scoring.py", "anchor_entry.py", "anchor_exit.py"),
+            ("anchor/scanner.py", "anchor/scoring.py", "anchor/entry.py", "anchor/exit.py"),
             category="Architecture",
             name="Pure Sync DIP & <=300 Lines",
             ok_message="Anchor strategy modules pass AST zero-I/O DIP and <= 300-line checks.",

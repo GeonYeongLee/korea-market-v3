@@ -214,7 +214,7 @@ async def _resolve_krx_opens_for_pulse(runner: UnifiedTradingRunner, ev: MinuteP
         return
     if not getattr(runner.strategy, "allow_overnight", False):
         return
-    get_open = getattr(runner.condition_search, "get_krx_open_price", None)
+    get_open = getattr(runner.screener, "get_krx_open_price", None)
     if not callable(get_open):
         return
     in_flight: set[str] = getattr(runner, "_krx_open_in_flight", None) or set()

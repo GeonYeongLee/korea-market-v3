@@ -12,7 +12,6 @@ from collections.abc import AsyncIterator, Callable
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from v4.adapters.backtest.condition_emulator import BacktestConditionSearchAdapter
 from v4.adapters.backtest.parquet_loader import (
     CurrentDayStore,
     list_trading_dates,
@@ -32,7 +31,6 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
         data_dir: str | None = None,
         start_date: date | str | None = None,
         end_date: date | str | None = None,
-        condition_emulator: BacktestConditionSearchAdapter | None = None,
         day_store: CurrentDayStore | None = None,
         symbols: set[str] | None = None,
         max_subscriptions: int | None = None,
@@ -48,10 +46,7 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
         self.data_dir = resolve_data_dir(data_dir)
         self.start_date = parse_date_arg(start_date)
         self.end_date = parse_date_arg(end_date)
-        self.condition_emulator = condition_emulator
-        self.day_store = day_store or (
-            condition_emulator.day_store if condition_emulator else CurrentDayStore()
-        )
+        self.day_store = day_store or CurrentDayStore()
         self.symbols = set(symbols) if symbols else None
         self.max_subscriptions = max_subscriptions
         self.protected_symbols_fn = protected_symbols_fn
@@ -153,9 +148,6 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
             if not day_idx.sorted_minutes:
                 continue
 
-            if self.condition_emulator is not None:
-                await self.condition_emulator.prepare_day(d, day_idx)
-
             m_open = day_idx.market_open_time
             m_close = day_idx.market_close_time
             eff_scan_end = (
@@ -185,9 +177,6 @@ class _ReplayScheduler(IRealtimeFeedPort, ABC):
                     and not self.should_continue_day_fn(cur_dt)
                 ):
                     break
-
-                if self.condition_emulator is not None:
-                    self.condition_emulator.advance_minute(day_idx, cur_dt - timedelta(minutes=1))
 
                 cur_t = cur_dt.time()
                 in_preopen_scan = (

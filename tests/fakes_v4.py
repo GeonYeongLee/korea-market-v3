@@ -11,7 +11,6 @@ from v4.interfaces import (
     ExecutionCallback,
     IBrokerPort,
     IClock,
-    IConditionSearchPort,
     IEntryComponent,
     IExitComponent,
     IMarketDataPort,
@@ -21,11 +20,9 @@ from v4.interfaces import (
 from v4.market_rules import DEFAULT_COMMISSION_RATE, DEFAULT_SELL_TAX_RATE
 from v4.models import (
     AccountBalance,
-    ConditionCandidate,
     EntrySignal,
     ExecutionMode,
     ExitSignal,
-    IntradaySnapshot,
     MarketEvent,
     MinuteBar,
     OrderEvent,
@@ -90,30 +87,6 @@ class FakeMarketData(IMarketDataPort):
 
     async def get_prev_closes(self, d: date) -> dict[str, float]:
         return dict(self.prev_closes)
-
-
-class FakeConditionSearch(IConditionSearchPort):
-    def __init__(self) -> None:
-        self.polls: dict[datetime, list[ConditionCandidate]] = {}
-        self.snapshots: dict[str, IntradaySnapshot] = {}
-        self.recent_bars: dict[str, list[MinuteBar]] = {}
-        self.poll_calls: list[tuple[datetime, str]] = []
-        self.snapshot_calls: list[str] = []
-        self.recent_bar_calls: list[str] = []
-
-    async def poll_candidates(self, as_of: datetime, seq: str = "0") -> list[ConditionCandidate]:
-        self.poll_calls.append((as_of, seq))
-        return list(self.polls.get(as_of, []))
-
-    async def get_intraday_snapshot(self, symbol: str, as_of: datetime) -> IntradaySnapshot | None:
-        self.snapshot_calls.append(symbol)
-        return self.snapshots.get(symbol)
-
-    async def get_recent_minute_bars(
-        self, symbol: str, as_of: datetime, limit: int = 30
-    ) -> list[MinuteBar]:
-        self.recent_bar_calls.append(symbol)
-        return list(self.recent_bars.get(symbol, []))[-limit:]
 
 
 class FakeFeed(IRealtimeFeedPort):
@@ -379,14 +352,6 @@ class _StubScanner(IScannerComponent):
 
     def on_bar(self, current_date: date, bar: MinuteBar) -> list[str] | None:
         return None
-
-    def evaluate_candidate(
-        self,
-        cand: ConditionCandidate,
-        snapshot: IntradaySnapshot | None = None,
-        recent_bars: list[MinuteBar] | None = None,
-    ) -> bool:
-        return False
 
 
 class _StubEntry(IEntryComponent):

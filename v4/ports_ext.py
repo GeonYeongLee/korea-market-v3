@@ -24,6 +24,17 @@ class IScreenerPort(ABC):
     ) -> list[ScreenerCandidate]:
         """Returns causal point-in-time candidates strictly using data < `as_of`."""
 
+    async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
+        """
+        Returns the KRX regular-session open price for `symbol` as of `as_of`, or None.
+
+        NXT (`H0UNCNT0`) ticks never carry `krx_day_open`, so the overnight
+        KRX-open gap decision uses `"J"` quote `stck_oprc` in live mode and the
+        first causal regular-session bar open in backtest mode.
+        """
+        _ = (symbol, as_of)
+        return None
+
 
 class IPositionStore(ABC):
     """Durable overnight position ownership store surviving restarts across days."""

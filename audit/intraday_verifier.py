@@ -194,7 +194,7 @@ class IntradayStrategyVerifier:
     def verify_ast_dip_and_line_cap(self, strategy: CompositeStrategyV4) -> ContractCheckResult:
         _ = strategy
         return verify_strategy_modules_ast_dip(
-            ("day2_scanner.py", "day2_entry.py", "day2_exit.py"),
+            ("day2/scanner.py", "day2/entry.py", "day2/exit.py"),
             category="DIP / SRP",
             name="AST Pure-Sync Zero-I/O & <=300 Lines",
             ok_message="All 3 Day-2 modules pure sync, zero I/O, <=300 lines.",

@@ -10,25 +10,6 @@ import threading
 import time
 from collections import deque
 
-# KIS Open API condition-search & pacing policy constants
-KIS_PSEARCH_MAX_TPS: float = 1.0  # HHKST03900400 condition-search per-TR limit
-ORDER_TPS_RESERVE_RATIO: float = 0.30  # Reserve 30% of REST TPS strictly for live orders/cancels
-POLL_SAFETY_FACTOR: float = 1.05  # 5% pacing safety margin
-
-
-def compute_condition_poll_min_cycle_sec(
-    limiter_rate: float,
-    calls_in_cycle: int = 1,
-    psearch_max_tps: float = KIS_PSEARCH_MAX_TPS,
-    order_reserve_ratio: float = ORDER_TPS_RESERVE_RATIO,
-    safety_factor: float = POLL_SAFETY_FACTOR,
-) -> float:
-    """Computes minimum condition-search poll cycle (seconds) from KIS API TPS limits."""
-    usable_tps = max(0.5, float(limiter_rate) * max(0.1, 1.0 - float(order_reserve_ratio)))
-    psearch_floor = float(safety_factor) / max(0.1, float(psearch_max_tps))
-    budget_floor = (max(1, int(calls_in_cycle)) / usable_tps) * float(safety_factor)
-    return max(psearch_floor, budget_floor)
-
 
 class RateLimiter:
     """

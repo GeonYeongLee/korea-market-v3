@@ -3,9 +3,9 @@ Unit & Resilience Tests for Korea Market v4 KIS Non-Broker Adapters & Live CLI (
 Covers:
   - `KisRealtimeFeed`: H0UNCNT0/H0STCNT0 routing, 40-slot eviction protection, multi-record & premarket isolation,
     H0STCNI0 immediate wake-up pulse, and P0-1 `AUTH_FAILED` WS reconnect recovery.
-  - `KisVenueResolver` & `KisConditionSearchAdapter`: UN/J isolation, poll exception safety, J-first no-double-fallback.
+  - `KisVenueResolver` & `KisScreenerAdapter.get_krx_open_price`: UN/J routing and confirmed open-price guard.
   - `KisMarketDataAdapter`: 10:00 late-open schedules, weekday staleness fail-safe, and P2-11 missing-feature fallback.
-  - `KISRestClient`: EGW00201 / Korean rate-limit retry vs business-500 no-retry, and psearch HTTP 500 tolerance.
+  - `KISRestClient`: EGW00201 / Korean rate-limit retry vs business-500 no-retry.
 """
 
 from __future__ import annotations
@@ -27,9 +27,9 @@ from config.settings import Settings
 from core.rate_limiter import RateLimiter
 from core.rest_client import KISRestClient
 from tests.fakes_v4 import FakeClock
-from v4.adapters.kis.condition_search import KisConditionSearchAdapter
 from v4.adapters.kis.feed import MAX_WS_SLOTS, KisRealtimeFeed
 from v4.adapters.kis.market_data import KisMarketDataAdapter
+from v4.adapters.kis.screener import KisScreenerAdapter
 from v4.adapters.kis.venue import KisVenueResolver
 from v4.adapters.kis.ws_session import AUTH_BACKOFF_INITIAL_SEC, handle_ws_raw_message, run_ws_loop
 from v4.models import MinutePulseEvent, Position, SessionSchedule, TickEvent
@@ -248,7 +248,7 @@ def test_ws_loop_recovers_from_auth_failed_and_reconnects() -> None:
     ]
 
 
-def test_venue_condition_search_un_j_isolation_and_no_double_fallback(caplog) -> None:
+def test_venue_routing_and_screener_krx_open_price() -> None:
     venue = KisVenueResolver({"005930"})
     assert venue.ws_tr_id("005930") == "H0UNCNT0" and venue.ws_tr_id("999990") == "H0STCNT0"
     assert venue.order_exchange("005930") == "SOR" and venue.order_exchange("999990") == "KRX"
@@ -257,167 +257,26 @@ def test_venue_condition_search_un_j_isolation_and_no_double_fallback(caplog) ->
     assert KisVenueResolver(None).is_nxt_or_none("005930") is None
 
     client = MagicMock()
-    client.cfg = Settings(env="real")
-    client.get_condition_search_result.return_value = [
-        {
-            "code": "005930",
-            "name": "삼성전자",
-            "open": "50000",
-            "low": "49800",
-            "price": "51000",
-            "trade_amt": "1500000",
-        },
-        {
-            "code": "Q53008",
-            "name": "삼성ETN",
-            "open": "10000",
-            "low": "9900",
-            "price": "10100",
-            "trade_amt": "50000",
-        },
-        {
-            "code": "0123A0",
-            "name": "알파코드",
-            "open": "10000",
-            "low": "9900",
-            "price": "10100",
-            "trade_amt": "50000",
-        },
-    ]
+    market_data = MagicMock()
+    market_data.venue = venue
+    screener = KisScreenerAdapter(client=client, market_data=market_data, venue=venue)
 
-    def _price_side_effect(sym: str, market_div: str) -> dict:
-        if market_div == "UN":
-            return {
-                "stck_oprc": "48000",
-                "stck_lwpr": "47500",
-                "stck_hgpr": "51500",
-                "stck_prpr": "51000",
-                "acml_tr_pbmn": "3000000000",
-                "acml_vol": "60000",
-            }
-        return {
-            "stck_oprc": "50000",
-            "stck_lwpr": "49800",
-            "stck_hgpr": "51500",
-            "stck_prpr": "51000",
-            "acml_tr_pbmn": "2000000000",
-            "acml_vol": "40000",
-            "stck_prdy_clpr": "49500",
-        }
+    # Pre-open returns None without REST call
+    assert asyncio.run(screener.get_krx_open_price("005930", datetime(2026, 11, 30, 8, 59))) is None
+    assert client.get_current_price.call_count == 0
 
-    client.get_current_price.side_effect = _price_side_effect
-    adapter = KisConditionSearchAdapter(
-        client=client, venue=venue, rate_limiter=RateLimiter(rate=1000.0, capacity=100.0)
-    )
-    now_dt = datetime(2026, 11, 30, 9, 5, 0)
+    # Zero volume quote is unconfirmed -> None
+    client.get_current_price.return_value = {"stck_oprc": "50000", "stck_prpr": "50000", "acml_vol": "0"}
+    assert asyncio.run(screener.get_krx_open_price("005930", datetime(2026, 11, 30, 9, 0))) is None
 
-    async def _run() -> None:
-        with caplog.at_level(logging.INFO, logger="korea_market.v4.adapters.kis.condition_search"):
-            cands = await adapter.poll_candidates(now_dt)
-            cands_repeat = await adapter.poll_candidates(now_dt.replace(second=15))
-        assert len(cands) == 1 and len(cands_repeat) == 1
-        assert cands[0].krx_cum_turnover == 1_500_000_000.0
-        drop_logs = [
-            r.message for r in caplog.records if "filtered non-6digit symbols" in r.message
-        ]
-        assert len(drop_logs) == 1
-        assert "raw_count=3" in drop_logs[0] and "kept=1" in drop_logs[0]
-        assert "Q53008" in drop_logs[0] and "0123A0" in drop_logs[0]
+    # Confirmed regular-session quote -> exact J stck_oprc
+    client.get_current_price.return_value = {"stck_oprc": "50100", "stck_prpr": "50200", "acml_vol": "1200"}
+    assert asyncio.run(screener.get_krx_open_price("005930", datetime(2026, 11, 30, 9, 0))) == 50100.0
+    client.get_current_price.assert_called_with("005930", "J")
 
-        snap = await adapter.get_intraday_snapshot("005930", now_dt)
-        assert snap is not None and snap.cum_turnover == 3_000_000_000.0
-        assert snap.day_open == 50000.0 and snap.day_low == 49800.0
-
-        client.get_current_price.side_effect = lambda sym, m: (
-            (_ for _ in ()).throw(RuntimeError("UN failed"))
-            if m == "UN"
-            else _price_side_effect(sym, "J")
-        )
-        snap_fb = await adapter.get_intraday_snapshot("005930", now_dt)
-        assert (
-            snap_fb is not None
-            and snap_fb.cum_turnover == 2_000_000_000.0
-            and snap_fb.day_open == 50000.0
-        )
-
-        client.get_condition_search_result.side_effect = requests.exceptions.HTTPError(
-            "500 Server Error"
-        )
-        assert await adapter.poll_candidates(now_dt, seq="1") == []
-
-    asyncio.run(_run())
-
-    # Real KISRestClient bound method receives allow_fallback=False:
-    # NXT symbol queries ["UN", "J"] (2 calls, never 4); non-NXT symbol queries ["J", "UN"] (2 calls, never 4).
-    real_client = KISRestClient(
-        cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0)
-    )
-    seen_divs: list[str] = []
-
-    def _fake_send(method, url, headers=None, params=None, json=None, timeout=10):
-        seen_divs.append(params["FID_COND_MRKT_DIV_CODE"])
-        return _mock_http_resp(200, {"rt_cd": "0", "output2": []})
-
-    with (
-        patch.object(real_client.token_mgr, "get_access_token", return_value="tok"),
-        patch.object(real_client, "_send_request", side_effect=_fake_send),
-    ):
-        adapter_real = KisConditionSearchAdapter(client=real_client, venue=venue)
-        assert (
-            asyncio.run(
-                adapter_real.get_recent_minute_bars("005930", datetime(2026, 11, 30, 9, 10, 0))
-            )
-            == []
-        )
-        assert seen_divs == ["UN", "J"]
-        seen_divs.clear()
-        assert (
-            asyncio.run(
-                adapter_real.get_recent_minute_bars("999990", datetime(2026, 11, 30, 9, 10, 0))
-            )
-            == []
-        )
-        assert seen_divs == ["J", "UN"]
-
-    # P2-2: NXT symbol whose UN minute bars are premarket-only (< 09:00) falls back to J regular bars.
-    pm_client = MagicMock()
-    pm_client.cfg = Settings(env="real")
-    pm_divs: list[str] = []
-
-    def _bars_side_effect(sym: str, to_hour: str, m_div: str) -> list:
-        pm_divs.append(m_div)
-        if m_div == "UN":
-            return [
-                {
-                    "stck_cntg_hour": "083000",
-                    "stck_oprc": "10000",
-                    "stck_hgpr": "10100",
-                    "stck_lwpr": "9950",
-                    "stck_prpr": "10050",
-                    "cntg_vol": "500",
-                    "acml_tr_pbmn": "5000000",
-                }
-            ]
-        return [
-            {
-                "stck_cntg_hour": "090100",
-                "stck_oprc": "10200",
-                "stck_hgpr": "10400",
-                "stck_lwpr": "10150",
-                "stck_prpr": "10350",
-                "cntg_vol": "1000",
-                "acml_tr_pbmn": "10350000",
-            }
-        ]
-
-    pm_client.get_today_minute_bars.side_effect = _bars_side_effect
-    pm_adapter = KisConditionSearchAdapter(
-        client=pm_client, venue=venue, rate_limiter=RateLimiter(rate=1000.0, capacity=100.0)
-    )
-    bars = asyncio.run(pm_adapter.get_recent_minute_bars("005930", datetime(2026, 11, 30, 9, 1, 30)))
-    assert pm_divs == ["UN", "J"] and len(bars) == 1
-    assert bars[0].dt == datetime(2026, 11, 30, 9, 1, 0)
-    assert bars[0].open == 10200.0 and bars[0].close == 10350.0
+    # REST failure never propagates
+    client.get_current_price.side_effect = RuntimeError("timeout")
+    assert asyncio.run(screener.get_krx_open_price("005930", datetime(2026, 11, 30, 9, 1))) is None
 
 
 def test_market_data_session_schedule_staleness_and_missing_features(tmp_path, caplog) -> None:
@@ -518,7 +377,7 @@ def test_market_data_session_schedule_staleness_and_missing_features(tmp_path, c
     assert miss_feats == {}
 
 
-def test_rest_client_egw00201_retry_and_psearch_http500_tolerance(caplog) -> None:
+def test_rest_client_egw00201_retry() -> None:
     client = KISRestClient(
         cfg=Settings(env="real"), limiter=RateLimiter(rate=1000.0, capacity=100.0)
     )
@@ -545,42 +404,3 @@ def test_rest_client_egw00201_retry_and_psearch_http500_tolerance(caplog) -> Non
     ):
         assert client._send_request("POST", f"{client.base_url}/order", json={}) is r_biz
         assert m_post.call_count == 1 and m_sleep.call_count == 0
-
-    r_mca05918 = _mock_http_resp(
-        200, {"rt_cd": "1", "msg_cd": "MCA05918", "msg1": "종목검색 결과가 없습니다."}
-    )
-    r_500_json = _mock_http_resp(
-        500, {"rt_cd": "1", "msg_cd": "MCA00000", "msg1": "조회된 데이터가 없습니다"}
-    )
-    r_500_html = _mock_http_resp(500, ValueError("not json"), text="Internal Server Error")
-    r_empty_ok = _mock_http_resp(
-        200, {"rt_cd": "0", "msg_cd": "MCA00000", "msg1": "정상처리 되었습니다.", "output2": []}
-    )
-    with (
-        caplog.at_level(logging.DEBUG, logger="kis.rest"),
-        patch.object(client.token_mgr, "get_access_token", return_value="tok"),
-        patch.object(
-            client.session,
-            "get",
-            side_effect=[r_mca05918, r_500_json, r_500_html, r_500_html, r_500_html, r_empty_ok],
-        ),
-        patch("core.rest_client.time.sleep"),
-    ):
-        assert client.get_condition_search_result("0") == []
-        mca_recs = [r for r in caplog.records if "MCA05918" in r.message]
-        assert len(mca_recs) == 1 and mca_recs[0].levelno == logging.DEBUG
-        assert not any(
-            r.levelno >= logging.WARNING and "MCA05918" in r.message for r in caplog.records
-        )
-
-        assert client.get_condition_search_result("0") == []
-        assert any(r.levelno == logging.WARNING and "MCA00000" in r.message for r in caplog.records)
-
-        assert client.get_condition_search_result("1") == []
-        assert any(r.levelno == logging.WARNING and "HTTP 500" in r.message for r in caplog.records)
-
-        assert client.get_condition_search_result("0") == []
-        assert any(
-            r.levelno == logging.INFO and "rt_cd=0 msg_cd=MCA00000 returned 0 rows" in r.message
-            for r in caplog.records
-        )

@@ -23,19 +23,16 @@ from config.settings import settings
 from core.rest_client import KISRestClient
 from core.telemetry import telemetry
 from v4.adapters.kis import (
-    KisConditionSearchAdapter,
     KisLiveBrokerAdapter,
     KisLiveClock,
     KisMarketDataAdapter,
     KisRealtimeFeed,
     KisScreenerAdapter,
-    ThrottledConditionSearchAdapter,
 )
 from v4.audit_sink import JsonlAuditSink
 from v4.interfaces import (
     IBrokerPort,
     IClock,
-    IConditionSearchPort,
     IMarketDataPort,
     IPositionStore,
     IRealtimeFeedPort,
@@ -65,7 +62,6 @@ class LiveAdapters:
     clock: IClock
     market_data: IMarketDataPort
     broker: IBrokerPort
-    cond: IConditionSearchPort
     screener: IScreenerPort | None
     position_store: IPositionStore
     feed: IRealtimeFeedPort
@@ -97,12 +93,6 @@ def build_live_adapters(
         initial_capital=capital,
         venue=market_data.venue,
     )
-    intraday_strat = next((s for s in strategies if not s.allow_overnight), strategies[0])
-    raw_cond = KisConditionSearchAdapter(client=rest_client, venue=market_data.venue)
-    cond = ThrottledConditionSearchAdapter(
-        inner=raw_cond,
-        min_turnover_fn=intraday_strat.scanner.effective_min_turnover,
-    )
     screener = (
         KisScreenerAdapter(client=rest_client, market_data=market_data, venue=market_data.venue)
         if has_screener
@@ -122,7 +112,6 @@ def build_live_adapters(
         clock=clock,
         market_data=market_data,
         broker=broker,
-        cond=cond,
         screener=screener,
         position_store=position_store,
         feed=feed,
@@ -193,7 +182,6 @@ async def run_v4_live_async(
     out = console or Console()
     telemetry.setup_file_logging(level=logging.INFO)
     capital = float(getattr(args, "capital", 10_000_000.0))
-    poll_interval = max(0.0, float(getattr(args, "poll_interval", 0.0) or 0.0))
 
     strategies = build_v4_strategies(args, execution_mode="pessimistic")
     profile_name = resolve_strategy_name(args)
@@ -205,7 +193,6 @@ async def run_v4_live_async(
     clock = adapters.clock
     market_data = adapters.market_data
     broker = adapters.broker
-    cond = adapters.cond
     screener = adapters.screener
     position_store = adapters.position_store
     feed = adapters.feed
@@ -229,7 +216,7 @@ async def run_v4_live_async(
 
     today = clock.now().date()
     session = await market_data.get_session_schedule(today)
-    set_open_time = getattr(cond, "set_market_open_time", None)
+    set_open_time = getattr(screener, "set_market_open_time", None)
     if callable(set_open_time):
         set_open_time(session.market_open_time)
     if hasattr(feed, "market_open_time"):
@@ -247,12 +234,7 @@ async def run_v4_live_async(
     for sym in sorted(protected_syms):
         await feed.subscribe(sym)
 
-    compute_min_cycle = getattr(cond, "compute_min_cycle_sec", None)
-    base_min_cycle = max(
-        poll_interval,
-        float(compute_min_cycle(1)) if callable(compute_min_cycle) else 0.0,
-    )
-    limiter = getattr(cond, "limiter", None)
+    limiter = getattr(adapters.rest_client, "limiter", None)
     limiter_rate = float(getattr(limiter, "rate", 0.0) or 0.0)
     session_end = getattr(feed, "session_end_time", None) or session.market_close_time
     out.print(
@@ -261,7 +243,7 @@ async def run_v4_live_async(
             f"• Environment : [yellow]REAL[/yellow] | Strategy: [yellow]{profile_name}[/yellow]\n"
             f"• Capital     : [white]{capital:,.0f} KRW[/white] | Open Orders: [white]{len(open_events)}[/white] | Holdings: [white]{len(broker.get_positions())}[/white]\n"
             f"• Session     : [white]{session.market_open_time.strftime('%H:%M')} ~ {session_end.strftime('%H:%M')}[/white]\n"
-            f"• Poll Cycle  : [white]auto >= {base_min_cycle:.2f}s (KIS {limiter_rate:.0f} TPS)[/white]",
+            f"• Screener    : [white]KIS REST (rate limit {limiter_rate:.0f} TPS)[/white]",
             title="[bold green]🚀 v4 Pre-Market Sync Complete[/bold green]",
             expand=False,
         )
@@ -281,16 +263,12 @@ async def run_v4_live_async(
             strategy=strat,
             clock=clock,
             market_data=market_data,
-            condition_search=cond,
             feed=feed,
             broker=ScopedBrokerAdapter(broker, strategy_id=strat.strategy_id, drive_mtm=(idx == 0)),
             risk_guard=DailyRiskGuard.for_strategy(strat),
             execution_mode="pessimistic",
             is_live_tick_driven=True,
             audit_sink=audit_sink,
-            condition_poll_interval_sec=(
-                None if _strategy_uses_screener(strat) else poll_interval
-            ),
             screener=screener if _strategy_uses_screener(strat) else None,
             position_store=position_store,
             order_book=market_data,

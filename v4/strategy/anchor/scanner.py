@@ -15,14 +15,12 @@ from datetime import date, datetime, time, timedelta
 
 from v4.interfaces import IScannerComponent
 from v4.models import (
-    ConditionCandidate,
     ExecutionMode,
-    IntradaySnapshot,
     MinuteBar,
     ScreenerCandidate,
     SymbolFeatures,
 )
-from v4.strategy.anchor_scoring import (
+from v4.strategy.anchor.scoring import (
     close_location,
     compute_score_alpha1,
     compute_score_leader,
@@ -267,11 +265,3 @@ class AnchorOvernightScannerV4(IScannerComponent):
         ):
             return [bar.symbol]
         return None
-
-    def evaluate_candidate(
-        self,
-        cand: ConditionCandidate,
-        snapshot: IntradaySnapshot | None = None,
-        recent_bars: list[MinuteBar] | None = None,
-    ) -> bool:
-        return cand.symbol in self._selected_map

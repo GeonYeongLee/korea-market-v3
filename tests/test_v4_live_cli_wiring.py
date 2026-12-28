@@ -19,14 +19,12 @@ from rich.console import Console
 from tests.fakes_v4 import (
     AdvancingClock,
     FakeBroker,
-    FakeConditionSearch,
     FakeFeed,
     FakeMarketData,
 )
 from v4.interfaces import (
     IBrokerPort,
     IClock,
-    IConditionSearchPort,
     IMarketDataPort,
     IRealtimeFeedPort,
 )
@@ -157,7 +155,6 @@ def _make_adapters(
     broker: FakeBroker,
     feed: FakeFeed,
     position_store: FakePositionStore,
-    cond: FakeConditionSearch | None = None,
     screener: FakeScreener | None = None,
     market_data: _VendorMarketData | None = None,
     logs_dir: str = "logs-test",
@@ -174,7 +171,6 @@ def _make_adapters(
             prev_closes={SYM: 48_000.0},
         ),
         broker=broker,
-        cond=cond or FakeConditionSearch(),
         screener=screener if screener is not None else FakeScreener(),
         position_store=position_store,
         feed=feed,
@@ -490,38 +486,6 @@ class _RecordingBroker(FakeBroker):
         }
 
 
-class _RecordingConditionSearch(FakeConditionSearch):
-    def __init__(self, client=None, venue=None, **kw) -> None:
-        super().__init__()
-        self.client = client
-        self.venue = venue
-        self.init_kwargs = {"client": client, "venue": venue, **kw}
-
-
-class _RecordingThrottledConditionSearch(FakeConditionSearch):
-    """Thin wrapper recording inner/min_turnover_fn but delegating to the fake inner."""
-
-    instances: ClassVar[list[_RecordingThrottledConditionSearch]] = []
-
-    def __init__(self, inner=None, min_turnover_fn=None, **kw) -> None:
-        super().__init__()
-        self.inner = inner
-        self._inner = inner
-        self.min_turnover_fn = min_turnover_fn
-        self._min_turnover_fn = min_turnover_fn
-        self.init_kwargs = {"inner": inner, "min_turnover_fn": min_turnover_fn, **kw}
-        _RecordingThrottledConditionSearch.instances.append(self)
-
-    async def poll_candidates(self, as_of, seq="0"):
-        return await self.inner.poll_candidates(as_of, seq=seq)
-
-    async def get_intraday_snapshot(self, symbol, as_of):
-        return await self.inner.get_intraday_snapshot(symbol, as_of)
-
-    async def get_recent_minute_bars(self, symbol, as_of, limit=30):
-        return await self.inner.get_recent_minute_bars(symbol, as_of, limit=limit)
-
-
 class _RecordingScreener(FakeScreener):
     def __init__(self, client=None, market_data=None, venue=None, **kw) -> None:
         super().__init__()
@@ -563,7 +527,6 @@ def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
     import v4.live_cli as live_cli
 
     _NoNetworkRestClient.instances.clear()
-    _RecordingThrottledConditionSearch.instances.clear()
 
     fake_cfg = SimpleNamespace(
         logs_dir=str(tmp_path),
@@ -589,10 +552,6 @@ def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
         live_cli, "KisMarketDataAdapter", _fake_market_data_factory(market_data_instances)
     )
     monkeypatch.setattr(live_cli, "KisLiveBrokerAdapter", _RecordingBroker)
-    monkeypatch.setattr(live_cli, "KisConditionSearchAdapter", _RecordingConditionSearch)
-    monkeypatch.setattr(
-        live_cli, "ThrottledConditionSearchAdapter", _RecordingThrottledConditionSearch
-    )
     monkeypatch.setattr(live_cli, "KisScreenerAdapter", _RecordingScreener)
     monkeypatch.setattr(live_cli, "KisRealtimeFeed", _RecordingFeed)
 
@@ -605,12 +564,11 @@ def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
     assert isinstance(adapters.clock, IClock)
     assert isinstance(adapters.market_data, IMarketDataPort)
     assert isinstance(adapters.broker, IBrokerPort)
-    assert isinstance(adapters.cond, IConditionSearchPort)
     assert isinstance(adapters.feed, IRealtimeFeedPort)
     assert adapters.screener is not None
     assert isinstance(adapters.screener, FakeScreener)
 
-    # Venue identity: broker/cond/screener/feed all received market_data.venue (same object)
+    # Venue identity: broker/screener/feed all received market_data.venue (same object)
     venue = adapters.market_data.venue
     assert adapters.broker.venue is venue
     assert adapters.broker.init_kwargs["venue"] is venue
@@ -620,15 +578,6 @@ def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
     assert adapters.broker.init_kwargs["initial_capital"] == 10_000_000.0
     assert adapters.broker.get_positions() == {}
     assert adapters.broker.get_pending_orders() == []
-    assert _RecordingThrottledConditionSearch.instances, "throttled wrapper must be constructed"
-    throttled = _RecordingThrottledConditionSearch.instances[-1]
-    assert adapters.cond is throttled
-    assert isinstance(throttled.inner, FakeConditionSearch)
-    assert throttled.inner.venue is venue
-    # Mirrors build_live_adapters: first non-overnight strategy, else strategies[0]
-    # (anchor_overnight-only builds have no intraday strategy -> fallback).
-    intraday = next((s for s in overnight_strats if not s.allow_overnight), overnight_strats[0])
-    assert throttled.min_turnover_fn == intraday.scanner.effective_min_turnover
 
     assert adapters.screener.venue is venue
     assert adapters.screener.client is adapters.rest_client
@@ -660,7 +609,6 @@ def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
     assert adapters2.screener is None
     assert isinstance(adapters2.clock, IClock)
     assert isinstance(adapters2.broker, IBrokerPort)
-    assert isinstance(adapters2.cond, IConditionSearchPort)
     assert isinstance(adapters2.feed, IRealtimeFeedPort)
     assert adapters2.broker.venue is adapters2.market_data.venue
     assert str(adapters2.position_store.path).endswith("positions_ledger.json")

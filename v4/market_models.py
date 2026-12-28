@@ -162,66 +162,10 @@ class MinuteBar:
 
 
 @dataclass(slots=True)
-class ConditionCandidate:
-    """
-    HTS (`HHKST03900400`) or causal emulator candidate. `krx_day_low` / `prior_krx_day_low`
-    are strictly >= `market_open_time` (`prior_krx_day_low` < minute `M` for `optimistic` MAE).
-    Fast-Pass is only permitted when `seq == "0"` or `curr_bar_surge_ok is True`.
-    """
-
-    symbol: str
-    name: str = ""
-    day_open: float = 0.0
-    krx_day_low: float = 0.0
-    prior_krx_day_low: float = 0.0
-    krx_cum_turnover: float = 0.0
-    current_price: float = 0.0
-    prev_close: float = 0.0
-    bar_open: float = 0.0
-    bar_high: float = 0.0
-    bar_low: float = 0.0
-    bar_close: float = 0.0
-    bar_volume: int = 0
-    bar_turnover: float = 0.0
-    bar_dt: datetime | None = None
-    curr_bar_surge_ok: bool | None = None
-    prev_bar_surge_ok: bool | None = None
-    is_nxt_eligible: bool | None = None
-    seq: str = ""
-    as_of: datetime | None = None
-    chgrate: float = 0.0
-    cttr: float = 0.0
-    turnover_rank: int = 0
-
-
-@dataclass(slots=True)
-class IntradaySnapshot:
-    """
-    Causal snapshot at `as_of` (`UN` -> `J` fallback).
-    For NXT-eligible stocks in live: `cum_turnover`/`cum_volume` come from `"UN"`, while
-    `day_open`/`day_low`/`day_high` MUST come from `"J"` or regular (>= market_open_time) bars.
-    """
-
-    symbol: str
-    as_of: datetime
-    day_open: float
-    day_low: float
-    day_high: float
-    current_price: float
-    cum_turnover: float
-    cum_volume: int
-    is_nxt_eligible: bool = False
-    source: str = "J"
-    prev_close: float = 0.0
-    premarket_low: float = 0.0
-    premarket_turnover: float = 0.0
-
-
-@dataclass(slots=True)
 class MinutePulseEvent:
     """
     Session pulse driving stale-buy cleanup, `15:21` timeout checks up to `market_close_time`,
-    and minute-boundary HTS polling in backtest (`condition_poll_interval_sec is None`).
+    and scheduled cross-sectional screener windows.
     Live housekeeping pulses emit with `is_minute_boundary=False` between minute rollovers.
     """
 

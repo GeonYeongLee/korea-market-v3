@@ -62,8 +62,6 @@ CHECKED_READ_ONLY_APIS = frozenset(
         "get_volume_rank",
         "get_daily_bars",
         "get_index_daily_bars",
-        "get_today_minute_bars",
-        "get_condition_search_result",
         "inquire_daily_ccld",
     }
 )
@@ -281,48 +279,6 @@ def test_quote_and_ranks(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
         all_ok = False
         results["index_daily_bars"] = {"status": "FAIL", "error": str(e)}
 
-    # 5c. Today Minute Bars (FHKST03010200)
-    t0 = time.time()
-    try:
-        m_bars = client.get_today_minute_bars("005930", market_div="J")
-        t_el = (time.time() - t0) * 1000
-        if not isinstance(m_bars, list):
-            raise RuntimeError("Unexpected minute bars response type")
-        results["today_minute_bars"] = {
-            "status": "PASS",
-            "latency_ms": round(t_el, 1),
-            "count": len(m_bars),
-        }
-    except Exception as e:
-        all_ok = False
-        results["today_minute_bars"] = {"status": "FAIL", "error": str(e)}
-
-    # 6. HTS Condition Search (TR: HHKST03900400, seq="0" & seq="1")
-    t0 = time.time()
-    try:
-        cond0 = client.get_condition_search_result(seq="0")
-        cond1 = client.get_condition_search_result(seq="1")
-        t_el = (time.time() - t0) * 1000
-        results["condition_search"] = {
-            "status": "PASS",
-            "latency_ms": round(t_el, 1),
-            "count": len(cond0),
-            "seq1_count": len(cond1),
-            "top5": [
-                {
-                    "code": it.get("code"),
-                    "name": it.get("name"),
-                    "price": float(it.get("price", 0)),
-                    "open": float(it.get("open", 0)),
-                    "turnover_krw": float(it.get("trade_amt", 0)) * 1000.0,
-                }
-                for it in cond0[:5]
-            ],
-        }
-    except Exception as e:
-        all_ok = False
-        results["condition_search"] = {"status": "FAIL", "error": str(e)}
-
     return all_ok, results
 
 
@@ -347,11 +303,11 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, dict[str, Any]]:
     try:
         from core.krx_symbols import load_nxt_symbol_set
         from v4.adapters.kis import (
-            KisConditionSearchAdapter,
             KisLiveBrokerAdapter,
             KisLiveClock,
             KisMarketDataAdapter,
             KisRealtimeFeed,
+            KisScreenerAdapter,
         )
 
         nxt_set = load_nxt_symbol_set(DEFAULT_NXT_SYMBOLS_PATH)
@@ -370,10 +326,10 @@ def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, dict[str, Any]]:
             return False, {"status": "FAIL", "error": f"Unexpected WS routing: {nxt_tr}/{krx_tr}"}
 
         _ = (
-            KisConditionSearchAdapter,
             KisLiveBrokerAdapter,
             KisLiveClock,
             KisMarketDataAdapter,
+            KisScreenerAdapter,
         )
         return True, {
             "status": "PASS",
@@ -696,38 +652,6 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
     else:
         checklist.append(("업종 지수 일봉 조회 API (U)", "FAIL", idx_data.get("error", "오류")))
         console.print(f"  [red]✗[/red] 업종 지수 일봉 조회 API 실패: {idx_data.get('error')}")
-
-    m_data = mkt_res.get("today_minute_bars", {})
-    if m_data.get("status") == "PASS":
-        checklist.append(
-            (
-                "당일 분봉 조회 API (J)",
-                "PASS",
-                f"{m_data.get('latency_ms')}ms ({m_data.get('count')}봉 수신)",
-            )
-        )
-        console.print(
-            f"  [green]✓[/green] 당일 분봉 조회 API 수신 성공 ({m_data.get('latency_ms')}ms, {m_data.get('count')}봉)"
-        )
-    else:
-        checklist.append(("당일 분봉 조회 API (J)", "FAIL", m_data.get("error", "오류")))
-        console.print(f"  [red]✗[/red] 당일 분봉 조회 API 실패: {m_data.get('error')}")
-
-    cs_data = mkt_res.get("condition_search", {})
-    if cs_data.get("status") == "PASS":
-        checklist.append(
-            (
-                "HTS 조건검색 API (seq=0/1)",
-                "PASS",
-                f"{cs_data.get('latency_ms')}ms (seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)",
-            )
-        )
-        console.print(
-            f"  [green]✓[/green] HTS 조건검색 API (seq='0'/'1') 수신 성공 ({cs_data.get('latency_ms')}ms, seq0:{cs_data.get('count')}개, seq1:{cs_data.get('seq1_count', 0)}개)"
-        )
-    else:
-        checklist.append(("HTS 조건검색 API (seq=0/1)", "FAIL", cs_data.get("error", "오류")))
-        console.print(f"  [red]✗[/red] HTS 조건검색 API 실패: {cs_data.get('error')}")
     console.print()
 
     # 5. Order Inquiry (Safe)
@@ -815,7 +739,7 @@ def run_preflight_checks(env_override: str | None = None, skip_ws: bool = False)
         Panel.fit(
             f"종합 판정: {status_text}\n"
             f"가동 명령어:\n"
-            f"  - 3전략 통합 실전 가동 (v4): [bold red]python main.py live --strategy all --yes[/bold red]\n"
+            f"  - 5전략 통합 실전 가동 (v4): [bold red]python main.py live --strategy all --yes[/bold red]\n"
             f"  - 단일/부분 실행 예시      : python main.py live --strategy anchor_overnight --yes",
             border_style="green" if all_passed else "red",
         )

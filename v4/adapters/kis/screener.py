@@ -46,6 +46,24 @@ class KisScreenerAdapter(IScreenerPort):
         self.venue = venue or market_data.venue
         self.top_quote_limit = int(top_quote_limit)
         self._daily_60d_cache: dict[tuple[str, str], float] = {}
+        self.market_open_time: time = time(9, 0)
+
+    def set_market_open_time(self, open_time: time) -> None:
+        self.market_open_time = open_time
+
+    async def get_krx_open_price(self, symbol: str, as_of: datetime) -> float | None:
+        """Returns confirmed KRX regular-session open (`FHKST01010100` `"J"` `stck_oprc`)."""
+        if as_of.time() < self.market_open_time:
+            return None
+        try:
+            j_out = await asyncio.to_thread(self.client.get_current_price, symbol, "J") or {}
+        except Exception as exc:
+            logger.warning("get_krx_open_price(%s, J) failed: %s", symbol, exc, exc_info=True)
+            return None
+        if safe_float(j_out.get("stck_prpr")) <= 0.0 or safe_float(j_out.get("acml_vol")) <= 0.0:
+            return None
+        open_px = safe_float(j_out.get("stck_oprc"))
+        return open_px if open_px > 0.0 else None
 
     async def _resolve_prev_60d_high(
         self, symbol: str, features: dict[str, Any], trade_date_str: str
