@@ -15,7 +15,7 @@ from rich.panel import Panel
 from audit.universal_auditor import UniversalStrategyAuditor
 from core.logging import setup_logger
 from core.utils import configure_utf8_stdio
-from v4.strategy.factory import STRATEGY_PROFILES
+from strategy.factory import STRATEGY_PROFILES
 
 configure_utf8_stdio()
 
@@ -25,14 +25,14 @@ logger = setup_logger()
 
 def cmd_backtest(args: argparse.Namespace) -> None:
     """Runs unified v4 deterministic backtest with rich metrics & CSV export."""
-    from v4.cli import cmd_v4_backtest
+    from engine.cli import cmd_v4_backtest
 
     cmd_v4_backtest(args, console=console)
 
 
 def cmd_audit(args: argparse.Namespace) -> None:
     """Runs Universal Strategy Contract Verification Suite on assembled v4 strategy."""
-    from v4.strategy.factory import build_v4_strategies, resolve_strategy_name
+    from strategy.factory import build_v4_strategies, resolve_strategy_name
 
     profile_name = resolve_strategy_name(args)
     strategies = build_v4_strategies(args, execution_mode=args.ambiguity_mode)
@@ -89,7 +89,7 @@ def cmd_review_failures() -> None:
 
 def cmd_live(args: argparse.Namespace) -> None:
     """Runs unified v4 live real cash trading on KIS REAL (requires --yes)."""
-    from v4.live_cli import cmd_v4_live
+    from engine.live_cli import cmd_v4_live
 
     cmd_v4_live(args, console=console)
 
@@ -499,7 +499,7 @@ def main() -> None:
     elif args.command == "check-live":
         cmd_check_live(args)
     elif args.command == "pack-data":
-        from v4.adapters.backtest.packer import pack_trading_days
+        from adapters.backtest.packer import pack_trading_days
 
         packed, skipped = pack_trading_days(
             args.data_dir, args.start, args.end, overwrite=args.overwrite

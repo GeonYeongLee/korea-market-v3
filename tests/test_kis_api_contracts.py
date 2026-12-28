@@ -3,7 +3,7 @@ Self-Enforcing KIS Open API Contract Test Suite for Korea Market v4.
 
 Enforces 4 structural gates:
   1. AST Auto-Discovery: Every `/oauth2/` & `/uapi/` path and every KIS TR_ID in
-     `core/` and `v4/adapters/kis/` MUST be registered in `core/kis_api_contracts.py`.
+     `core/` and `adapters/kis/` MUST be registered in `core/kis_api_contracts.py`.
   2. 100% Live REST Transport Verification: Every `used_in_live=True` contract in
      `REST_API_CONTRACTS` MUST have an executable case in `REST_CONTRACT_CASES`
      verifying URL, HTTP method, REAL/VTS `tr_id`, required/forbidden keys, and parsing.
@@ -33,6 +33,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import check_live_readiness
+from adapters.kis.feed import KisRealtimeFeed
+from adapters.kis.feed_parser import (
+    build_ws_sub_payload,
+    parse_execution_notice,
+    parse_tick_records,
+    parse_ws_control_frame,
+)
+from adapters.kis.ws_session import (
+    handle_ws_raw_message,
+    run_pulse_and_watchdog_loop,
+    run_ws_loop,
+)
 from config.settings import KISEndpoints, Settings
 from core.auth import TokenManager
 from core.kis_api_contracts import (
@@ -46,18 +58,6 @@ from core.kis_api_contracts import (
 )
 from core.rate_limiter import RateLimiter
 from core.rest_client import KISRestClient
-from v4.adapters.kis.feed import KisRealtimeFeed
-from v4.adapters.kis.feed_parser import (
-    build_ws_sub_payload,
-    parse_execution_notice,
-    parse_tick_records,
-    parse_ws_control_frame,
-)
-from v4.adapters.kis.ws_session import (
-    handle_ws_raw_message,
-    run_pulse_and_watchdog_loop,
-    run_ws_loop,
-)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _PATH_RE = re.compile(r"(/(?:oauth2|uapi)/[A-Za-z0-9_./-]+)")
@@ -77,7 +77,7 @@ def _runtime_kis_files() -> list[Path]:
         REPO_ROOT / "core" / "rest_client.py",
         REPO_ROOT / "config" / "settings.py",
     ]
-    files.extend(sorted((REPO_ROOT / "v4" / "adapters" / "kis").glob("*.py")))
+    files.extend(sorted((REPO_ROOT / "adapters" / "kis").glob("*.py")))
     return files
 
 
@@ -688,7 +688,7 @@ def test_ws_control_frames_tick_power_and_aes_cni_decryption() -> None:
     assert parsed_idx8 is not None and parsed_idx8["symbol"] == "005930"
 
     # Official TTTC0081R mixed-case `excg_id_dvsn_Cd` and `ord_orgno` key extraction
-    from v4.adapters.kis.broker_orders import extract_ccld_exchanges, extract_ccld_org_nos
+    from adapters.kis.broker_orders import extract_ccld_exchanges, extract_ccld_org_nos
 
     ccld_rows = [{"odno": "0001236", "pdno": "005930", "ord_orgno": "06010", "excg_id_dvsn_Cd": "SOR"}]
     assert extract_ccld_org_nos(ccld_rows) == {"0001236": "06010"}
@@ -834,7 +834,7 @@ def test_ws_session_pingpong_auto_cni_subscribe_and_watchdog() -> None:
             f_wd._running = False
 
         f_wd.hard_reconnect = _fake_hard_reconnect  # type: ignore[method-assign]
-        with patch("v4.adapters.kis.ws_session.asyncio.sleep", new=AsyncMock()):
+        with patch("adapters.kis.ws_session.asyncio.sleep", new=AsyncMock()):
             await run_pulse_and_watchdog_loop(f_wd)
         assert reconnect_called is True
 

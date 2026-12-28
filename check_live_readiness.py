@@ -37,12 +37,12 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from adapters.kis._parsers import parse_optional_float, parse_orderable_cash_basis
 from config.settings import Settings, settings
 from core.auth import TokenManager
 from core.krx_symbols import DEFAULT_NXT_SYMBOLS_PATH
 from core.rest_client import KISRestClient
 from core.utils import KST, configure_utf8_stdio
-from v4.adapters.kis._parsers import parse_optional_float, parse_orderable_cash_basis
 
 configure_utf8_stdio()
 
@@ -299,16 +299,16 @@ def test_order_inquiry(client: KISRestClient) -> tuple[bool, dict[str, Any]]:
 
 
 def test_v4_adapters_readiness(cfg: Settings) -> tuple[bool, dict[str, Any]]:
-    """Verifies v4.adapters.kis imports, NXT metadata, and H0UNCNT0/H0STCNT0 WS routing."""
+    """Verifies adapters.kis imports, NXT metadata, and H0UNCNT0/H0STCNT0 WS routing."""
     try:
-        from core.krx_symbols import load_nxt_symbol_set
-        from v4.adapters.kis import (
+        from adapters.kis import (
             KisLiveBrokerAdapter,
             KisLiveClock,
             KisMarketDataAdapter,
             KisRealtimeFeed,
             KisScreenerAdapter,
         )
+        from core.krx_symbols import load_nxt_symbol_set
 
         nxt_set = load_nxt_symbol_set(DEFAULT_NXT_SYMBOLS_PATH)
         if not nxt_set:
@@ -344,7 +344,7 @@ async def test_websocket_handshake(cfg: Settings) -> tuple[bool, dict[str, Any]]
     """Test 7: WebSocket Handshake & Connectivity via v4 KisRealtimeFeed."""
     import asyncio
 
-    from v4.adapters.kis.feed import KisRealtimeFeed
+    from adapters.kis.feed import KisRealtimeFeed
 
     t0 = time.time()
     feed = KisRealtimeFeed(cfg=cfg)

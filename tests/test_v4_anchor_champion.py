@@ -8,10 +8,10 @@ from datetime import date, datetime, time
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from adapters.backtest.broker import BacktestBrokerAdapter
+from adapters.backtest.parquet_loader import load_day_bar_index
 from core.krx_ticks import round_to_krx_tick
-from v4.adapters.backtest.broker import BacktestBrokerAdapter
-from v4.adapters.backtest.parquet_loader import load_day_bar_index
-from v4.models import (
+from engine.models import (
     MinuteBar,
     OrderRequest,
     OrderSide,
@@ -21,9 +21,9 @@ from v4.models import (
     ScreenerCandidate,
     TickEvent,
 )
-from v4.strategy.anchor.entry import AnchorCloseEntryV4
-from v4.strategy.anchor.exit import AnchorOvernightExitV4
-from v4.strategy.anchor.scanner import AnchorOvernightScannerV4
+from strategy.anchor.entry import AnchorCloseEntryV4
+from strategy.anchor.exit import AnchorOvernightExitV4
+from strategy.anchor.scanner import AnchorOvernightScannerV4
 
 
 def _seed_overnight_position(broker: BacktestBrokerAdapter, symbol: str = "005930") -> None:
@@ -392,11 +392,11 @@ def test_anchor_entry_sizing_and_nxt_metadata() -> None:
     assert entry.resolve_slot_notional(2, 10_000_000.0, 5_000_000.0) == 5_000_000.0
     assert entry.resolve_slot_notional(3, 9_000_000.0, 3_000_000.0) == 3_000_000.0
 
+    from engine.models import EntrySignal
+    from engine.order_executor import OrderExecutor
+    from engine.risk import DailyRiskGuard
+    from strategy.composite import CompositeStrategyV4
     from tests.fakes_v4 import FakeClock
-    from v4.models import EntrySignal
-    from v4.order_executor import OrderExecutor
-    from v4.risk import DailyRiskGuard
-    from v4.strategy.composite import CompositeStrategyV4
 
     strat = CompositeStrategyV4(
         scanner=AnchorOvernightScannerV4(),

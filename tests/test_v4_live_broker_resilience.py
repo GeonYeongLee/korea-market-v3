@@ -20,20 +20,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from config.settings import Settings
-from tests.fakes_v4 import FakeBroker, FakeClock, make_v4_strategy
-from v4.adapters.kis.broker import KisLiveBrokerAdapter
-from v4.adapters.kis.broker_orders import (
+from adapters.kis.broker import KisLiveBrokerAdapter
+from adapters.kis.broker_orders import (
     _find_ccld_match,
     cancel_rest_order,
     inspect_ccld_order,
     is_already_cancelled_response,
     parse_ccld_pending_events,
 )
-from v4.adapters.kis.broker_state import reconcile_balance_state
-from v4.adapters.kis.venue import KisVenueResolver
-from v4.interfaces import IAuditSink
-from v4.models import (
+from adapters.kis.broker_state import reconcile_balance_state
+from adapters.kis.venue import KisVenueResolver
+from config.settings import Settings
+from engine.interfaces import IAuditSink
+from engine.models import (
     EntrySignal,
     OrderEvent,
     OrderRequest,
@@ -42,8 +41,9 @@ from v4.models import (
     OrderType,
     SessionSchedule,
 )
-from v4.order_executor import OrderExecutor
-from v4.risk import DailyRiskGuard
+from engine.order_executor import OrderExecutor
+from engine.risk import DailyRiskGuard
+from tests.fakes_v4 import FakeBroker, FakeClock, make_v4_strategy
 
 
 class _RecordingAuditSink(IAuditSink):
@@ -198,7 +198,7 @@ def test_broker_phase2_timeout_recovery_ccld_filter_and_whitespace_parsing() -> 
     broker = KisLiveBrokerAdapter(cfg=Settings(env="real"), client=client, clock=FakeClock(t0))
 
     async def _run() -> None:
-        with patch("v4.adapters.kis.broker_orders.asyncio.sleep", return_value=None):
+        with patch("adapters.kis.broker_orders.asyncio.sleep", return_value=None):
             ev = await broker.submit_order(
                 OrderRequest(
                     symbol="005930",

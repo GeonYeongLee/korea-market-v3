@@ -10,15 +10,15 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
+from adapters.backtest.broker import BacktestBrokerAdapter
+from adapters.backtest.feature_loader import populate_features_and_prev_closes
+from adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex
+from adapters.backtest.screener import BacktestScreenerAdapter
+from adapters.kis.market_data import KisMarketDataAdapter
+from adapters.kis.screener import KisScreenerAdapter
 from audit.universal_auditor import UniversalStrategyAuditor
 from core.dynamic_features import DynamicFeatureProvider
-from v4.adapters.backtest.broker import BacktestBrokerAdapter
-from v4.adapters.backtest.feature_loader import populate_features_and_prev_closes
-from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex
-from v4.adapters.backtest.screener import BacktestScreenerAdapter
-from v4.adapters.kis.market_data import KisMarketDataAdapter
-from v4.adapters.kis.screener import KisScreenerAdapter
-from v4.models import (
+from engine.models import (
     EntrySignal,
     OrderRequest,
     OrderSide,
@@ -29,10 +29,10 @@ from v4.models import (
     SymbolFeatures,
     TickEvent,
 )
-from v4.order_executor import OrderExecutor
-from v4.portfolio_coordinator import ScopedBrokerAdapter
-from v4.risk import DailyRiskGuard
-from v4.strategy.factory import build_v4_strategies
+from engine.order_executor import OrderExecutor
+from engine.portfolio_coordinator import ScopedBrokerAdapter
+from engine.risk import DailyRiskGuard
+from strategy.factory import build_v4_strategies
 
 
 def _make_args(strategy: str) -> argparse.Namespace:

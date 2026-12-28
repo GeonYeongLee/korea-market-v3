@@ -10,8 +10,15 @@ from datetime import date, datetime, time
 
 from audit._common import ContractCheckResult, verify_strategy_modules_ast_dip
 from core.krx_ticks import get_krx_tick_size
-from v4.models import ExitSignal, MinuteBar, OrderType, Position, ScreenerCandidate, SessionSchedule
-from v4.strategy.composite import CompositeStrategyV4
+from engine.models import (
+    ExitSignal,
+    MinuteBar,
+    OrderType,
+    Position,
+    ScreenerCandidate,
+    SessionSchedule,
+)
+from strategy.composite import CompositeStrategyV4
 
 __all__ = ["ContractCheckResult", "OvernightStrategyVerifier"]
 

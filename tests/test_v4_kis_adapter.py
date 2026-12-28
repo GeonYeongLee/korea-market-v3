@@ -23,16 +23,16 @@ import pandas as pd
 import pytest
 import requests
 
+from adapters.kis.feed import MAX_WS_SLOTS, KisRealtimeFeed
+from adapters.kis.market_data import KisMarketDataAdapter
+from adapters.kis.screener import KisScreenerAdapter
+from adapters.kis.venue import KisVenueResolver
+from adapters.kis.ws_session import AUTH_BACKOFF_INITIAL_SEC, handle_ws_raw_message, run_ws_loop
 from config.settings import Settings
 from core.rate_limiter import RateLimiter
 from core.rest_client import KISRestClient
+from engine.models import MinutePulseEvent, Position, SessionSchedule, TickEvent
 from tests.fakes_v4 import FakeClock
-from v4.adapters.kis.feed import MAX_WS_SLOTS, KisRealtimeFeed
-from v4.adapters.kis.market_data import KisMarketDataAdapter
-from v4.adapters.kis.screener import KisScreenerAdapter
-from v4.adapters.kis.venue import KisVenueResolver
-from v4.adapters.kis.ws_session import AUTH_BACKOFF_INITIAL_SEC, handle_ws_raw_message, run_ws_loop
-from v4.models import MinutePulseEvent, Position, SessionSchedule, TickEvent
 
 
 def _make_tick_record(
@@ -233,7 +233,7 @@ def test_ws_loop_recovers_from_auth_failed_and_reconnects() -> None:
         states.append(feed.connection_state)
 
     feed._handle_raw_message = _handle_raw
-    with patch("v4.adapters.kis.ws_session.asyncio.sleep", side_effect=_fake_sleep):
+    with patch("adapters.kis.ws_session.asyncio.sleep", side_effect=_fake_sleep):
         asyncio.run(run_ws_loop(feed, ws_mod))
 
     assert ws_mod.connect.call_count == 2 and ws_list[0].closed is True
@@ -308,7 +308,7 @@ def test_market_data_session_schedule_staleness_and_missing_features(tmp_path, c
     )
     df_stale.to_parquet(daily_file, index=False)
 
-    with patch("v4.adapters.kis.market_data.refresh_nxt_symbols", return_value={"005930"}):
+    with patch("adapters.kis.market_data.refresh_nxt_symbols", return_value={"005930"}):
         adapter = KisMarketDataAdapter(daily_file=str(daily_file))
 
     async def _run_stale():
@@ -320,7 +320,7 @@ def test_market_data_session_schedule_staleness_and_missing_features(tmp_path, c
             await adapter.get_symbol_features(date(2026, 11, 30)),
         )
 
-    with caplog.at_level(logging.WARNING, logger="korea_market.v4.adapters.kis.market_data"):
+    with caplog.at_level(logging.WARNING, logger="korea_market.adapters.kis.market_data"):
         reg_sched, late_sched, csat_sched, prev_closes, feats = asyncio.run(_run_stale())
 
     assert reg_sched == SessionSchedule(date(2026, 11, 30), time(9, 0), time(15, 30))
@@ -359,7 +359,7 @@ def test_market_data_session_schedule_staleness_and_missing_features(tmp_path, c
         ignore_index=True,
     )
     df_fresh.to_parquet(daily_file, index=False)
-    with patch("v4.adapters.kis.market_data.refresh_nxt_symbols", return_value={"005930"}):
+    with patch("adapters.kis.market_data.refresh_nxt_symbols", return_value={"005930"}):
         fresh = KisMarketDataAdapter(daily_file=str(daily_file))
 
     assert asyncio.run(fresh.get_prev_closes(date(2026, 11, 30))) == {}

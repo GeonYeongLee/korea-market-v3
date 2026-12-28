@@ -11,21 +11,28 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
+from adapters.backtest.broker import BacktestBrokerAdapter
+from adapters.backtest.feature_loader import populate_features_and_prev_closes
+from adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex
+from adapters.backtest.screener import BacktestScreenerAdapter
+from adapters.kis.market_data import KisMarketDataAdapter
+from adapters.kis.screener import KisScreenerAdapter
+from adapters.kis.venue import KisVenueResolver
 from audit.intraday_verifier import _bull_context, _make_day2_cand
 from audit.universal_auditor import UniversalStrategyAuditor
 from core.dynamic_features import DynamicFeatureProvider
+from engine.models import (
+    EntrySignal,
+    OrderType,
+    Position,
+    SessionSchedule,
+    SymbolFeatures,
+    TickEvent,
+)
+from engine.order_executor import OrderExecutor
+from engine.risk import DailyRiskGuard
+from strategy.factory import build_v4_strategies
 from tests.fakes_v4 import FakeClock
-from v4.adapters.backtest.broker import BacktestBrokerAdapter
-from v4.adapters.backtest.feature_loader import populate_features_and_prev_closes
-from v4.adapters.backtest.parquet_loader import CurrentDayStore, DayBarIndex
-from v4.adapters.backtest.screener import BacktestScreenerAdapter
-from v4.adapters.kis.market_data import KisMarketDataAdapter
-from v4.adapters.kis.screener import KisScreenerAdapter
-from v4.adapters.kis.venue import KisVenueResolver
-from v4.models import EntrySignal, OrderType, Position, SessionSchedule, SymbolFeatures, TickEvent
-from v4.order_executor import OrderExecutor
-from v4.risk import DailyRiskGuard
-from v4.strategy.factory import build_v4_strategies
 
 
 def _ns(**overrides: object) -> argparse.Namespace:
@@ -46,7 +53,7 @@ def _ns(**overrides: object) -> argparse.Namespace:
 
 
 def test_day2_factory_profiles_and_audit() -> None:
-    from v4.live_cli import _strategy_uses_screener
+    from engine.live_cli import _strategy_uses_screener
 
     d2 = build_v4_strategies(_ns(strategy="day2_gapdown"), "pessimistic")
     assert len(d2) == 1

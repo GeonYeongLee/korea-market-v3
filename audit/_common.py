@@ -16,9 +16,15 @@ FORBIDDEN_STRATEGY_MODULES: frozenset[str] = frozenset(
         "pathlib",
         "requests",
         "aiohttp",
-        "engine",
-        "v4.reporting",
-        "v4.adapters",
+        "reporting",
+        "adapters",
+        "engine.runner",
+        "engine.cli",
+        "engine.live_cli",
+        "engine.event_handlers",
+        "engine.order_executor",
+        "engine.position_store",
+        "engine.audit_sink",
         "core.telemetry",
         "core.rest_client",
     }
@@ -49,7 +55,7 @@ def verify_strategy_modules_ast_dip(
     max_lines: int = 300,
 ) -> ContractCheckResult:
     """Verifies pure-sync, zero-I/O DIP imports and `<= max_lines` SRP cap across strategy files."""
-    root = Path(__file__).resolve().parent.parent / "v4" / "strategy"
+    root = Path(__file__).resolve().parent.parent / "strategy"
     issues: list[str] = []
     for mod_file in module_names:
         path = root / mod_file

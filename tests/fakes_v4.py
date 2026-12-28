@@ -1,4 +1,4 @@
-"""In-memory fake ports implementing v4/interfaces.py for deterministic unit/integration tests."""
+"""In-memory fake ports implementing engine/interfaces.py for deterministic unit/integration tests."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from datetime import date, datetime, time
 from typing import Any
 
 from core.krx_ticks import round_to_krx_tick
-from v4.interfaces import (
+from engine.interfaces import (
     ExecutionCallback,
     IBrokerPort,
     IClock,
@@ -17,8 +17,8 @@ from v4.interfaces import (
     IRealtimeFeedPort,
     IScannerComponent,
 )
-from v4.market_rules import DEFAULT_COMMISSION_RATE, DEFAULT_SELL_TAX_RATE
-from v4.models import (
+from engine.market_rules import DEFAULT_COMMISSION_RATE, DEFAULT_SELL_TAX_RATE
+from engine.models import (
     AccountBalance,
     EntrySignal,
     ExecutionMode,
@@ -35,7 +35,7 @@ from v4.models import (
     TickEvent,
     TradeRecord,
 )
-from v4.strategy.composite import CompositeStrategyV4
+from strategy.composite import CompositeStrategyV4
 
 
 class FakeClock(IClock):

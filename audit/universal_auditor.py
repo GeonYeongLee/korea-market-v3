@@ -13,7 +13,7 @@ from audit.intraday_verifier import IntradayStrategyVerifier
 from audit.krx_nxt_panic_verifier import KrxOpenPanicVerifier, NxtPmPanicVerifier
 from audit.open_panic_verifier import OpenPanicStrategyVerifier
 from audit.overnight_verifier import ContractCheckResult, OvernightStrategyVerifier
-from v4.strategy.composite import CompositeStrategyV4
+from strategy.composite import CompositeStrategyV4
 
 
 @dataclass

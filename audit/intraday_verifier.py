@@ -11,7 +11,7 @@ from datetime import date, datetime, time
 
 from audit._common import ContractCheckResult, verify_strategy_modules_ast_dip
 from core.krx_ticks import get_krx_tick_size, krx_upper_limit_price
-from v4.models import (
+from engine.models import (
     MinuteBar,
     OrderType,
     Position,
@@ -20,7 +20,7 @@ from v4.models import (
     SymbolFeatures,
     TickEvent,
 )
-from v4.strategy.composite import CompositeStrategyV4
+from strategy.composite import CompositeStrategyV4
 
 
 def _make_day2_cand(

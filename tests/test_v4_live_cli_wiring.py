@@ -1,5 +1,5 @@
 """
-Dependency-injection wiring tests for `v4/live_cli.run_v4_live_async`.
+Dependency-injection wiring tests for `engine/live_cli.run_v4_live_async`.
 
 Exercises the live CLI with fully fake adapters (no network, no token
 bootstrap, no real sleeps): dry-run short-circuit, full coordinator run with
@@ -16,19 +16,13 @@ from typing import ClassVar
 import pytest
 from rich.console import Console
 
-from tests.fakes_v4 import (
-    AdvancingClock,
-    FakeBroker,
-    FakeFeed,
-    FakeMarketData,
-)
-from v4.interfaces import (
+from engine.interfaces import (
     IBrokerPort,
     IClock,
     IMarketDataPort,
     IRealtimeFeedPort,
 )
-from v4.live_cli import (
+from engine.live_cli import (
     LiveAdapters,
     _resolve_wake_target_time,
     _wait_until_preopen,
@@ -36,7 +30,7 @@ from v4.live_cli import (
     cmd_v4_live,
     run_v4_live_async,
 )
-from v4.models import (
+from engine.models import (
     MinutePulseEvent,
     OrderEvent,
     OrderSide,
@@ -47,8 +41,14 @@ from v4.models import (
     SymbolFeatures,
     TickEvent,
 )
-from v4.ports_ext import IPositionStore, IScreenerPort
-from v4.strategy.factory import build_v4_strategies
+from engine.ports_ext import IPositionStore, IScreenerPort
+from strategy.factory import build_v4_strategies
+from tests.fakes_v4 import (
+    AdvancingClock,
+    FakeBroker,
+    FakeFeed,
+    FakeMarketData,
+)
 
 TODAY = date(2026, 12, 7)
 SYM = "005930"
@@ -429,7 +429,7 @@ def test_cmd_v4_live_yes_gate_and_injection(tmp_path, monkeypatch) -> None:
     )
     broker = adapters.broker
 
-    import v4.live_cli as live_cli
+    import engine.live_cli as live_cli
 
     monkeypatch.setattr(live_cli, "build_live_adapters", lambda a, s: adapters)
     cmd_v4_live(_make_args(yes=True, nowait=True, anchor_hold_minutes=30))
@@ -524,7 +524,7 @@ def _fake_market_data_factory(captured: list) -> type:
 
 
 def test_build_live_adapters_smoke_no_network(tmp_path, monkeypatch) -> None:
-    import v4.live_cli as live_cli
+    import engine.live_cli as live_cli
 
     _NoNetworkRestClient.instances.clear()
 
